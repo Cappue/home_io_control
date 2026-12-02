@@ -943,7 +943,9 @@ void IOHomeControlComponent::drain_overheard_oneway_frames_() {
 
 void IOHomeControlComponent::log_heard_controller_(const IoFrame &frame) {
   const std::string src_id = node_id_to_string(frame.src);
-  if (!decisions::names_foreign_controller(frame, this->node_id_, this->registry_.get(src_id) != nullptr))
+  const bool known_source =
+      this->registry_.get(src_id) != nullptr || !this->registry_.resolve_push_heater(src_id).empty();
+  if (!decisions::names_foreign_controller(frame, this->node_id_, known_source))
     return;
   if (!this->heard_sources_.should_log(frame.src, millis()))
     return;
@@ -977,6 +979,52 @@ void IOHomeControlComponent::handle_overheard_status_(const IoFrame &frame, uint
   ESP_LOGD(detail::TAG, "rx %s cmd=%s(0x%02X) src=%s dst=%s len=%u data_len=%u not applied",
            to_us ? "unsolicited_status" : "overheard_status", command_name(frame.cmd), frame.cmd, src_id.c_str(),
            dst_id.c_str(), len, frame.data_len);
+}
+
+bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame, uint32_t rx_freq_hz) {
+  if ((frame.ctrl0 & CTRL0_PROTOCOL_1W) != 0 || frame.cmd != CMD_WRITE_PRIVATE)
+    return false;
+  if (std::memcmp(frame.dst, this->node_id_, NODE_ID_SIZE) != 0)
+    return false;
+
+  const std::string src_id = node_id_to_string(frame.src);
+  const std::string heater_id = this->registry_.resolve_push_heater(src_id);
+  if (heater_id.empty())
+    return false;
+
+  IoDevice *dev = this->registry_.get(heater_id);
+  if (dev == nullptr || !device_uses_heating_registers(dev->type, dev->subtype))
+    return false;
+
+  const std::optional<HeaterPushWrite> push =
+      classify_heater_push_write(frame, this->node_id_, dev->features);
+  if (!push.has_value()) {
+    ESP_LOGD(detail::TAG, "rx push_rejected src=%s heater=%s len=%u", src_id.c_str(), heater_id.c_str(),
+             frame.data_len);
+    return false;
+  }
+
+  bool ack_sent = false;
+  if (!this->radio_work_running() && this->radio_ != nullptr && !this->radio_->is_failed() &&
+      this->push_ack_limiter_.allow_ack(frame.src, millis())) {
+    IoFrame ack{};
+    if (build_heater_push_ack(ack, this->node_id_, frame.src)) {
+      const uint32_t tx_freq = rx_freq_hz != 0 ? rx_freq_hz : FREQ_CH2;
+      ack_sent = this->with_busy_([&]() {
+        return this->transmit_frame_(ack, tx_freq, this->radio_->response_preamble());
+      });
+    }
+  }
+
+  if (store_register_reply(*dev, push->fn, push->value_bytes)) {
+    const std::optional<float> decoded = register_value(*dev, push->fn);
+    ESP_LOGI(detail::TAG, "Device %s: push %s=%.1f from %s (ack=%s)", heater_id.c_str(),
+             device_register_name(push->fn), static_cast<double>(decoded.value_or(0.0F)), src_id.c_str(),
+             YESNO(ack_sent));
+    this->notify_device_update_(heater_id);
+  }
+  this->schedule_status_poll_(heater_id, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+  return true;
 }
 
 void IOHomeControlComponent::process_received_packet_(const RadioRxPacket &packet) {
@@ -1065,6 +1113,10 @@ void IOHomeControlComponent::process_received_packet_(const RadioRxPacket &packe
     this->handle_overheard_status_(frame, packet.len);
     return;
   }
+
+  // An allowlisted telemetry push (0x20 : 0C 61 01 <reg>) from an opted-in heater sub-node (`sub_node_id:`).
+  if (this->try_handle_heater_push_write_(frame, packet.freq_hz))
+    return;
 
   // A frame of another controller to one of our registered devices, or from a linked 2W
   // controller: act_on_overheard_request_() decides whether it warrants a poll of our own.

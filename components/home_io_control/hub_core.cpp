@@ -998,6 +998,7 @@ void IOHomeControlComponent::dump_config() {
   ESP_LOGCONFIG(detail::TAG, "  Devices: %zu", this->registry_.size());
   this->dump_device_power_class_config_();
   this->dump_linked_remotes_config_();
+  this->dump_push_sub_nodes_config_();
 
   this->dump_oneway_controllers_config_();
 
@@ -1048,6 +1049,18 @@ void IOHomeControlComponent::dump_linked_remotes_config_() const {
             ESP_LOGCONFIG(detail::TAG, "    - remote %s -> device %s", remote_id.c_str(), device_id.c_str());
         });
   }
+}
+
+void IOHomeControlComponent::dump_push_sub_nodes_config_() const {
+  size_t count = 0;
+  this->registry_.for_each_push_sub_node(
+      [&count](const std::string & /*sub_id*/, const std::string & /*heater_id*/) { ++count; });
+  if (count == 0)
+    return;
+  ESP_LOGCONFIG(detail::TAG, "  Heater Push Sub-nodes: %zu", count);
+  this->registry_.for_each_push_sub_node([](const std::string &sub_id, const std::string &heater_id) {
+    ESP_LOGCONFIG(detail::TAG, "    - sub-node %s -> heater %s", sub_id.c_str(), heater_id.c_str());
+  });
 }
 
 bool IOHomeControlComponent::is_oneway_identity_address_(const std::string &node_id) const {

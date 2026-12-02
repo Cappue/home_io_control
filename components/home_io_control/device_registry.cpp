@@ -47,6 +47,23 @@ void DeviceRegistry::add(const std::string &device_id, const DeviceConfig &cfg) 
   // A cover that declares battery entities asks for its coarse battery level, so a status line says "not reported".
   if (cfg.battery_entities)
     ask_reading(dev, DeviceReading::BATTERY_STATE);
+  if (const auto clashing_sub = push_sub_nodes_.find(device_id); clashing_sub != push_sub_nodes_.end()) {
+    ESP_LOGW(TAG, "Device ID %s overrides previously registered push sub_node_id for %s", device_id.c_str(),
+             clashing_sub->second.c_str());
+    push_sub_nodes_.erase(clashing_sub);
+  }
+  if (!cfg.push_sub_node_id.empty()) {
+    uint8_t sub_bytes[NODE_ID_SIZE]{};
+    const bool unique_sub_node = cfg.push_sub_node_id != device_id &&
+                                 devices_.count(cfg.push_sub_node_id) == 0 &&
+                                 push_sub_nodes_.count(cfg.push_sub_node_id) == 0;
+    if (unique_sub_node && hex_to_bytes(cfg.push_sub_node_id, sub_bytes, NODE_ID_SIZE)) {
+      push_sub_nodes_[cfg.push_sub_node_id] = device_id;
+    } else {
+      ESP_LOGW(TAG, "Ignoring invalid or colliding push sub_node_id %s for device %s", cfg.push_sub_node_id.c_str(),
+               device_id.c_str());
+    }
+  }
   devices_[device_id] = dev;
 }
 
@@ -227,6 +244,17 @@ std::vector<std::string> DeviceRegistry::all_linked_devices() const {
 void DeviceRegistry::for_each_linked_remote(
     const std::function<void(const std::string &, const std::vector<std::string> &)> &fn) const {
   for (const auto &pair : linked_remotes_)
+    fn(pair.first, pair.second);
+}
+
+std::string DeviceRegistry::resolve_push_heater(const std::string &src_id) const {
+  const auto it = push_sub_nodes_.find(src_id);
+  return (it != push_sub_nodes_.end()) ? it->second : std::string{};
+}
+
+void DeviceRegistry::for_each_push_sub_node(
+    const std::function<void(const std::string &, const std::string &)> &fn) const {
+  for (const auto &pair : push_sub_nodes_)
     fn(pair.first, pair.second);
 }
 

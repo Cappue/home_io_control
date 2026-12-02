@@ -1,0 +1,184 @@
+#pragma once
+
+/// @file proto_heater_push.h
+/// @brief Pure validation, ACK builder and TX rate limiter for 2W heater sub-node push frames (CMD_WRITE_PRIVATE 0x20).
+/// @ingroup hioc_protocol
+///
+/// Luminous Atlantic / Thermor / Sauter radiators expose an auxiliary radio sub-node that pushes local panel and sensor
+/// changes (occupancy 0x0110, open-window sensor 0x010E, night-light on/off 0x0144 and brightness 0x0142) as addressed
+/// 2W CMD_WRITE_PRIVATE (0x20, `0C 61 01 <reg> <val>`) frames with END=1, expecting an immediate CMD_WRITE_PRIVATE_ACK
+/// (0x21, `0C 61`) on the arrival channel.
+///
+/// Security model (defense-in-depth):
+///   1. Opt-in per device: only a registered register-protocol heater that explicitly declares `sub_node_id:` in YAML
+///      can ever match a push source.
+///   2. Telemetry-only register allowlist: only the four local sensor/light registers above are accepted, gated by the
+///      heater's own declared capabilities (`OCCUPANCY`, `WINDOW_COMPANIONS`, `NIGHT_LIGHT`) and exact payload length.
+///      Heating modes (`0x0100`), setpoints (`0x0103`), overrides (`0x011D`) and all other registers are strictly
+///      refused here and remain governed exclusively by AES-128 authenticated exchanges (ADR 0022).
+///   3. Anti-DoS TX duty-cycle guard (`PushAckRateLimiter`): caps outbound 0x21 ACKs per heater to prevent spoofed RF
+///      bursts from starving the operation queue or exhausting the 868 MHz transmit duty cycle.
+
+#include "proto_constants.h"
+#include "proto_device_features.h"
+#include "proto_frame.h"
+#include "proto_heating.h"
+#include "proto_private_registers.h"
+#include "proto_sizes.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <span>
+
+namespace esphome {
+namespace home_io_control {
+
+/// Delay before scheduling an authenticated AES-128 register poll after an unauthenticated 0x20 push burst, so a
+/// spoofed RF push cannot persist beyond a few seconds while local multi-register bursts finish undisturbed.
+inline constexpr uint32_t HEATER_PUSH_VERIFY_POLL_DELAY_MS = 5000;
+
+/// Validated push write extracted from an inbound CMD_WRITE_PRIVATE (0x20) frame.
+struct HeaterPushWrite {
+  DeviceRegister fn;                       ///< Allowlisted telemetry register.
+  std::span<const uint8_t> value_bytes{};  ///< Validated value slice inside the source IoFrame.
+};
+
+/// @brief Check whether @p fn is on the strict telemetry-only push allowlist for a heater with @p features,
+///        and return the exact number of value bytes required on the wire (0 when refused).
+[[nodiscard]] inline size_t allowed_heater_push_value_size(DeviceRegister fn, DeviceFeatures features) {
+  switch (fn) {
+    case DeviceRegister::PRESENCE:
+      return has_feature(features, device_feature::OCCUPANCY) ? 1U : 0U;
+    case DeviceRegister::WINDOW_OPEN:
+      return has_feature(features, device_feature::WINDOW_COMPANIONS) ? 1U : 0U;
+    case DeviceRegister::NIGHT_LIGHT:
+      return has_feature(features, device_feature::NIGHT_LIGHT) ? 1U : 0U;
+    case DeviceRegister::NIGHT_LIGHT_BRIGHTNESS:
+      return has_feature(features, device_feature::NIGHT_LIGHT) ? 2U : 0U;
+    default:
+      return 0U;
+  }
+}
+
+/// @brief Validate an inbound 2W frame as an allowlisted heater push write addressed to @p own_node_id.
+/// @param frame Inbound parsed frame.
+/// @param own_node_id This hub's 3-byte node ID.
+/// @param heater_features Resolved capabilities of the target heater bound to `frame.src`.
+/// @return Validated register + value slice, or nullopt if any envelope, allowlist, capability, length or codec check
+///         fails.
+[[nodiscard]] inline std::optional<HeaterPushWrite> classify_heater_push_write(
+    const IoFrame &frame, const uint8_t own_node_id[NODE_ID_SIZE], DeviceFeatures heater_features) {
+  if ((frame.ctrl0 & CTRL0_PROTOCOL_1W) != 0 || frame.cmd != CMD_WRITE_PRIVATE) {
+    return std::nullopt;
+  }
+  if (std::memcmp(frame.dst, own_node_id, NODE_ID_SIZE) != 0) {
+    return std::nullopt;
+  }
+  if (frame.data_len < PRIVATE_REGISTER_HEADER_SIZE + 1U || frame.data_len > sizeof(frame.data)) {
+    return std::nullopt;
+  }
+  if (frame.data[0] != PRIVATE_REGISTER_PREFIX || frame.data[1] != PRIVATE_REGISTER_DIRECTION_SET ||
+      frame.data[2] != HEATING_REGISTER_HIGH_BYTE) {
+    return std::nullopt;
+  }
+
+  const uint8_t reg_lo = frame.data[3];
+  std::optional<DeviceRegister> matched_fn;
+  for (uint8_t i = 0; i < static_cast<uint8_t>(DeviceRegister::COUNT); i++) {
+    const auto candidate = static_cast<DeviceRegister>(i);
+    uint8_t row_hi = 0;
+    uint8_t row_lo = 0;
+    if (device_register_bytes(candidate, row_hi, row_lo) && row_hi == HEATING_REGISTER_HIGH_BYTE && row_lo == reg_lo) {
+      matched_fn = candidate;
+      break;
+    }
+  }
+  if (!matched_fn.has_value()) {
+    return std::nullopt;
+  }
+
+  const size_t expected_len = allowed_heater_push_value_size(*matched_fn, heater_features);
+  const size_t actual_len = frame.data_len - PRIVATE_REGISTER_VALUE_OFFSET;
+  if (expected_len == 0U || actual_len != expected_len) {
+    return std::nullopt;
+  }
+
+  const std::span<const uint8_t> value_bytes(frame.data + PRIVATE_REGISTER_VALUE_OFFSET, actual_len);
+  if (!decode_register_value(*matched_fn, value_bytes).has_value()) {
+    return std::nullopt;
+  }
+  return HeaterPushWrite{.fn = *matched_fn, .value_bytes = value_bytes};
+}
+
+/// @brief Build the Cozytouch-compatible in-session CMD_WRITE_PRIVATE_ACK (0x21 : 0C 61) reply frame.
+[[nodiscard]] inline bool build_heater_push_ack(IoFrame &ack, const uint8_t own_node_id[NODE_ID_SIZE],
+                                                const uint8_t peer_node_id[NODE_ID_SIZE]) {
+  init_frame(ack, /*is_2w=*/true, /*start=*/false, /*end=*/true, /*low_power=*/false);
+  set_dst(ack, peer_node_id);
+  set_src(ack, own_node_id);
+  static constexpr uint8_t ACK_PAYLOAD[] = {
+      PRIVATE_REGISTER_PREFIX,
+      PRIVATE_REGISTER_DIRECTION_SET,
+  };
+  return set_cmd(ack, CMD_WRITE_PRIVATE_ACK, ACK_PAYLOAD, sizeof(ACK_PAYLOAD));
+}
+
+/// @brief Bounded, fixed-memory per-source TX rate limiter protecting 868 MHz duty cycle against spoofed 0x20 floods.
+class PushAckRateLimiter {
+ public:
+  static constexpr uint32_t WINDOW_MS = 2000;
+  static constexpr uint8_t MAX_ACKS_PER_WINDOW = 4;
+  static constexpr size_t MAX_TRACKED_SOURCES = 16;
+
+  /// @return true when an ACK may be transmitted for @p src_node_id at @p now_ms.
+  [[nodiscard]] bool allow_ack(const uint8_t src_node_id[NODE_ID_SIZE], uint32_t now_ms) {
+    Slot *target = nullptr;
+    Slot *oldest = &slots_[0];
+    for (Slot &slot : slots_) {
+      if (slot.used && std::memcmp(slot.node_id, src_node_id, NODE_ID_SIZE) == 0) {
+        target = &slot;
+        break;
+      }
+      if (!slot.used) {
+        if (target == nullptr) {
+          target = &slot;
+        }
+      } else if (oldest->used && (now_ms - slot.window_start_ms) > (now_ms - oldest->window_start_ms)) {
+        oldest = &slot;
+      }
+    }
+    if (target == nullptr) {
+      target = oldest;
+    }
+
+    if (!target->used || std::memcmp(target->node_id, src_node_id, NODE_ID_SIZE) != 0 ||
+        (now_ms - target->window_start_ms) >= WINDOW_MS) {
+      std::memcpy(target->node_id, src_node_id, NODE_ID_SIZE);
+      target->window_start_ms = now_ms;
+      target->count = 1;
+      target->used = true;
+      return true;
+    }
+
+    if (target->count >= MAX_ACKS_PER_WINDOW) {
+      return false;
+    }
+    ++target->count;
+    return true;
+  }
+
+ private:
+  struct Slot {
+    uint8_t node_id[NODE_ID_SIZE]{};
+    uint32_t window_start_ms{0};
+    uint8_t count{0};
+    bool used{false};
+  };
+  std::array<Slot, MAX_TRACKED_SOURCES> slots_{};
+};
+
+}  // namespace home_io_control
+}  // namespace esphome
