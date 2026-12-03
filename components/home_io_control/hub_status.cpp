@@ -999,9 +999,13 @@ bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame,
   const std::optional<HeaterPushWrite> push =
       classify_heater_push_write(frame, this->node_id_, dev->features);
   if (!push.has_value()) {
-    ESP_LOGD(detail::TAG, "rx push_rejected src=%s heater=%s len=%u", src_id.c_str(), heater_id.c_str(),
-             frame.data_len);
-    return false;
+    if (!is_heater_push_write_envelope(frame, this->node_id_))
+      return false;
+    ESP_LOGD(detail::TAG,
+             "Device %s: local panel push reg=0x01%02X from %s (not applied); scheduling authenticated poll",
+             heater_id.c_str(), static_cast<unsigned>(frame.data[3]), src_id.c_str());
+    this->schedule_status_poll_(heater_id, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+    return true;
   }
 
   bool ack_sent = false;

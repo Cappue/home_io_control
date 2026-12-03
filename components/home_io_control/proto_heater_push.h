@@ -63,6 +63,16 @@ struct HeaterPushWrite {
   }
 }
 
+/// @brief Return true when @p frame is a 2W CMD_WRITE_PRIVATE (0x20 : 0C 61 01 <reg> <val...>) addressed to @p own_node_id.
+[[nodiscard]] inline bool is_heater_push_write_envelope(const IoFrame &frame,
+                                                        const uint8_t own_node_id[NODE_ID_SIZE]) {
+  return (frame.ctrl0 & CTRL0_PROTOCOL_1W) == 0 && frame.cmd == CMD_WRITE_PRIVATE &&
+         std::memcmp(frame.dst, own_node_id, NODE_ID_SIZE) == 0 &&
+         frame.data_len >= PRIVATE_REGISTER_HEADER_SIZE + 1U && frame.data_len <= sizeof(frame.data) &&
+         frame.data[0] == PRIVATE_REGISTER_PREFIX && frame.data[1] == PRIVATE_REGISTER_DIRECTION_SET &&
+         frame.data[2] == HEATING_REGISTER_HIGH_BYTE;
+}
+
 /// @brief Validate an inbound 2W frame as an allowlisted heater push write addressed to @p own_node_id.
 /// @param frame Inbound parsed frame.
 /// @param own_node_id This hub's 3-byte node ID.
@@ -71,17 +81,7 @@ struct HeaterPushWrite {
 ///         fails.
 [[nodiscard]] inline std::optional<HeaterPushWrite> classify_heater_push_write(
     const IoFrame &frame, const uint8_t own_node_id[NODE_ID_SIZE], DeviceFeatures heater_features) {
-  if ((frame.ctrl0 & CTRL0_PROTOCOL_1W) != 0 || frame.cmd != CMD_WRITE_PRIVATE) {
-    return std::nullopt;
-  }
-  if (std::memcmp(frame.dst, own_node_id, NODE_ID_SIZE) != 0) {
-    return std::nullopt;
-  }
-  if (frame.data_len < PRIVATE_REGISTER_HEADER_SIZE + 1U || frame.data_len > sizeof(frame.data)) {
-    return std::nullopt;
-  }
-  if (frame.data[0] != PRIVATE_REGISTER_PREFIX || frame.data[1] != PRIVATE_REGISTER_DIRECTION_SET ||
-      frame.data[2] != HEATING_REGISTER_HIGH_BYTE) {
+  if (!is_heater_push_write_envelope(frame, own_node_id)) {
     return std::nullopt;
   }
 

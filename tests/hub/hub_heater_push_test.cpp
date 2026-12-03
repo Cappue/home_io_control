@@ -116,6 +116,9 @@ TEST(HubHeaterPush, HeatingModeAndSetpointPushesAreRejectedWithZeroAckAndZeroSta
   EXPECT_EQ(radio.get_send_count(), 0);
   EXPECT_EQ(test::wire_read(*dev, DeviceRegister::OPERATING_MODE), -1);
   EXPECT_TRUE(std::isnan(test::number_read(*dev, DeviceRegister::COMFORT_SETPOINT)));
+  EXPECT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id("ABC123"));
+  EXPECT_EQ(hub.last_timeout_ms_, HEATER_PUSH_VERIFY_POLL_DELAY_MS)
+      << "local panel push must arm authenticated verification poll within 5 s";
 }
 
 TEST(HubHeaterPush, BusyHubSuppressesAckAndRateLimiterCapsBurstAtFourPerWindow) {
