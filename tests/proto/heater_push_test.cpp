@@ -1,15 +1,12 @@
-/// @file atlantic_controls_and_push_test.cpp
-/// @brief Unit tests for Atlantic comfort controls (proto_atlantic_controls.h) and hardened 2W heater push validation
-///        (proto_heater_push.h).
+/// @file heater_push_test.cpp
+/// @brief Unit tests for hardened 2W heater push validation and rate limiting (proto_heater_push.h).
 
-#include "proto_atlantic_controls.h"
 #include "proto_heater_push.h"
 
 #include <gtest/gtest.h>
 
-#include <cmath>
 #include <cstdint>
-#include <limits>
+#include <vector>
 
 using namespace esphome::home_io_control;
 
@@ -31,44 +28,6 @@ IoFrame make_push_frame(const uint8_t dst[NODE_ID_SIZE], uint8_t cmd, std::initi
 }
 
 }  // namespace
-
-TEST(AtlanticControlsMath, PresetTemperaturesFollowComfortOffsetsAndFrostFloor) {
-  EXPECT_FLOAT_EQ(compute_atlantic_preset_target_c(AtlanticPreset::CONFORT_PLUS, 20.5F), 21.5F);
-  EXPECT_FLOAT_EQ(compute_atlantic_preset_target_c(AtlanticPreset::CONFORT, 20.5F), 20.5F);
-  EXPECT_FLOAT_EQ(compute_atlantic_preset_target_c(AtlanticPreset::CONFORT_MINUS_1, 20.5F), 19.5F);
-  EXPECT_FLOAT_EQ(compute_atlantic_preset_target_c(AtlanticPreset::CONFORT_MINUS_2, 20.5F), 18.5F);
-  EXPECT_FLOAT_EQ(compute_atlantic_preset_target_c(AtlanticPreset::ECO, 20.5F), 17.5F);
-  EXPECT_FLOAT_EQ(compute_atlantic_preset_target_c(AtlanticPreset::HORS_GEL, 20.5F), 7.0F);
-}
-
-TEST(AtlanticControlsMath, ClampsBoundsAndRejectsNonFiniteInputsSafely) {
-  EXPECT_FLOAT_EQ(compute_atlantic_preset_target_c(AtlanticPreset::ECO, 8.5F), 7.0F);
-  EXPECT_FLOAT_EQ(compute_atlantic_preset_target_c(AtlanticPreset::CONFORT_PLUS, 28.0F), 28.0F);
-  EXPECT_FLOAT_EQ(compute_atlantic_preset_target_c(AtlanticPreset::CONFORT_PLUS, 25.5F, 26.0F), 26.0F);
-  EXPECT_FLOAT_EQ(snap_and_clamp_atlantic_temp(std::numeric_limits<float>::quiet_NaN()), ATLANTIC_DEFAULT_COMFORT_C);
-  EXPECT_FLOAT_EQ(snap_and_clamp_atlantic_temp(std::numeric_limits<float>::infinity()), ATLANTIC_DEFAULT_COMFORT_C);
-}
-
-TEST(AtlanticControlsMath, PersistedStateValidationRejectsCorruptedOrOutOfRangeBlobs) {
-  AtlanticPersistedState valid{};
-  valid.comfort_c = 21.0F;
-  valid.user_mode = static_cast<uint8_t>(AtlanticUserMode::PROG);
-  valid.preset = static_cast<uint8_t>(AtlanticPreset::CONFORT_PLUS);
-  valid.power_on = 1;
-  valid.magic = ATLANTIC_PREF_MAGIC;
-
-  EXPECT_TRUE(validate_atlantic_persisted_state(valid, /*is_pilot_wire=*/false));
-  EXPECT_FALSE(validate_atlantic_persisted_state(valid, /*is_pilot_wire=*/true))
-      << "pilot-wire interface has no Confort+ preset";
-
-  AtlanticPersistedState bad_magic = valid;
-  bad_magic.magic = 0x00;
-  EXPECT_FALSE(validate_atlantic_persisted_state(bad_magic, false));
-
-  AtlanticPersistedState bad_temp = valid;
-  bad_temp.comfort_c = 35.0F;
-  EXPECT_FALSE(validate_atlantic_persisted_state(bad_temp, false));
-}
 
 TEST(HeaterPushSecurity, AcceptsOnlyAllowlistedTelemetryRegistersMatchingHeaterCapabilities) {
   DeviceFeatures luminous_features{};

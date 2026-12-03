@@ -3289,20 +3289,22 @@ def the_time_source_and_the_clock_opt_in_generate_their_calls_only_where_declare
 
 @case(
     "climate._validate_sub_node_id",
-    "climate._validate_atlantic_controls",
     "final_validation.final_validate_sub_node_ids",
 )
-def atlantic_controls_and_push_sub_node_validate_kinds_and_address_collisions():
+def push_sub_node_validates_kinds_and_address_collisions():
     """`sub_node_id` requires a register heater and cannot collide with `node_id`, `io_device_id` or another
-    `sub_node_id`; `atlantic_controls` and `comfort_temperature` check the heater kind."""
+    `sub_node_id`; legacy `atlantic_controls` and `comfort_temperature` keys are absent from `climate`."""
     from esphome import final_validate as fv
     from esphome.components.home_io_control import climate as c
     from esphome.components.home_io_control import final_validation as fval
+    from esphome.components.home_io_control import hub_names as n
     from esphome.components.home_io_control import hub_validators as v
+
+    assert not hasattr(n, "CONF_ATLANTIC_CONTROLS")
+    assert not hasattr(n, "CONF_COMFORT_TEMPERATURE")
 
     heater = v.DEVICE_TYPE_OPTIONS["electrical_heater"]
     radiator = {"io_device_id": "A1B2C3", "io_device_type": heater, "io_subtype": 1}
-    dryer = {**radiator, "io_model": "towel_dryer"}
     pilot_wire = {
         "io_device_id": "D4E5F6",
         "io_device_type": heater,
@@ -3323,24 +3325,15 @@ def atlantic_controls_and_push_sub_node_validate_kinds_and_address_collisions():
         "must differ from io_device_id",
     )
 
-    ok_atl = {**radiator, "atlantic_controls": True, "comfort_temperature": 20.0}
-    assert c._validate_atlantic_controls(ok_atl) is ok_atl
-    ok_pw = {**pilot_wire, "atlantic_controls": True}
-    assert c._validate_atlantic_controls(ok_pw) is ok_pw
     expect_invalid(
-        c._validate_atlantic_controls,
-        {**radiator, "comfort_temperature": 20.0},
-        "comfort_temperature requires atlantic_controls: true",
+        c.CONFIG_SCHEMA,
+        {"platform": "home_io_control", "name": "R1", **radiator, "atlantic_controls": True},
+        "extra keys not allowed",
     )
     expect_invalid(
-        c._validate_atlantic_controls,
-        {**dryer, "atlantic_controls": True},
-        "atlantic_controls applies to Atlantic electrical heaters",
-    )
-    expect_invalid(
-        c._validate_atlantic_controls,
-        {**pilot_wire, "atlantic_controls": True, "comfort_temperature": 20.0},
-        "comfort_temperature applies to adjustable-setpoint radiators",
+        c.CONFIG_SCHEMA,
+        {"platform": "home_io_control", "name": "R1", **radiator, "comfort_temperature": 20.0},
+        "extra keys not allowed",
     )
 
     for entries, hub_cfg, fragment in (
@@ -3392,10 +3385,8 @@ def atlantic_controls_and_push_sub_node_validate_kinds_and_address_collisions():
 
 
 @case()
-def atlantic_controls_and_sub_node_generate_expected_companions_and_bindings():
-    """`atlantic_controls: true` emits `IOHomeAtlanticClimate`, its four companions on a setpoint radiator (`52/1`)
-    with `set_push_sub_node_id` and `set_default_comfort_temperature`, and two companions (`Marche / Arrêt` +
-    `Réglage`) on a pilot-wire interface (`52/0`), including when `mqtt:` is loaded."""
+def push_sub_node_generates_expected_binding():
+    """`sub_node_id` on a register heater emits `set_push_sub_node_id` on the standard `IOHomeClimate` entity."""
     import tempfile
 
     from esphome import yaml_util
@@ -3411,8 +3402,6 @@ def atlantic_controls_and_sub_node_generate_expected_companions_and_bindings():
             "io_device_type": "electrical_heater",
             "io_subtype": 1,
             "io_model": "heater_with_light",
-            "atlantic_controls": True,
-            "comfort_temperature": 20.5,
         },
         {
             "platform": "home_io_control",
@@ -3422,23 +3411,15 @@ def atlantic_controls_and_sub_node_generate_expected_companions_and_bindings():
             "io_device_type": "electrical_heater",
             "io_subtype": 0,
             "io_model": "pilot_wire_interface",
-            "atlantic_controls": True,
         },
     ]
     with tempfile.TemporaryDirectory() as workdir:
         main_cpp = generated_main_cpp(config, workdir)
 
-    assert "IOHomeAtlanticClimate" in main_cpp
+    assert "IOHomeAtlanticClimate" not in main_cpp
+    assert "IOHomeClimate" in main_cpp
     assert 'atl_rad->set_push_sub_node_id("A1B2C2");' in main_cpp
-    assert "atl_rad->set_default_comfort_temperature(20.5f);" in main_cpp
-    assert "atl_rad->set_power_switch(" in main_cpp
-    assert "atl_rad->set_mode_select(" in main_cpp
-    assert "atl_rad->set_preset_select(" in main_cpp
-    assert "atl_rad->set_comfort_number(" in main_cpp
-    assert "atl_pw->set_power_switch(" in main_cpp
-    assert "atl_pw->set_preset_select(" in main_cpp
-    assert "atl_pw->set_mode_select(" not in main_cpp
-    assert "atl_pw->set_comfort_number(" not in main_cpp
+    assert "atl_pw->set_push_sub_node_id(" not in main_cpp
 
 
 # =============================================================================================

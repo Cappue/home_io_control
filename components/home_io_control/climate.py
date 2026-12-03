@@ -1,48 +1,40 @@
 ## @file
 ## @brief ESPHome climate platform schema and code generation.
 ## @ingroup hioc_codegen
+##
+## Defines the experimental IO-Homecontrol heating/climate integration and wires it to the shared
+## hub. A heater with a night light (io_model: heater_with_light) can add a dimmable `night_light:` light, which stays
+## here: it is its own entity class, not a reading entity. Every other entity of a heater is a reading of
+## DEVICE_READINGS (hub_validators.py), built by platform_common.py: the window sensor and the Open Window Detection
+## switch of a heater with a window sensor (companions of their readings), and the opt-in keys: `heating_level:` on a
+## plain heater or a towel dryer, `central_heating_mode:` on a towel dryer,
+## `occupancy_detection:` on a radiator or a heater with a light, `occupancy:` on those and on a towel dryer (its own
+## presence sensor), `energy:` on a radiator, a towel
+## dryer or a heater with a light, and `remaining_time:`, `boost_duration:` and `drying_duration:` on a towel dryer,
+## with the numbers that write the two durations (`boost_duration_setting:`, `drying_duration_setting:`), and the
+## `central_heating_mode_switch:` switch beside `central_heating_mode:`.
+## The heater is polled (default every five minutes); `status_poll_interval` sets the cadence. Shared device-binding
+## logic lives in platform_common.py; only climate-specific entity construction/registration stays here.
 
 import functools
 
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import climate, light
-from esphome.components import number as number_component
-from esphome.components import select as select_component
-from esphome.components import switch as switch_component
 from esphome.const import (
     CONF_ID,
     CONF_MAX_TEMPERATURE,
     CONF_MIN_TEMPERATURE,
-    CONF_NAME,
     CONF_OUTPUT_ID,
-    ENTITY_CATEGORY_CONFIG,
 )
 
 from . import home_io_control_ns
-from .generated_entities import create_generated_entity, declare_generated_entity
-from .hub_names import (
-    CONF_ATLANTIC_CONTROLS,
-    CONF_COMFORT_TEMPERATURE,
-    CONF_SUB_NODE_ID,
-    CONF_SYNC_CLOCK,
-)
-from .hub_validators import (
-    INSTANT_LIGHT_TRANSITION,
-    device_type_name,
-    inherit_device_into_nested,
-    inherit_esphome_device,
-    validate_device_id,
-)
+from .hub_names import CONF_SUB_NODE_ID, CONF_SYNC_CLOCK
+from .hub_validators import INSTANT_LIGHT_TRANSITION, inherit_device_into_nested, validate_device_id
 from .platform_common import (
     CLIMATE_PLATFORM,
-    CONF_DEVICE_TYPE,
     CONF_HOME_IO_CONTROL_ID,
     CONF_IO_DEVICE_ID,
-    CONF_MODEL,
-    CONF_SUBTYPE,
-    companion_entity_name,
-    companion_id_base,
     create_companion_sensors,
     declared_has_feature,
     inject_companion_sensor_ids,
@@ -62,54 +54,19 @@ from .platform_common import (
 DEPENDENCIES = ["home_io_control"]
 
 IOHomeClimate = home_io_control_ns.class_("IOHomeClimate", climate.Climate, cg.Component)
-IOHomeAtlanticClimate = home_io_control_ns.class_("IOHomeAtlanticClimate", IOHomeClimate)
 IOHomeHeaterNightLight = home_io_control_ns.class_(
     "IOHomeHeaterNightLight", light.LightOutput, cg.Component
-)
-IOHomeAtlanticPowerSwitch = home_io_control_ns.class_(
-    "IOHomeAtlanticPowerSwitch", switch_component.Switch, cg.Component
-)
-IOHomeAtlanticModeSelect = home_io_control_ns.class_(
-    "IOHomeAtlanticModeSelect", select_component.Select, cg.Component
-)
-IOHomeAtlanticPresetSelect = home_io_control_ns.class_(
-    "IOHomeAtlanticPresetSelect", select_component.Select, cg.Component
-)
-IOHomeAtlanticComfortNumber = home_io_control_ns.class_(
-    "IOHomeAtlanticComfortNumber", number_component.Number, cg.Component
 )
 
 CONF_NIGHT_LIGHT = "night_light"
 
-CONF_ATLANTIC_POWER_SWITCH_ID = "_atlantic_power_switch_id"
-CONF_ATLANTIC_MODE_SELECT_ID = "_atlantic_mode_select_id"
-CONF_ATLANTIC_PRESET_SELECT_ID = "_atlantic_preset_select_id"
-CONF_ATLANTIC_COMFORT_NUMBER_ID = "_atlantic_comfort_number_id"
-
-ATLANTIC_MODE_OPTIONS = ["Basic", "Prog", "Auto"]
-ATLANTIC_SETPOINT_PRESET_OPTIONS = [
-    "Confort+",
-    "Confort",
-    "Confort-1",
-    "Confort-2",
-    "Éco",
-    "Hors-gel",
-]
-ATLANTIC_PILOT_WIRE_PRESET_OPTIONS = [
-    "Confort",
-    "Confort-1",
-    "Confort-2",
-    "Éco",
-    "Hors-gel",
-]
-
-
-def _is_pilot_wire_entry(config):
-    return config.get(CONF_SUBTYPE, 0) == 0 and config.get(CONF_MODEL) == "pilot_wire_interface"
-
 
 def _validate_night_light(config):
-    """Accept `night_light:` only on a heater kind that has one (the NIGHT_LIGHT capability of its row)."""
+    """Accept `night_light:` only on a heater kind that has one (the NIGHT_LIGHT capability of its row).
+
+    Unlike require_feature(), this also rejects the key when no io_device_type is declared: the light's
+    registers would otherwise go to a heater nothing says has them.
+    """
     if CONF_NIGHT_LIGHT not in config or declared_has_feature(config, "NIGHT_LIGHT"):
         return config
     raise cv.Invalid(
@@ -120,7 +77,12 @@ def _validate_night_light(config):
 
 
 def _validate_sync_clock(config):
-    """Accept `sync_clock: true` only on a heater kind with a clock (the HEATER_CLOCK capability of its row)."""
+    """Accept `sync_clock: true` only on a heater kind with a clock (the HEATER_CLOCK capability of its row).
+
+    Like `night_light:`, the key is also rejected when no io_device_type is declared: a clock would otherwise
+    be written to a device nothing says has one. `sync_clock: false` is accepted everywhere. That the hub has a
+    time source (`time_id:`) is a check of the whole YAML (final_validation.py).
+    """
     if not config.get(CONF_SYNC_CLOCK) or declared_has_feature(config, "HEATER_CLOCK"):
         return config
     raise cv.Invalid(
@@ -148,80 +110,28 @@ def _validate_sub_node_id(config):
     return config
 
 
-def _validate_atlantic_controls(config):
-    """Accept `atlantic_controls: true` and `comfort_temperature:` only on supported Atlantic radiator or
-    pilot-wire kinds."""
-    if CONF_COMFORT_TEMPERATURE in config and not config.get(CONF_ATLANTIC_CONTROLS):
-        raise cv.Invalid(
-            "comfort_temperature requires atlantic_controls: true",
-            path=[CONF_COMFORT_TEMPERATURE],
-        )
-    if not config.get(CONF_ATLANTIC_CONTROLS):
-        return config
-
-    type_name = device_type_name(config.get(CONF_DEVICE_TYPE)) if CONF_DEVICE_TYPE in config else None
-    subtype = config.get(CONF_SUBTYPE, 0)
-    model = config.get(CONF_MODEL)
-    valid_radiator = type_name == "electrical_heater" and subtype == 1 and model != "towel_dryer"
-    valid_pilot_wire = type_name == "electrical_heater" and _is_pilot_wire_entry(config)
-    if not (valid_radiator or valid_pilot_wire):
-        raise cv.Invalid(
-            "atlantic_controls applies to Atlantic electrical heaters (io_device_type: electrical_heater "
-            "with io_subtype: 1, or io_subtype: 0 and io_model: pilot_wire_interface)",
-            path=[CONF_ATLANTIC_CONTROLS],
-        )
-    if CONF_COMFORT_TEMPERATURE in config and valid_pilot_wire:
-        raise cv.Invalid(
-            "comfort_temperature applies to adjustable-setpoint radiators (io_subtype: 1) only: a pilot-wire "
-            "interface sets its comfort temperature on the heater itself",
-            path=[CONF_COMFORT_TEMPERATURE],
-        )
-    return config
-
-
 def _inject_companion_ids(config):
-    """Declare the heater companion IDs during validation (ESPHome 2026.x StaticVector sizing)."""
+    """Declare the heater companion IDs during validation (ESPHome 2026.x StaticVector sizing): the reading
+    companions of the declared kind (the window sensor and its detection switch, where it has WINDOW_COMPANIONS) and
+    the diagnostic sensors."""
     inject_reading_companion_ids(config, CONF_ID, CLIMATE_PLATFORM)
-    inject_companion_sensor_ids(config, CONF_ID)
-
-    if config.get(CONF_ATLANTIC_CONTROLS):
-        config[CONF_ID].type = IOHomeAtlanticClimate
-        base = companion_id_base(config, CONF_ID)
-        declare_generated_entity(
-            config,
-            CONF_ATLANTIC_POWER_SWITCH_ID,
-            f"{base}_power_switch",
-            IOHomeAtlanticPowerSwitch,
-        )
-        declare_generated_entity(
-            config,
-            CONF_ATLANTIC_PRESET_SELECT_ID,
-            f"{base}_preset_select",
-            IOHomeAtlanticPresetSelect,
-        )
-        if not _is_pilot_wire_entry(config):
-            declare_generated_entity(
-                config,
-                CONF_ATLANTIC_MODE_SELECT_ID,
-                f"{base}_mode_select",
-                IOHomeAtlanticModeSelect,
-            )
-            declare_generated_entity(
-                config,
-                CONF_ATLANTIC_COMFORT_NUMBER_ID,
-                f"{base}_comfort_temperature",
-                IOHomeAtlanticComfortNumber,
-            )
-    return config
+    return inject_companion_sensor_ids(config, CONF_ID)
 
 
+# The range a heating temperature interface encodes its temperature over. It defaults to -40..+80 degrees
+# Celsius (proto_heating.h) as an assumption; a device that turns out to use another range is told here.
+# A heat pump uses the fixed range, so the keys do not apply to it (the TEMPERATURE_RANGE capability). Mirrors
+# HEATING_TEMPERATURE_RANGE_MIN_C / _MAX_C.
 DEFAULT_TEMPERATURE_RANGE_C = (-40.0, 80.0)
 TEMPERATURE_RANGE_BOUNDS_C = (-50.0, 100.0)
 
 
 def _validate_temperature_range(config):
+    # Applies to the two keys only when one is given; the other keeps its default.
     if CONF_MIN_TEMPERATURE not in config and CONF_MAX_TEMPERATURE not in config:
         return config
+    # The TEMPERATURE_RANGE capability of the declared kind; no declared kind has none, so the keys stay rejected
+    # there as well (the range would otherwise go to a device nothing says has one).
     if not declared_has_feature(config, "TEMPERATURE_RANGE"):
         raise cv.Invalid(
             "min_temperature and max_temperature apply to io_device_type: heating_temperature_interface "
@@ -245,22 +155,26 @@ def _validate_temperature_range(config):
 
 
 CONFIG_SCHEMA = cv.All(
+    # First: the nested blocks need the sub-device before their schemas' duplicate-name check runs.
     inherit_device_into_nested(nested_companion_keys(CLIMATE_PLATFORM, (CONF_NIGHT_LIGHT,))),
     climate.climate_schema(IOHomeClimate)
     .extend(platform_schema_extension())
     .extend(
         {
             cv.Optional(CONF_SUB_NODE_ID): validate_device_id,
-            cv.Optional(CONF_ATLANTIC_CONTROLS, default=False): cv.boolean,
-            cv.Optional(CONF_COMFORT_TEMPERATURE): cv.float_range(min=7.0, max=28.0),
             cv.Optional(CONF_MIN_TEMPERATURE): cv.temperature,
             cv.Optional(CONF_MAX_TEMPERATURE): cv.temperature,
+            # Experimental: the hub sets the heater's clock from the `time:` entry its `time_id:` names (ADR 0144).
             cv.Optional(CONF_SYNC_CLOCK, default=False): cv.boolean,
+            # A dimmable light; its IDs are declared by the schema's own GenerateIDs.
             cv.Optional(CONF_NIGHT_LIGHT): light.light_schema(
                 IOHomeHeaterNightLight, light.LightType.BRIGHTNESS_ONLY
             )
             .extend(INSTANT_LIGHT_TRANSITION)
             .extend(cv.COMPONENT_SCHEMA),
+            # The opt-in reading entities (the heating level, central-heating mode, occupancy, energy, run timers):
+            # each but the level costs one register read per poll and only some heaters have the register or report
+            # a level (DEVICE_READINGS in hub_validators.py).
             **reading_keys_schema(CLIMATE_PLATFORM),
         }
     )
@@ -271,100 +185,10 @@ CONFIG_SCHEMA = cv.All(
     _validate_night_light,
     _validate_sync_clock,
     _validate_sub_node_id,
-    _validate_atlantic_controls,
     functools.partial(validate_reading_keys, platform=CLIMATE_PLATFORM),
     warn_if_experimental_kind,
     _inject_companion_ids,
 )
-
-
-async def _atlantic_controls_to_code(var, config):
-    if CONF_COMFORT_TEMPERATURE in config:
-        cg.add(var.set_default_comfort_temperature(config[CONF_COMFORT_TEMPERATURE]))
-
-    power_sw = await create_generated_entity(
-        config,
-        CONF_ATLANTIC_POWER_SWITCH_ID,
-        None,
-        schema=switch_component.switch_schema(
-            IOHomeAtlanticPowerSwitch,
-            default_restore_mode="DISABLED",
-            icon="mdi:power",
-        ),
-        new_entity=switch_component.new_switch,
-        values=inherit_esphome_device(
-            {CONF_NAME: companion_entity_name(config, "Marche / Arrêt")}, config
-        ),
-        new_args=(var,),
-    )
-    cg.add(var.set_power_switch(power_sw))
-
-    if CONF_ATLANTIC_MODE_SELECT_ID in config:
-        mode_sel = await create_generated_entity(
-            config,
-            CONF_ATLANTIC_MODE_SELECT_ID,
-            None,
-            schema=select_component.select_schema(
-                IOHomeAtlanticModeSelect,
-                icon="mdi:thermostat",
-            ),
-            new_entity=select_component.new_select,
-            values=inherit_esphome_device(
-                {CONF_NAME: companion_entity_name(config, "Mode")}, config
-            ),
-            new_args=(var,),
-            options=ATLANTIC_MODE_OPTIONS,
-        )
-        cg.add(var.set_mode_select(mode_sel))
-
-    preset_opts = (
-        ATLANTIC_PILOT_WIRE_PRESET_OPTIONS
-        if _is_pilot_wire_entry(config)
-        else ATLANTIC_SETPOINT_PRESET_OPTIONS
-    )
-    preset_sel = await create_generated_entity(
-        config,
-        CONF_ATLANTIC_PRESET_SELECT_ID,
-        None,
-        schema=select_component.select_schema(
-            IOHomeAtlanticPresetSelect,
-            icon="mdi:tune-variant",
-        ),
-        new_entity=select_component.new_select,
-        values=inherit_esphome_device(
-            {CONF_NAME: companion_entity_name(config, "Réglage")}, config
-        ),
-        new_args=(var,),
-        options=preset_opts,
-    )
-    cg.add(var.set_preset_select(preset_sel))
-
-    if CONF_ATLANTIC_COMFORT_NUMBER_ID in config:
-        comfort_schema = number_component.number_schema(
-            IOHomeAtlanticComfortNumber,
-            unit_of_measurement="°C",
-            device_class="temperature",
-            icon="mdi:home-thermometer",
-            entity_category=ENTITY_CATEGORY_CONFIG,
-        )
-        comfort_values = inherit_esphome_device(
-            {CONF_NAME: companion_entity_name(config, "Température de confort")}, config
-        )
-        if "mode" in comfort_schema.schema:
-            comfort_values["mode"] = "BOX"
-        comfort_num = await create_generated_entity(
-            config,
-            CONF_ATLANTIC_COMFORT_NUMBER_ID,
-            None,
-            schema=comfort_schema,
-            new_entity=number_component.new_number,
-            values=comfort_values,
-            new_args=(var,),
-            min_value=7.0,
-            max_value=28.0,
-            step=0.5,
-        )
-        cg.add(var.set_comfort_number(comfort_num))
 
 
 async def to_code(config):
@@ -400,6 +224,3 @@ async def to_code(config):
         await light.register_light(night_light, night_light_config)
         cg.add(night_light.set_parent(parent))
         cg.add(night_light.set_device_id(config[CONF_IO_DEVICE_ID]))
-
-    if config.get(CONF_ATLANTIC_CONTROLS):
-        await _atlantic_controls_to_code(var, config)
