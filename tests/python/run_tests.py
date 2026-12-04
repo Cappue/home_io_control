@@ -1675,7 +1675,7 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "WINDOW_OPEN": ("Window", "window_sensor"),
         "OPEN_WINDOW_DETECTION": ("Open Window Detection", "window_detection_switch"),
     }
-    assert companions["OPEN_WINDOW_DETECTION"]["disabled_by_default"] is True
+    assert not companions["OPEN_WINDOW_DETECTION"].get("disabled_by_default")
     assert companions["WINDOW_OPEN"]["device_class"] == "window"
     try:
         pc._reading_entity_schema({"key": "x", "entity": None})

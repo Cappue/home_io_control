@@ -450,13 +450,14 @@ IoDevice radiator_readings(HeatingMode mode, float in_force_c) {
 
 }  // namespace
 
-TEST(HeatingProfilesProgramme, ARadiatorRunsItsProgrammeInProgAndInAutoButNotInManualOffOrExternal) {
-  for (const HeatingMode mode : {HeatingMode::PROG, HeatingMode::AUTO}) {
-    const IoDevice r = radiator_readings(mode, 17.5F);
-    EXPECT_TRUE(programme_period_active(test::radiator_profile(), r)) << static_cast<int>(mode);
-    EXPECT_FLOAT_EQ(programme_temperature_in_force(test::radiator_profile(), r), 17.5F) << static_cast<int>(mode);
+TEST(HeatingProfilesProgramme, ARadiatorRunsItsProgrammeInProgOnlyAndNotInAutoManualOffOrExternal) {
+  {
+    const IoDevice r = radiator_readings(HeatingMode::PROG, 17.5F);
+    EXPECT_TRUE(programme_period_active(test::radiator_profile(), r));
+    EXPECT_FLOAT_EQ(programme_temperature_in_force(test::radiator_profile(), r), 17.5F);
   }
-  for (const HeatingMode mode : {HeatingMode::MANUAL, HeatingMode::OFF, HeatingMode::EXTERNAL_SETPOINT}) {
+  for (const HeatingMode mode :
+       {HeatingMode::AUTO, HeatingMode::MANUAL, HeatingMode::OFF, HeatingMode::EXTERNAL_SETPOINT}) {
     const IoDevice r = radiator_readings(mode, 17.5F);
     EXPECT_FALSE(programme_period_active(test::radiator_profile(), r)) << static_cast<int>(mode);
     EXPECT_TRUE(std::isnan(programme_temperature_in_force(test::radiator_profile(), r))) << static_cast<int>(mode);
