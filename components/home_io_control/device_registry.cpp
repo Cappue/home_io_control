@@ -57,7 +57,8 @@ void DeviceRegistry::add(const std::string &device_id, const DeviceConfig &cfg) 
     const bool unique_sub_node = cfg.push_sub_node_id != device_id &&
                                  devices_.count(cfg.push_sub_node_id) == 0 &&
                                  push_sub_nodes_.count(cfg.push_sub_node_id) == 0;
-    if (unique_sub_node && hex_to_bytes(cfg.push_sub_node_id, sub_bytes, NODE_ID_SIZE)) {
+    if (unique_sub_node && hex_to_bytes(cfg.push_sub_node_id, sub_bytes, NODE_ID_SIZE) &&
+        stored_node_id_is_valid(sub_bytes)) {
       push_sub_nodes_[cfg.push_sub_node_id] = device_id;
     } else {
       ESP_LOGW(TAG, "Ignoring invalid or colliding push sub_node_id %s for device %s", cfg.push_sub_node_id.c_str(),

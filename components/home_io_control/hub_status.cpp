@@ -998,9 +998,12 @@ bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame,
 
   // Only the first push of a burst arms the authenticated read: re-arming the per-device timer on every push would
   // let a repeated (possibly spoofed) push move that read back forever and keep an unverified value alive.
+  // Returns whether this push armed the read: false while one is pending or once the shared budget is spent.
   const auto arm_verify_poll = [this, &heater_id]() {
-    if (this->push_verify_gate_.should_arm(heater_id, millis(), HEATER_PUSH_VERIFY_POLL_DELAY_MS))
-      this->schedule_status_poll_(heater_id, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+    if (!this->push_verify_gate_.should_arm(heater_id, millis(), HEATER_PUSH_VERIFY_POLL_DELAY_MS))
+      return false;
+    this->schedule_status_poll_(heater_id, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+    return true;
   };
 
   const std::optional<HeaterPushWrite> push =
@@ -1008,10 +1011,10 @@ bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame,
   if (!push.has_value()) {
     if (!is_heater_push_write_envelope(frame, this->node_id_))
       return false;
-    ESP_LOGD(detail::TAG,
-             "Device %s: local panel push reg=0x01%02X from %s (not applied); scheduling authenticated poll",
-             heater_id.c_str(), static_cast<unsigned>(frame.data[3]), src_id.c_str());
-    arm_verify_poll();
+    const bool armed = arm_verify_poll();
+    ESP_LOGD(detail::TAG, "Device %s: local panel push reg=0x01%02X from %s (not applied); %s", heater_id.c_str(),
+             static_cast<unsigned>(frame.data[3]), src_id.c_str(),
+             armed ? "authenticated poll armed" : "authenticated poll already pending or over budget");
     return true;
   }
 
@@ -1020,10 +1023,8 @@ bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame,
       this->push_ack_limiter_.allow_ack(frame.src, millis())) {
     IoFrame ack{};
     if (build_heater_push_ack(ack, this->node_id_, frame.src)) {
-      const uint32_t tx_freq = rx_freq_hz != 0 ? rx_freq_hz : FREQ_CH2;
-      ack_sent = this->with_busy_([&]() {
-        return this->transmit_frame_(ack, tx_freq, this->radio_->response_preamble());
-      });
+      const uint32_t tx_freq = ChannelSet::all().contains(rx_freq_hz) ? rx_freq_hz : FREQ_CH2;
+      ack_sent = this->transmit_frame_(ack, tx_freq, this->radio_->response_preamble());  // holds busy_ itself
     }
   }
 
@@ -1034,7 +1035,7 @@ bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame,
              YESNO(ack_sent));
     this->notify_device_update_(heater_id);
   }
-  arm_verify_poll();
+  (void) arm_verify_poll();
   return true;
 }
 

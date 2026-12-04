@@ -182,6 +182,70 @@ TEST(HubHeaterPush, RepeatedPushesNeverMoveTheAuthenticatedVerifyPollBack) {
   EXPECT_EQ(hub.last_timeout_ms_, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
 }
 
+TEST(HubHeaterPush, PushAfterAQuietPeriodOfMoreThanTwentyFourDaysStillArmsTheVerifyPoll) {
+  esphome::test_clock::ManualClock clock(50000);
+  MockRadio radio;
+  HeaterPushTestHub hub;
+  hub.configure_with_heater(radio, "ABC123", "ABC122");
+
+  const uint8_t sub_node[3] = {0xAB, 0xC1, 0x22};
+  const uint8_t own_node[3] = {0xC0, 0xFF, 0xEE};
+  const RadioRxPacket pkt =
+      test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
+
+  hub.process_received_packet_(pkt);
+  ASSERT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id(HEATER_NODE));
+
+  hub.last_timeout_id_ = 0;
+  esphome::test_clock::advance_ms(HEATER_PUSH_VERIFY_POLL_DELAY_MS + 0x80000000U);
+  hub.process_received_packet_(pkt);
+  EXPECT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id(HEATER_NODE))
+      << "a push 24.8 days after the previous one must still be verified";
+  EXPECT_EQ(hub.last_timeout_ms_, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+}
+
+TEST(HubHeaterPush, PushStreamTriggersAtMostTheSharedBudgetOfVerifyPollsPerWindow) {
+  esphome::test_clock::ManualClock clock(60000);
+  MockRadio radio;
+  HeaterPushTestHub hub;
+  hub.configure_with_heater(radio, "ABC123", "ABC122");
+
+  const uint8_t sub_node[3] = {0xAB, 0xC1, 0x22};
+  const uint8_t own_node[3] = {0xC0, 0xFF, 0xEE};
+  const RadioRxPacket pkt =
+      test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
+
+  // One push each time the previous verify poll is due: every push would arm a new authenticated read.
+  uint32_t armed = 0;
+  for (uint32_t i = 0; i < PushVerifyPollGate::GLOBAL_WINDOW_MS / HEATER_PUSH_VERIFY_POLL_DELAY_MS; ++i) {
+    hub.last_timeout_id_ = 0;
+    hub.process_received_packet_(pkt);
+    if (hub.last_timeout_id_ == decisions::remote_poll_timer_id(HEATER_NODE)) {
+      ++armed;
+    }
+    esphome::test_clock::advance_ms(HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+  }
+  EXPECT_EQ(armed, PushVerifyPollGate::MAX_ARMS_PER_WINDOW) << "the push stream is held to the shared budget";
+  EXPECT_FLOAT_EQ(test::number_read(*hub.get_device("ABC123"), DeviceRegister::PRESENCE), 1.0F)
+      << "a push refused a verify poll still stores its value until the regular poll";
+
+  hub.last_timeout_id_ = 0;
+  hub.process_received_packet_(pkt);
+  EXPECT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id(HEATER_NODE)) << "the budget resets after its window";
+}
+
+TEST(HubHeaterPush, DeviceRegistryRejectsReservedPushSubNodeIds) {
+  for (const char *reserved : {"000000", "FFFFFF"}) {
+    DeviceRegistry reg;
+    DeviceConfig cfg{};
+    cfg.type = DeviceType::ELECTRICAL_HEATER;
+    cfg.subtype = 1;
+    cfg.push_sub_node_id = reserved;
+    reg.add("ABC123", cfg);
+    EXPECT_TRUE(reg.resolve_push_heater(reserved).empty()) << reserved << " is not a usable node address";
+  }
+}
+
 TEST(HubHeaterPush, DeviceRegistryRejectsDuplicateAndClashingPushSubNodeIds) {
   DeviceRegistry reg;
 

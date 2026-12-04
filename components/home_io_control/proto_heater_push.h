@@ -21,7 +21,9 @@
 ///      unbounded share of the 868 MHz transmit time, however many sub-nodes are declared.
 ///   4. Bounded trust (`PushVerifyPollGate`): the first push of a burst arms one authenticated AES-128 read of the
 ///      heater, and later pushes never move it back, so an unauthenticated value is re-read at most
-///      `HEATER_PUSH_VERIFY_POLL_DELAY_MS` after it arrived, even under a continuous spoofed stream.
+///      `HEATER_PUSH_VERIFY_POLL_DELAY_MS` after it arrived, even under a continuous spoofed stream. A budget shared
+///      by every heater caps how many of those reads pushes can trigger, so a stream spread over all declared
+///      sub-nodes cannot turn each spoofed frame into an authenticated exchange on the air.
 
 #include "proto_constants.h"
 #include "proto_device_features.h"
@@ -210,26 +212,47 @@ class PushAckRateLimiter {
   bool global_started_{false};
 };
 
-/// @brief Arms at most one authenticated verify poll per heater for a burst of unauthenticated 0x20 pushes.
+/// @brief Arms at most one authenticated verify poll per heater for a burst of unauthenticated 0x20 pushes, and at most
+///        MAX_ARMS_PER_WINDOW polls over GLOBAL_WINDOW_MS across every heater.
 /// @details The hub's per-device poll timer is re-armed by every schedule call, so a push repeated every few seconds (a
 ///          spoofed RF stream) would otherwise move the verification back forever and keep the spoofed value alive.
-///          The first push arms the poll; pushes that arrive before it is due leave it where it is.
+///          The first push arms the poll; pushes that arrive before it is due leave it where it is. Each armed poll is
+///          an authenticated exchange on the air, hence the shared budget; a push it refuses keeps its value until the
+///          heater's regular poll reads it again.
+///          Times are compared as unsigned elapsed millis() since the arming, exact for any gap below 49.7 days. A
+///          signed comparison with a stored due time would read a poll armed more than 24.8 days ago as still pending,
+///          and refuse every push of that heater for the next 24.8 days.
 class PushVerifyPollGate {
  public:
-  /// @return true when the caller must arm the verify poll for @p heater_id now: none is pending at @p now_ms. The
-  ///         poll is then counted as due at `now_ms + delay_ms`.
+  static constexpr uint32_t GLOBAL_WINDOW_MS = 60000;
+  static constexpr uint8_t MAX_ARMS_PER_WINDOW = 6;
+
+  /// @return true when the caller must arm the verify poll for @p heater_id now: none armed less than @p delay_ms
+  ///         before @p now_ms is pending, and the shared budget has room. Only an allowed poll is counted.
   [[nodiscard]] bool should_arm(const std::string &heater_id, uint32_t now_ms, uint32_t delay_ms) {
-    const auto it = this->due_ms_.find(heater_id);
-    if (it != this->due_ms_.end() && static_cast<int32_t>(now_ms - it->second) < 0) {
+    const auto it = this->armed_at_ms_.find(heater_id);
+    if (it != this->armed_at_ms_.end() && (now_ms - it->second) < delay_ms) {
       return false;
     }
-    this->due_ms_[heater_id] = now_ms + delay_ms;
+    if (!this->window_started_ || (now_ms - this->window_start_ms_) >= GLOBAL_WINDOW_MS) {
+      this->window_start_ms_ = now_ms;
+      this->window_count_ = 0;
+      this->window_started_ = true;
+    }
+    if (this->window_count_ >= MAX_ARMS_PER_WINDOW) {
+      return false;
+    }
+    ++this->window_count_;
+    this->armed_at_ms_[heater_id] = now_ms;
     return true;
   }
 
  private:
-  /// Heater device_id -> millis() at which its armed verify poll fires. Holds only heaters that declare `sub_node_id:`.
-  std::map<std::string, uint32_t> due_ms_;
+  /// Heater device_id -> millis() at which its last verify poll was armed. Holds only heaters with `sub_node_id:`.
+  std::map<std::string, uint32_t> armed_at_ms_;
+  uint32_t window_start_ms_{0};
+  uint8_t window_count_{0};
+  bool window_started_{false};
 };
 
 }  // namespace home_io_control

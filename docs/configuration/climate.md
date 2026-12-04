@@ -80,6 +80,10 @@ The keys every entity platform shares (`name`, `io_device_id`, `io_device_type`,
   `time_id:` on `home_io_control:`. Experimental: no write by the hub has been confirmed on a heater. Accepted on a
   radiator, `io_model: towel_dryer` and `io_model: heater_with_light`, and needs `time_id:` on the hub. See
   [Setting the clock of a heater](#setting-the-clock-of-a-heater).
+- `sub_node_id` (Optional): The 6-hex-digit radio address of the auxiliary sub-node of a radiator. The sub-node
+  pushes changes made at the heater's panel and by its sensors, and the hub accepts them only when this option
+  is set. Accepted on the heaters `sync_clock` accepts: a radiator, `io_model: towel_dryer` and
+  `io_model: heater_with_light`. See [Pushes from a radiator's sub-node](#pushes-from-a-radiators-sub-node).
 - `night_light` (Optional): A light entity for the heater's night light. Accepted on
   `io_model: heater_with_light` only. See the section "Heaters with a night light" below.
 - `min_temperature`, `max_temperature` (Optional): The range a thermostat encodes its temperature
@@ -198,7 +202,7 @@ generated as for the other platforms.
 | Entity | Generated for | Notes |
 |---|---|---|
 | `Window` binary sensor (`device_class: window`) | `io_device_type: "electrical_heater"` with `io_subtype: 1`, without `io_model: towel_dryer` | The heater's own window sensor. Reported to work on an AGILIA IO and on a Sauter Hekla (issue #222) |
-| `Open Window Detection` switch | The same entries | Experimental, disabled by default. The setting is read on every poll, so a change made at the heater's panel or in the vendor app appears at the next poll (issue #222). A poll that misses the setting keeps the switch as it was. A change made with the switch shows a moment after the command, once the heater has accepted it and the hub has read the setting back |
+| `Open Window Detection` switch | The same entries | Experimental, enabled by default. The setting is read on every poll, so a change made at the heater's panel or in the vendor app appears at the next poll (issue #222). A poll that misses the setting keeps the switch as it was. A change made with the switch shows a moment after the command, once the heater has accepted it and the hub has read the setting back |
 | Night light | An entry with a `night_light:` block | See the section "Heaters with a night light" below |
 | `Heating level` text sensor | An entry with a `heating_level:` block, on a plain electrical heater or a towel dryer | See the section "Heating level sensor" below |
 | Central heating mode binary sensor, central heating mode switch | An entry with a `central_heating_mode:` or `central_heating_mode_switch:` block | Experimental. See the section "Central-heating mode sensor and switch" below |
@@ -211,6 +215,60 @@ generated as for the other platforms.
 
 A towel dryer has no window function, so it gets neither window entity. A heater declared without
 `io_device_type` gets none either, because nothing in the YAML says what it is.
+
+## Pushes from a radiator's sub-node
+
+Some radiators have an auxiliary radio sub-node: Luminous Atlantic, Thermor and Sauter radiators do. It
+pushes changes made at the heater's panel and by its sensors to the hub, as addressed 2W `CMD_WRITE_PRIVATE`
+(`0x20`) frames, and expects an immediate `0x21` acknowledgement. Declare its address with `sub_node_id:`:
+
+```yaml
+climate:
+  - platform: home_io_control
+    name: "Office radiator"
+    io_device_id: "A1B2C3"
+    io_device_type: "electrical_heater"
+    io_subtype: 1
+    sub_node_id: "BD684B"
+```
+
+- Without `sub_node_id:`, no push is accepted for that heater.
+- The address must differ from the entry's `io_device_id`. The whole-YAML check also rejects an address
+  equal to the hub's `node_id`, a `oneway_controllers` identity, any declared `io_device_id`, any
+  `linked_remotes` entry, or another heater's `sub_node_id:`.
+- `000000` and `FFFFFF` pass the YAML check, but the hub ignores them at boot and logs
+  "Ignoring invalid or colliding push sub_node_id ... for device ...".
+- To find the address, leave `sub_node_id:` out and press a button on the heater's panel. The hub then logs a
+  warning such as `rx issue=unhandled_cmd cmd=WRITE_PRIVATE(0x20) src=<address> dst=<hub node_id>`. The `src`
+  is the sub-node.
+
+### What the hub does with a push
+
+- **Telemetry registers.** Four registers are applied from a push, without AES authentication: occupancy
+  `0x0110`, open-window sensor `0x010E`, night-light on or off `0x0144` and night-light brightness `0x0142`.
+  Each one is applied only when the heater declares the matching feature (`OCCUPANCY`,
+  `WINDOW_COMPANIONS`, `NIGHT_LIGHT`) and the payload has the exact length.
+- **Acknowledgement.** The hub answers an applied push with a `0x21` ACK on the channel the push arrived on.
+  If that is not one of the three io-homecontrol channels, it answers on channel 2. The ACK is skipped while
+  the radio is busy or failed.
+- **Other registers.** Mode `0x0100`, setpoint `0x0103`, override `0x011D` and every other register are never
+  applied from a push and get no ACK. They are set only by the AES-128 authenticated exchanges
+  ([ADR 0022](../adr/0022-unauthenticated-status-frames-are-never-applied.md)). The four telemetry registers
+  are the only bounded exception.
+- **Verify read.** A push, applied or not, arms one authenticated read of the heater 5 s later
+  (`HEATER_PUSH_VERIFY_POLL_DELAY_MS`), within the limits below. So a change made at the panel shows in about
+  5 s, and an unauthenticated value is read again within 5 s. The first push of a burst arms the read; later
+  pushes do not move it back.
+- **Limits against floods of pushes.** They bound what a stream of pushes, spoofed or not, can trigger:
+  - at most 4 ACKs per sub-node per 2 s, and at most 12 ACKs across all sub-nodes per 60 s;
+  - at most one verify read per heater per 5 s burst, and at most 6 verify reads per 60 s across all heaters.
+  A telemetry push over these limits is still applied: only its ACK or its extra read is skipped. Once the
+  shared read budget is spent, its value stands until the heater's next regular poll.
+
+The hub logs an applied push at INFO, `Device <id>: push <register>=<value> from <sub-node> (ack=YES|NO)`. A
+push that is not applied is logged at DEBUG, `Device <id>: local panel push reg=0x01xx from <sub-node> (not
+applied); authenticated poll armed`, or `… authenticated poll already pending or over budget` when it arms no
+new read.
 
 ## Heaters with a night light
 

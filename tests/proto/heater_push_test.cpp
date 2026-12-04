@@ -116,3 +116,36 @@ TEST(HeaterPushSecurity, VerifyPollGateArmsOncePerBurstPerHeaterAndAgainOnceDue)
   EXPECT_FALSE(gate.should_arm("WRAP01", near_wrap + 4000U, delay));
   EXPECT_TRUE(gate.should_arm("WRAP01", near_wrap + delay, delay));
 }
+
+TEST(HeaterPushSecurity, VerifyPollGateStillArmsAfterAQuietPeriodOfHalfTheMillisRangeOrMore) {
+  const uint32_t delay = HEATER_PUSH_VERIFY_POLL_DELAY_MS;
+  // 24.8 days (2^31 ms) past the due time, 30 days, and just under the 49.7-day millis() period: a signed comparison
+  // with the stored due time reads each of them as "still pending" and refuses to verify for another 24.8 days.
+  for (const uint32_t quiet_ms : {0x80000000U, 0x80000001U, 2592000000U, 0xFFFFE000U}) {
+    PushVerifyPollGate gate;
+    ASSERT_TRUE(gate.should_arm("ABC123", 1000U, delay));
+    EXPECT_TRUE(gate.should_arm("ABC123", 1000U + delay + quiet_ms, delay)) << "quiet for " << quiet_ms << " ms";
+  }
+}
+
+TEST(HeaterPushSecurity, VerifyPollGateCapsPollsAcrossEveryHeaterOverTheLongWindow) {
+  PushVerifyPollGate gate;
+  const uint32_t delay = HEATER_PUSH_VERIFY_POLL_DELAY_MS;
+  const uint32_t start = 1000U;
+
+  // A stream spread over five heaters, each push arriving once its heater's own poll is due: only the shared budget
+  // bounds the authenticated reads it triggers.
+  uint32_t armed = 0;
+  for (uint32_t round = 0; round < 3U; ++round) {
+    for (const char *heater : {"H1", "H2", "H3", "H4", "H5"}) {
+      if (gate.should_arm(heater, start + round * delay, delay)) {
+        ++armed;
+      }
+    }
+  }
+  EXPECT_EQ(armed, PushVerifyPollGate::MAX_ARMS_PER_WINDOW);
+  EXPECT_FALSE(gate.should_arm("H2", start + PushVerifyPollGate::GLOBAL_WINDOW_MS - 1U, delay))
+      << "the shared budget holds for its whole window";
+  EXPECT_TRUE(gate.should_arm("H2", start + PushVerifyPollGate::GLOBAL_WINDOW_MS, delay))
+      << "the shared budget resets once its window elapses";
+}
