@@ -1730,6 +1730,8 @@ class IOHomeControlComponent : public Component,
   std::vector<OneWayPressSubscription> oneway_press_subscriptions_;
   /// Rate limiter capping outbound 0x21 ACKs for opted-in heater push sub-nodes.
   PushAckRateLimiter push_ack_limiter_;
+  /// Keeps a burst of heater pushes from moving its authenticated verify poll back (one poll per burst).
+  PushVerifyPollGate push_verify_gate_;
 };
 
 // ----------------------------------------------------------------------------

@@ -277,7 +277,13 @@ constexpr float TEMPERATURE_VISUAL_MAX_C = 30.0F;  ///< Highest target the card 
 /// habit learning) the radiator's own screen displays COMFORT_SETPOINT (0x0103) while modulating 0x012A internally
 /// (e.g. -2 C setback on Atlantic Divali/Irisium), and ignores writes to DEROGATED_SETPOINT (0x011D).
 /// In PROG (0x02), the temperature in force is register 0x012A and a target set in an eco period goes to 0x011D
-/// (issue #228, ADR 0092, ADR 0094).
+/// (issue #228, ADR 0092, ADR 0094). A Thermor EMOTION 3 H takes that write in an eco period of PROG, not in AUTO or
+/// in a comfort period (issue #228); a Sauter Hekla did not take it in AUTO (issue #222). The radiator reports no
+/// heating level, so the period comes from its registers (period_from_registers(), ADR 0094). A heater that answers
+/// the read of the temperature in force empty keeps the comfort-setpoint write.
+/// \todo Experimental: the split rests on the results of a Thermor EMOTION 3 H (issue #228) and has not run on one.
+///       Also unconfirmed: the override in an eco period of a Sauter Hekla (issue #222), and the three registers on an
+///       AGILIA IO.
 constexpr HeatingProgrammePeriod SETPOINT_HEATER_PROGRAMME_PERIOD = {
     .in_force_fn = DeviceRegister::TEMPERATURE_IN_FORCE,
     .derogation_fn = DeviceRegister::DEROGATED_SETPOINT,

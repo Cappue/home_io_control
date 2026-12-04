@@ -23,6 +23,9 @@ using namespace esphome::home_io_control;
 
 namespace {
 
+/// Node address of the heater "ABC123" configured below, as decisions::remote_poll_timer_id() takes it.
+constexpr uint8_t HEATER_NODE[NODE_ID_SIZE] = {0xAB, 0xC1, 0x23};
+
 class HeaterPushTestHub : public test::TestableHubComponent {
  public:
   void configure_with_heater(MockRadio &radio, const std::string &heater_id = "ABC123",
@@ -91,7 +94,7 @@ TEST(HubHeaterPush, AllowlistedPushStoresValueSendsAckSchedulesVerifyPollWithout
   EXPECT_EQ(sent_ack.data[0], 0x0C);
   EXPECT_EQ(sent_ack.data[1], 0x61);
 
-  EXPECT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id("ABC123"));
+  EXPECT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id(HEATER_NODE));
   EXPECT_EQ(hub.last_timeout_ms_, HEATER_PUSH_VERIFY_POLL_DELAY_MS)
       << "must arm post-push authenticated verification poll";
 }
@@ -116,7 +119,7 @@ TEST(HubHeaterPush, HeatingModeAndSetpointPushesAreRejectedWithZeroAckAndZeroSta
   EXPECT_EQ(radio.get_send_count(), 0);
   EXPECT_EQ(test::wire_read(*dev, DeviceRegister::OPERATING_MODE), -1);
   EXPECT_TRUE(std::isnan(test::number_read(*dev, DeviceRegister::COMFORT_SETPOINT)));
-  EXPECT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id("ABC123"));
+  EXPECT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id(HEATER_NODE));
   EXPECT_EQ(hub.last_timeout_ms_, HEATER_PUSH_VERIFY_POLL_DELAY_MS)
       << "local panel push must arm authenticated verification poll within 5 s";
 }
@@ -146,6 +149,37 @@ TEST(HubHeaterPush, BusyHubSuppressesAckAndRateLimiterCapsBurstAtFourPerWindow) 
   esphome::test_clock::advance_ms(PushAckRateLimiter::WINDOW_MS);
   hub.process_received_packet_(pkt);
   EXPECT_EQ(radio.get_send_count(), PushAckRateLimiter::MAX_ACKS_PER_WINDOW + 1);
+}
+
+TEST(HubHeaterPush, RepeatedPushesNeverMoveTheAuthenticatedVerifyPollBack) {
+  esphome::test_clock::ManualClock clock(40000);
+  MockRadio radio;
+  HeaterPushTestHub hub;
+  hub.configure_with_heater(radio, "ABC123", "ABC122");
+
+  const uint8_t sub_node[3] = {0xAB, 0xC1, 0x22};
+  const uint8_t own_node[3] = {0xC0, 0xFF, 0xEE};
+  const RadioRxPacket pkt =
+      test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
+  const RadioRxPacket refused_pkt =
+      test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x03, 0x00, 0xFA}));
+
+  hub.process_received_packet_(pkt);
+  ASSERT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id(HEATER_NODE));
+  ASSERT_EQ(hub.last_timeout_ms_, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+
+  // A push stream (allowlisted or not) arriving before the read is due must leave the armed timer alone.
+  hub.last_timeout_id_ = 0;
+  esphome::test_clock::advance_ms(HEATER_PUSH_VERIFY_POLL_DELAY_MS - 1000);
+  hub.process_received_packet_(pkt);
+  hub.process_received_packet_(refused_pkt);
+  EXPECT_EQ(hub.last_timeout_id_, 0U) << "a repeated push must not move the authenticated read back";
+
+  // Once the armed read is due, the next push arms a fresh one.
+  esphome::test_clock::advance_ms(1000);
+  hub.process_received_packet_(pkt);
+  EXPECT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id(HEATER_NODE));
+  EXPECT_EQ(hub.last_timeout_ms_, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
 }
 
 TEST(HubHeaterPush, DeviceRegistryRejectsDuplicateAndClashingPushSubNodeIds) {

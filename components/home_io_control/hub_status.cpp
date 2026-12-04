@@ -996,6 +996,13 @@ bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame,
   if (dev == nullptr || !device_uses_heating_registers(dev->type, dev->subtype))
     return false;
 
+  // Only the first push of a burst arms the authenticated read: re-arming the per-device timer on every push would
+  // let a repeated (possibly spoofed) push move that read back forever and keep an unverified value alive.
+  const auto arm_verify_poll = [this, &heater_id]() {
+    if (this->push_verify_gate_.should_arm(heater_id, millis(), HEATER_PUSH_VERIFY_POLL_DELAY_MS))
+      this->schedule_status_poll_(heater_id, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+  };
+
   const std::optional<HeaterPushWrite> push =
       classify_heater_push_write(frame, this->node_id_, dev->features);
   if (!push.has_value()) {
@@ -1004,7 +1011,7 @@ bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame,
     ESP_LOGD(detail::TAG,
              "Device %s: local panel push reg=0x01%02X from %s (not applied); scheduling authenticated poll",
              heater_id.c_str(), static_cast<unsigned>(frame.data[3]), src_id.c_str());
-    this->schedule_status_poll_(heater_id, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+    arm_verify_poll();
     return true;
   }
 
@@ -1027,7 +1034,7 @@ bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame,
              YESNO(ack_sent));
     this->notify_device_update_(heater_id);
   }
-  this->schedule_status_poll_(heater_id, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+  arm_verify_poll();
   return true;
 }
 

@@ -16,8 +16,12 @@
 ///      heater's own declared capabilities (`OCCUPANCY`, `WINDOW_COMPANIONS`, `NIGHT_LIGHT`) and exact payload length.
 ///      Heating modes (`0x0100`), setpoints (`0x0103`), overrides (`0x011D`) and all other registers are strictly
 ///      refused here and remain governed exclusively by AES-128 authenticated exchanges (ADR 0022).
-///   3. Anti-DoS TX duty-cycle guard (`PushAckRateLimiter`): caps outbound 0x21 ACKs per heater to prevent spoofed RF
-///      bursts from starving the operation queue or exhausting the 868 MHz transmit duty cycle.
+///   3. Anti-DoS TX guard (`PushAckRateLimiter`): caps outbound 0x21 ACKs per sub-node over a short window and across
+///      every sub-node over a long window, so spoofed RF bursts can neither starve the operation queue nor claim an
+///      unbounded share of the 868 MHz transmit time, however many sub-nodes are declared.
+///   4. Bounded trust (`PushVerifyPollGate`): the first push of a burst arms one authenticated AES-128 read of the
+///      heater, and later pushes never move it back, so an unauthenticated value is re-read at most
+///      `HEATER_PUSH_VERIFY_POLL_DELAY_MS` after it arrived, even under a continuous spoofed stream.
 
 #include "proto_constants.h"
 #include "proto_device_features.h"
@@ -30,14 +34,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <optional>
 #include <span>
+#include <string>
 
 namespace esphome {
 namespace home_io_control {
 
-/// Delay before scheduling an authenticated AES-128 register poll after an unauthenticated 0x20 push burst, so a
-/// spoofed RF push cannot persist beyond a few seconds while local multi-register bursts finish undisturbed.
+/// Delay between the first unauthenticated 0x20 push of a burst and the authenticated AES-128 register poll that
+/// verifies it: short enough that a spoofed value does not outlive it, long enough for a local multi-register burst to
+/// finish undisturbed. PushVerifyPollGate keeps later pushes of the burst from moving the poll back.
 inline constexpr uint32_t HEATER_PUSH_VERIFY_POLL_DELAY_MS = 5000;
 
 /// Validated push write extracted from an inbound CMD_WRITE_PRIVATE (0x20) frame.
@@ -126,15 +133,36 @@ struct HeaterPushWrite {
   return set_cmd(ack, CMD_WRITE_PRIVATE_ACK, ACK_PAYLOAD, sizeof(ACK_PAYLOAD));
 }
 
-/// @brief Bounded, fixed-memory per-source TX rate limiter protecting 868 MHz duty cycle against spoofed 0x20 floods.
+/// @brief Bounded, fixed-memory TX rate limiter for the 0x21 ACKs answering spoofable 0x20 pushes.
+/// @details Two budgets must both allow an ACK: a short per-source window (a sub-node's own burst) and a long window
+///          shared by every source (the total transmit time a flood can claim, whatever the number of declared
+///          sub-nodes). A refused ACK costs nothing: the pushed value is still stored and verified, and the radiator
+///          simply repeats its push.
 class PushAckRateLimiter {
  public:
   static constexpr uint32_t WINDOW_MS = 2000;
   static constexpr uint8_t MAX_ACKS_PER_WINDOW = 4;
+  static constexpr uint32_t GLOBAL_WINDOW_MS = 60000;
+  static constexpr uint8_t MAX_GLOBAL_ACKS_PER_WINDOW = 12;
   static constexpr size_t MAX_TRACKED_SOURCES = 16;
 
-  /// @return true when an ACK may be transmitted for @p src_node_id at @p now_ms.
+  /// @return true when an ACK may be transmitted for @p src_node_id at @p now_ms; only an allowed ACK is counted.
   [[nodiscard]] bool allow_ack(const uint8_t src_node_id[NODE_ID_SIZE], uint32_t now_ms) {
+    if (!this->global_started_ || (now_ms - this->global_window_start_ms_) >= GLOBAL_WINDOW_MS) {
+      this->global_window_start_ms_ = now_ms;
+      this->global_count_ = 0;
+      this->global_started_ = true;
+    }
+    if (this->global_count_ >= MAX_GLOBAL_ACKS_PER_WINDOW || !this->allow_for_source_(src_node_id, now_ms)) {
+      return false;
+    }
+    ++this->global_count_;
+    return true;
+  }
+
+ private:
+  /// @return true, and counts the ACK, when @p src_node_id still has room in its own short window.
+  [[nodiscard]] bool allow_for_source_(const uint8_t src_node_id[NODE_ID_SIZE], uint32_t now_ms) {
     Slot *target = nullptr;
     Slot *oldest = &slots_[0];
     for (Slot &slot : slots_) {
@@ -170,7 +198,6 @@ class PushAckRateLimiter {
     return true;
   }
 
- private:
   struct Slot {
     uint8_t node_id[NODE_ID_SIZE]{};
     uint32_t window_start_ms{0};
@@ -178,6 +205,31 @@ class PushAckRateLimiter {
     bool used{false};
   };
   std::array<Slot, MAX_TRACKED_SOURCES> slots_{};
+  uint32_t global_window_start_ms_{0};
+  uint8_t global_count_{0};
+  bool global_started_{false};
+};
+
+/// @brief Arms at most one authenticated verify poll per heater for a burst of unauthenticated 0x20 pushes.
+/// @details The hub's per-device poll timer is re-armed by every schedule call, so a push repeated every few seconds (a
+///          spoofed RF stream) would otherwise move the verification back forever and keep the spoofed value alive.
+///          The first push arms the poll; pushes that arrive before it is due leave it where it is.
+class PushVerifyPollGate {
+ public:
+  /// @return true when the caller must arm the verify poll for @p heater_id now: none is pending at @p now_ms. The
+  ///         poll is then counted as due at `now_ms + delay_ms`.
+  [[nodiscard]] bool should_arm(const std::string &heater_id, uint32_t now_ms, uint32_t delay_ms) {
+    const auto it = this->due_ms_.find(heater_id);
+    if (it != this->due_ms_.end() && static_cast<int32_t>(now_ms - it->second) < 0) {
+      return false;
+    }
+    this->due_ms_[heater_id] = now_ms + delay_ms;
+    return true;
+  }
+
+ private:
+  /// Heater device_id -> millis() at which its armed verify poll fires. Holds only heaters that declare `sub_node_id:`.
+  std::map<std::string, uint32_t> due_ms_;
 };
 
 }  // namespace home_io_control

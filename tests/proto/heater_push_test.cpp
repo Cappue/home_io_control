@@ -75,3 +75,44 @@ TEST(HeaterPushSecurity, RateLimiterCapsOutboundAcksUnderFloodAndRecoversAfterWi
   EXPECT_TRUE(limiter.allow_ack(SUB_NODE, 1000U + PushAckRateLimiter::WINDOW_MS))
       << "quota resets once the 2 s window elapses";
 }
+
+TEST(HeaterPushSecurity, RateLimiterCapsTotalAcksAcrossEverySubNodeOverTheLongWindow) {
+  PushAckRateLimiter limiter;
+  const uint32_t start = 5000U;
+  uint8_t node[NODE_ID_SIZE] = {0x70, 0x00, 0x00};
+
+  // A flood refused by its own per-source window consumes none of the shared budget.
+  for (uint8_t i = 0; i < 3U * PushAckRateLimiter::MAX_ACKS_PER_WINDOW; i++) {
+    (void) limiter.allow_ack(SUB_NODE, start);
+  }
+  uint32_t allowed = PushAckRateLimiter::MAX_ACKS_PER_WINDOW;
+
+  // Fresh sources (each within its own quota) are served until the shared budget runs out.
+  while (allowed < PushAckRateLimiter::MAX_GLOBAL_ACKS_PER_WINDOW) {
+    node[2]++;
+    ASSERT_TRUE(limiter.allow_ack(node, start + 10U)) << "source #" << static_cast<unsigned>(node[2]);
+    allowed++;
+  }
+  node[2]++;
+  EXPECT_FALSE(limiter.allow_ack(node, start + 10U)) << "a new sub-node cannot exceed the shared budget";
+  EXPECT_FALSE(limiter.allow_ack(OTHER_NODE, start + PushAckRateLimiter::WINDOW_MS + 10U))
+      << "the shared budget outlives the short per-source window";
+  EXPECT_TRUE(limiter.allow_ack(OTHER_NODE, start + PushAckRateLimiter::GLOBAL_WINDOW_MS))
+      << "the shared budget resets once its long window elapses";
+}
+
+TEST(HeaterPushSecurity, VerifyPollGateArmsOncePerBurstPerHeaterAndAgainOnceDue) {
+  PushVerifyPollGate gate;
+  const uint32_t delay = HEATER_PUSH_VERIFY_POLL_DELAY_MS;
+
+  EXPECT_TRUE(gate.should_arm("ABC123", 1000U, delay)) << "the first push of a burst arms the verify poll";
+  EXPECT_FALSE(gate.should_arm("ABC123", 1000U + delay - 1U, delay)) << "later pushes never move it back";
+  EXPECT_TRUE(gate.should_arm("DEF456", 1000U + delay - 1U, delay)) << "each heater has its own poll";
+  EXPECT_TRUE(gate.should_arm("ABC123", 1000U + delay, delay)) << "a push once the poll is due arms a new one";
+
+  // millis() wrap-around: a poll armed just before the wrap stays pending until its due time after it.
+  const uint32_t near_wrap = 0xFFFFF000U;
+  EXPECT_TRUE(gate.should_arm("WRAP01", near_wrap, delay));
+  EXPECT_FALSE(gate.should_arm("WRAP01", near_wrap + 4000U, delay));
+  EXPECT_TRUE(gate.should_arm("WRAP01", near_wrap + delay, delay));
+}
