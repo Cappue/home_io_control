@@ -28,7 +28,7 @@ struct UartProbeResult {
 };
 
 /// @brief Decode a UART-encoded bitstream from the given bit offset, skipping up to
-/// @ref UART_MAX_IDLE_BITS idle bits between two cells.
+/// `UART_MAX_IDLE_BITS` idle bits between two cells.
 uint8_t decode_uart_probe(const uint8_t *raw, uint8_t raw_len, uint8_t bit_offset, uint8_t *decoded,
                           uint8_t decoded_max_len);
 
