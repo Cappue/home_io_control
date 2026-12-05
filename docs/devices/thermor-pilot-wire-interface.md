@@ -117,6 +117,21 @@ and `low_power: true`:
 - With it, 12 of 12 level commands (Comfort and Eco in turn, on both interfaces) were
   confirmed on the first try, with the short preamble: the challenge was answered and a 23-byte
   closing reply was received. The Exchange Failures and Unconfirmed Exchanges counters stayed at 0.
+- The closing reply of each order is a 23-byte `PRIVATE_RESP` (`0x04`). Both interfaces returned
+  identical bytes. Its data bytes 2-3 (the main-parameter slot) repeat the order sent. Its data
+  bytes 4-5 take only three values: `C8 00` for Comfort, `00 00` for Eco, and `D4 00` for frost
+  protection, Comfort -1, Comfort -2 and Off. The reply follows the order the interface received and
+  carries nothing from the heater. The pilot wire runs one way, from the interface to the heater,
+  which is why the card shows the order last sent.
+
+| Order            | Sent (main parameter) | Reply bytes 2-3 | Reply bytes 4-5 |
+|------------------|-----------------------|-----------------|-----------------|
+| Comfort          | `FC 05`               | `FC 05`         | `C8 00`         |
+| Eco              | `FC 02`               | `FC 02`         | `00 00`         |
+| Frost protection | `FC 01`               | `FC 01`         | `D4 00`         |
+| Comfort -1       | `FC 04`               | `FC 04`         | `D4 00`         |
+| Comfort -2       | `FC 03`               | `FC 03`         | `D4 00`         |
+| Off              | `FC 00`               | `FC 00`         | `D4 00`         |
 
 ## See also
 
