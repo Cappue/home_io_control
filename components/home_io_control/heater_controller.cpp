@@ -361,7 +361,6 @@ bool HeaterController::exchange_heating_(const std::string &device_id, const cha
   const bool acknowledged = replied && response.cmd == CMD_WRITE_PRIVATE_ACK;
 
   if (!acknowledged) {
-    this->engine_.log_debug(device_id.c_str());
     ESP_LOGW(detail::TAG, "Heating %s %s: no CMD_WRITE_PRIVATE_ACK from device %s", direction, label,
              device_id.c_str());
     return false;
