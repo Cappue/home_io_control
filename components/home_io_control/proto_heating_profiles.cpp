@@ -16,6 +16,7 @@
 #include <iterator>
 #include <optional>
 #include <span>
+#include <utility>
 #include <variant>
 
 namespace esphome {
@@ -273,13 +274,14 @@ constexpr HeatingObservedState HEAT_PUMP_OBSERVED[] = {
 constexpr float TEMPERATURE_VISUAL_MIN_C = 5.0F;   ///< Lowest target the card offers for a temperature profile.
 constexpr float TEMPERATURE_VISUAL_MAX_C = 30.0F;  ///< Highest target the card offers for a temperature profile.
 
-/// The programme of a radiator runs while its mode shows as auto, in PROG and in AUTO alike; it has no timed run
-/// on top. The temperature in force is register 0x012A, a target set meanwhile goes to the override register.
-/// A Thermor EMOTION 3 H answers 0x012A and takes a write of 0x011D in an eco period of PROG, not in AUTO or in a
-/// comfort period (issue #228); a Sauter Hekla answers 0x012A and did not take the write in AUTO (issue #222).
-/// So the radiator takes the override in an eco period only (ADR 0092), like the towel dryer. It reports no
-/// heating level, so the period comes from its registers (period_from_registers(), ADR 0094). A heater that
-/// answers the read of the temperature in force empty keeps the comfort-setpoint write.
+/// The weekly programme of a radiator runs in PROG (0x02), not in AUTO (0x00): in AUTO (autonomous occupancy /
+/// habit learning) the radiator's own screen displays COMFORT_SETPOINT (0x0103) while modulating 0x012A internally
+/// (e.g. -2 C setback on Atlantic Divali/Irisium), and ignores writes to DEROGATED_SETPOINT (0x011D).
+/// In PROG (0x02), the temperature in force is register 0x012A and a target set in an eco period goes to 0x011D
+/// (issue #228, ADR 0092, ADR 0094). A Thermor EMOTION 3 H takes that write in an eco period of PROG, not in AUTO or
+/// in a comfort period (issue #228); a Sauter Hekla did not take it in AUTO (issue #222). The radiator reports no
+/// heating level, so the period comes from its registers (period_from_registers(), ADR 0094). A heater that answers
+/// the read of the temperature in force empty keeps the comfort-setpoint write.
 /// \todo Experimental: the split rests on the results of a Thermor EMOTION 3 H (issue #228) and has not run on one.
 ///       Also unconfirmed: the override in an eco period of a Sauter Hekla (issue #222), and the three registers on an
 ///       AGILIA IO.
@@ -288,6 +290,7 @@ constexpr HeatingProgrammePeriod SETPOINT_HEATER_PROGRAMME_PERIOD = {
     .derogation_fn = DeviceRegister::DEROGATED_SETPOINT,
     .override_in_eco_only = true,
     .period_source = PeriodSource::REGISTERS,
+    .mode_wire = static_cast<uint8_t>(HeatingMode::PROG),
 };
 
 /// The electrical heater with an adjustable setpoint (52/1), the AGILIA radiator, and the profile of the models
@@ -563,12 +566,16 @@ const HeatingObservedState *find_observed_preset(const HeatingProfile &profile, 
 
 namespace {
 
-/// @return Whether the mode register, as read, shows the programme (a mode the card shows as `auto`).
+/// @return Whether the mode register, as read, shows the programme.
 bool mode_shows_programme(const HeatingProfile &profile, const IoDevice &dev) {
   // register_wire() is -1 for an unread register, and a value the table does not know has no row: neither is the
   // programme.
   const int mode = register_wire(dev, profile.mode_fn);
-  const HeatingObservedState *shown = mode >= 0 ? find_observed_state(profile, static_cast<uint8_t>(mode)) : nullptr;
+  if (mode < 0)
+    return false;
+  if (profile.programme_period != nullptr && profile.programme_period->mode_wire.has_value())
+    return std::cmp_equal(mode, *profile.programme_period->mode_wire);
+  const HeatingObservedState *shown = find_observed_state(profile, static_cast<uint8_t>(mode));
   return shown != nullptr && shown->hvac == HeatingHvacMode::AUTO;
 }
 

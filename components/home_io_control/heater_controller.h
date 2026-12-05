@@ -831,7 +831,7 @@ class HeaterController {
   RadioDriver *const *radio_;  ///< The hub's radio pointer, for link-health stamps.
   DeviceRegistry &registry_;   ///< Device records and entity notification.
   StatusPollPolicy &policy_;   ///< The poll ladder and tracking window.
-  ExchangeEngine &engine_;     ///< Debug snapshot of the last exchange, logged on a failed one.
+  ExchangeEngine &engine_;     ///< Debug snapshot of the last exchange: whether it saw a challenge.
   HeaterControllerHub hub_;    ///< The injected hub calls.
 };
 

@@ -1675,7 +1675,7 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "WINDOW_OPEN": ("Window", "window_sensor"),
         "OPEN_WINDOW_DETECTION": ("Open Window Detection", "window_detection_switch"),
     }
-    assert companions["OPEN_WINDOW_DETECTION"]["disabled_by_default"] is True
+    assert not companions["OPEN_WINDOW_DETECTION"].get("disabled_by_default")
     assert companions["WINDOW_OPEN"]["device_class"] == "window"
     try:
         pc._reading_entity_schema({"key": "x", "entity": None})
@@ -3285,6 +3285,141 @@ def the_time_source_and_the_clock_opt_in_generate_their_calls_only_where_declare
     with tempfile.TemporaryDirectory() as workdir:
         main_cpp = generated_main_cpp(config, workdir)
     assert "set_time_source" not in main_cpp and "set_sync_clock" not in main_cpp, "no time source, no calls"
+
+
+@case(
+    "climate._validate_sub_node_id",
+    "final_validation.final_validate_sub_node_ids",
+)
+def push_sub_node_validates_kinds_and_address_collisions():
+    """`sub_node_id` requires a register heater and cannot collide with `node_id`, `io_device_id` or another
+    `sub_node_id`; legacy `atlantic_controls` and `comfort_temperature` keys are absent from `climate`."""
+    from esphome import final_validate as fv
+    from esphome.components.home_io_control import climate as c
+    from esphome.components.home_io_control import final_validation as fval
+    from esphome.components.home_io_control import hub_names as n
+    from esphome.components.home_io_control import hub_validators as v
+
+    assert not hasattr(n, "CONF_ATLANTIC_CONTROLS")
+    assert not hasattr(n, "CONF_COMFORT_TEMPERATURE")
+
+    heater = v.DEVICE_TYPE_OPTIONS["electrical_heater"]
+    radiator = {"io_device_id": "A1B2C3", "io_device_type": heater, "io_subtype": 1}
+    pilot_wire = {
+        "io_device_id": "D4E5F6",
+        "io_device_type": heater,
+        "io_subtype": 0,
+        "io_model": "pilot_wire_interface",
+    }
+
+    ok_sub = {**radiator, "sub_node_id": "A1B2C2"}
+    assert c._validate_sub_node_id(ok_sub) is ok_sub
+    expect_invalid(
+        c._validate_sub_node_id,
+        {**pilot_wire, "sub_node_id": "A1B2C2"},
+        "sub_node_id applies to register-protocol heaters only",
+    )
+    expect_invalid(
+        c._validate_sub_node_id,
+        {**radiator, "sub_node_id": "A1B2C3"},
+        "must differ from io_device_id",
+    )
+
+    expect_invalid(
+        c.CONFIG_SCHEMA,
+        {"platform": "home_io_control", "name": "R1", **radiator, "atlantic_controls": True},
+        "extra keys not allowed",
+    )
+    expect_invalid(
+        c.CONFIG_SCHEMA,
+        {"platform": "home_io_control", "name": "R1", **radiator, "comfort_temperature": 20.0},
+        "extra keys not allowed",
+    )
+
+    for entries, hub_cfg, fragment in (
+        (
+            [{"platform": "home_io_control", "name": "R1", "io_device_id": "A1B2C3", "sub_node_id": "C0FFEE"}],
+            {"node_id": "C0FFEE"},
+            "collides with home_io_control node_id",
+        ),
+        (
+            [
+                {"platform": "home_io_control", "name": "R1", "io_device_id": "A1B2C3", "sub_node_id": "D4E5F6"},
+                {"platform": "home_io_control", "name": "R2", "io_device_id": "D4E5F6"},
+            ],
+            {"node_id": "C0FFEE"},
+            "collides with io_device_id",
+        ),
+        (
+            [
+                {
+                    "platform": "home_io_control",
+                    "name": "R1",
+                    "io_device_id": "A1B2C3",
+                    "sub_node_id": "223344",
+                    "linked_remotes": ["223344"],
+                },
+            ],
+            {"node_id": "C0FFEE"},
+            "collides with linked_remotes",
+        ),
+        (
+            [{"platform": "home_io_control", "name": "R1", "io_device_id": "A1B2C3", "sub_node_id": "556677"}],
+            {"node_id": "C0FFEE", "oneway_controllers": [{"id": "ow1", "node_id": "556677"}]},
+            "collides with oneway_controllers",
+        ),
+        (
+            [
+                {"platform": "home_io_control", "name": "R1", "io_device_id": "A1B2C3", "sub_node_id": "112233"},
+                {"platform": "home_io_control", "name": "R2", "io_device_id": "D4E5F6", "sub_node_id": "112233"},
+            ],
+            {"node_id": "C0FFEE"},
+            "is declared by",
+        ),
+    ):
+        token = fv.full_config.set({"climate": entries})
+        try:
+            expect_invalid(fval.final_validate_sub_node_ids, hub_cfg, fragment)
+        finally:
+            fv.full_config.reset(token)
+
+
+@case()
+def push_sub_node_generates_expected_binding():
+    """`sub_node_id` on a register heater emits `set_push_sub_node_id` on the standard `IOHomeClimate` entity."""
+    import tempfile
+
+    from esphome import yaml_util
+
+    config = yaml_util.load_yaml(REPO / "config" / "tests" / "test-esp32-mqtt.yaml")
+    config["climate"] = [
+        {
+            "platform": "home_io_control",
+            "id": "atl_rad",
+            "name": "Radiateur Test",
+            "io_device_id": "A1B2C3",
+            "sub_node_id": "A1B2C2",
+            "io_device_type": "electrical_heater",
+            "io_subtype": 1,
+            "io_model": "heater_with_light",
+        },
+        {
+            "platform": "home_io_control",
+            "id": "atl_pw",
+            "name": "Fil Pilote Test",
+            "io_device_id": "D4E5F6",
+            "io_device_type": "electrical_heater",
+            "io_subtype": 0,
+            "io_model": "pilot_wire_interface",
+        },
+    ]
+    with tempfile.TemporaryDirectory() as workdir:
+        main_cpp = generated_main_cpp(config, workdir)
+
+    assert "IOHomeAtlanticClimate" not in main_cpp
+    assert "IOHomeClimate" in main_cpp
+    assert 'atl_rad->set_push_sub_node_id("A1B2C2");' in main_cpp
+    assert "atl_pw->set_push_sub_node_id(" not in main_cpp
 
 
 # =============================================================================================

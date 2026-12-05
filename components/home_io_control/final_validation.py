@@ -10,7 +10,16 @@ import esphome.config_validation as cv
 import esphome.final_validate as fv
 from esphome.const import CONF_ID
 
-from .hub_names import CONF_HOME_IO_CONTROL_ID, CONF_IO_DEVICE_ID, CONF_SYNC_CLOCK, CONF_TIME_ID
+from .hub_names import (
+    CONF_HOME_IO_CONTROL_ID,
+    CONF_IO_DEVICE_ID,
+    CONF_LINKED_REMOTES,
+    CONF_NODE_ID,
+    CONF_ONEWAY_CONTROLLERS,
+    CONF_SUB_NODE_ID,
+    CONF_SYNC_CLOCK,
+    CONF_TIME_ID,
+)
 from .hub_validators import (
     declared_device_entries,
     final_validate_bridle_uart,
@@ -59,9 +68,67 @@ def final_validate_sync_clock_needs_time_source(config):
     return config
 
 
+def final_validate_sub_node_ids(config):
+    """Reject a `sub_node_id:` that collides with a hub's `node_id`, a `oneway_controllers` identity, a
+    declared `io_device_id`, a `linked_remotes` entry, or another heater's `sub_node_id:`."""
+    full_cfg = fv.full_config.get()
+    hub_id = config.get(CONF_ID)
+    hub_node_id = config.get(CONF_NODE_ID)
+
+    claimed_addresses = {}
+    if hub_node_id:
+        claimed_addresses[hub_node_id] = f"home_io_control node_id {hub_node_id}"
+
+    hub_blocks = full_cfg.get("home_io_control", [])
+    if isinstance(hub_blocks, dict):
+        hub_blocks = [hub_blocks]
+    for hub_entry in hub_blocks:
+        other_node_id = hub_entry.get(CONF_NODE_ID)
+        if other_node_id and other_node_id not in claimed_addresses:
+            claimed_addresses[other_node_id] = f"home_io_control node_id {other_node_id}"
+        for identity in hub_entry.get(CONF_ONEWAY_CONTROLLERS, []):
+            ow_node_id = identity.get(CONF_NODE_ID)
+            if ow_node_id:
+                claimed_addresses[ow_node_id] = f"oneway_controllers id '{identity.get(CONF_ID)}'"
+
+    for identity in config.get(CONF_ONEWAY_CONTROLLERS, []):
+        ow_node_id = identity.get(CONF_NODE_ID)
+        if ow_node_id:
+            claimed_addresses[ow_node_id] = f"oneway_controllers id '{identity.get(CONF_ID)}'"
+
+    entries = list(declared_device_entries(full_cfg))
+    for domain, entry, owner_name in entries:
+        device_id = entry.get(CONF_IO_DEVICE_ID)
+        if device_id:
+            claimed_addresses[device_id] = f"io_device_id of {domain} '{owner_name}'"
+        for remote in entry.get(CONF_LINKED_REMOTES, []):
+            if isinstance(remote, str) and not remote.startswith("class:"):
+                claimed_addresses[remote] = f"linked_remotes of {domain} '{owner_name}'"
+
+    seen_sub_nodes = {}
+    for domain, entry, owner_name in entries:
+        if hub_id is not None and entry.get(CONF_HOME_IO_CONTROL_ID, hub_id) != hub_id:
+            continue
+        sub_id = entry.get(CONF_SUB_NODE_ID)
+        if not sub_id:
+            continue
+        owner = f"{domain} '{owner_name}'"
+        if sub_id in claimed_addresses:
+            raise cv.Invalid(
+                f"sub_node_id {sub_id} on {owner} collides with {claimed_addresses[sub_id]}"
+            )
+        if sub_id in seen_sub_nodes:
+            raise cv.Invalid(
+                f"sub_node_id {sub_id} is declared by {seen_sub_nodes[sub_id]} and by {owner}"
+            )
+        seen_sub_nodes[sub_id] = owner
+    return config
+
+
 def final_validate(config):
     """Every check across the whole YAML, in the order they are reported."""
     config = final_validate_one_main_entity_per_device(config)
+    config = final_validate_sub_node_ids(config)
     config = final_validate_oneway_controller_addresses(config)
     config = final_validate_oneway_drives(config)
     config = final_validate_bridle_uart(config)

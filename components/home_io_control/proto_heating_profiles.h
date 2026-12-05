@@ -183,8 +183,9 @@ enum class PeriodSource : uint8_t {
 };
 
 /// @brief How a heater's own weekly programme shows that it runs, and the temperature it heats to.
-/// @details The programme runs while the heater's mode shows as `auto`: the mode register reads a value the profile's
-///          observed table maps to HVAC auto (PROG on a towel dryer, PROG and AUTO on a radiator) and, where
+/// @details The programme runs while the heater's mode register reads `mode_wire` (when set, as `PROG` on a
+///          setpoint radiator whose `AUTO` mode keeps `COMFORT_SETPOINT` on its display) or, otherwise, a value the
+///          profile's observed table maps to HVAC auto (`PROG` on a towel dryer) and, where
 ///          the profile keeps timed runs in a register of its own, that register reads `idle_preset_state`
 ///          (no boost or drying on top). Then `in_force_fn` holds the temperature the heater heats to; outside
 ///          the programme it is not a temperature (it reads 1 in boost and 2 in drying on a towel dryer).
@@ -212,6 +213,11 @@ struct HeatingProgrammePeriod {
   /// Value of HeatingProfile::preset_fn with no timed run on top; read only by a profile that has
   /// `preset_observed`.
   uint8_t idle_preset_state{0};
+  /// When set, only this wire value of `HeatingProfile::mode_fn` runs the weekly programme (e.g. `HeatingMode::PROG`
+  /// `0x02` on a setpoint radiator, where `HeatingMode::AUTO` `0x00` keeps `COMFORT_SETPOINT` `0x0103` on the radiator
+  /// display and ignores `DEROGATED_SETPOINT` `0x011D`). When `std::nullopt`, any mode mapped to
+  /// `HeatingHvacMode::AUTO` counts as the programme.
+  std::optional<uint8_t> mode_wire = std::nullopt;
 };
 
 /// @brief One heater kind.

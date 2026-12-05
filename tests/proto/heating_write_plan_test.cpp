@@ -348,12 +348,16 @@ TEST(HeatingWritePlan, DeviceFactsSayTheProgrammeRunsWhenTheModeShowsAutoOnAHeat
   test::store_reading(dryer, DeviceReading::TEMPORARY_STATE, static_cast<int16_t>(HeatingTemporaryState::BOOST));
   EXPECT_FALSE(heating_device_facts(&dryer, true).programme_runs) << "a timed run is on top";
 
-  for (const HeatingMode mode : {HeatingMode::PROG, HeatingMode::AUTO}) {
+  IoDevice radiator_prog = heater_record(DeviceModel::NONE, static_cast<int16_t>(HeatingMode::PROG), 17.0F);
+  EXPECT_TRUE(heating_device_facts(&radiator_prog, true).programme_runs);
+  for (const HeatingMode mode : {HeatingMode::AUTO, HeatingMode::MANUAL}) {
     IoDevice radiator = heater_record(DeviceModel::NONE, static_cast<int16_t>(mode), 17.0F);
-    EXPECT_TRUE(heating_device_facts(&radiator, true).programme_runs) << static_cast<int>(mode);
+    EXPECT_FALSE(heating_device_facts(&radiator, true).programme_runs) << static_cast<int>(mode);
+    const HeatingWritePlan plan = plan_heating_write(programme_profile(DeviceModel::NONE), target_request(23.0F),
+                                                     heating_device_facts(&radiator, true));
+    EXPECT_FALSE(plan.temporary_override) << static_cast<int>(mode);
+    EXPECT_EQ(plan.register_fn, DeviceRegister::COMFORT_SETPOINT) << static_cast<int>(mode);
   }
-  IoDevice manual = heater_record(DeviceModel::NONE, static_cast<int16_t>(HeatingMode::MANUAL), 17.0F);
-  EXPECT_FALSE(heating_device_facts(&manual, true).programme_runs);
   EXPECT_FALSE(heating_device_facts(nullptr, true).programme_runs);
 }
 

@@ -450,13 +450,14 @@ IoDevice radiator_readings(HeatingMode mode, float in_force_c) {
 
 }  // namespace
 
-TEST(HeatingProfilesProgramme, ARadiatorRunsItsProgrammeInProgAndInAutoButNotInManualOffOrExternal) {
-  for (const HeatingMode mode : {HeatingMode::PROG, HeatingMode::AUTO}) {
-    const IoDevice r = radiator_readings(mode, 17.5F);
-    EXPECT_TRUE(programme_period_active(test::radiator_profile(), r)) << static_cast<int>(mode);
-    EXPECT_FLOAT_EQ(programme_temperature_in_force(test::radiator_profile(), r), 17.5F) << static_cast<int>(mode);
+TEST(HeatingProfilesProgramme, ARadiatorRunsItsProgrammeInProgOnlyAndNotInAutoManualOffOrExternal) {
+  {
+    const IoDevice r = radiator_readings(HeatingMode::PROG, 17.5F);
+    EXPECT_TRUE(programme_period_active(test::radiator_profile(), r));
+    EXPECT_FLOAT_EQ(programme_temperature_in_force(test::radiator_profile(), r), 17.5F);
   }
-  for (const HeatingMode mode : {HeatingMode::MANUAL, HeatingMode::OFF, HeatingMode::EXTERNAL_SETPOINT}) {
+  for (const HeatingMode mode :
+       {HeatingMode::AUTO, HeatingMode::MANUAL, HeatingMode::OFF, HeatingMode::EXTERNAL_SETPOINT}) {
     const IoDevice r = radiator_readings(mode, 17.5F);
     EXPECT_FALSE(programme_period_active(test::radiator_profile(), r)) << static_cast<int>(mode);
     EXPECT_TRUE(std::isnan(programme_temperature_in_force(test::radiator_profile(), r))) << static_cast<int>(mode);
@@ -641,13 +642,10 @@ TEST(HeatingProfilesPilotWireInterface, APlainHeaterKeepsItsBoost) {
 
 namespace {
 
-/// @return Whether changing one register of a device moves the card of its profile, on a device whose mode shows
-/// `shown`
-///         (the programme's temperature in force replaces the setpoint on the card while the programme runs, so a
-///         register may matter in one state only).
-bool card_moves_with(const HeatingProfile &profile, DeviceRegister changed_fn, HeatingHvacMode shown) {
-  const auto mode = std::ranges::find(profile.observed, shown, &HeatingObservedState::hvac);
-  EXPECT_NE(mode, profile.observed.end());
+/// @return Whether changing one register of a device moves the card of its profile, on a device whose mode register
+///         reads `mode` (the programme's temperature in force replaces the setpoint on the card while the programme
+///         runs, so a register may matter in one state only).
+bool card_moves_with(const HeatingProfile &profile, DeviceRegister changed_fn, const HeatingObservedState *mode) {
   IoDevice base;
   for (const DeviceReadingRow &row : device_readings()) {
     if (const auto *source = std::get_if<RegisterSource>(&row.source))
@@ -678,8 +676,13 @@ TEST(HeatingProfileReads, TheRegistersTheCardReadsAreTheOnesTheProfileSays) {
       const auto *source = std::get_if<RegisterSource>(&row.source);
       if (source == nullptr)
         continue;
-      const bool card_reads = card_moves_with(profile, source->fn, HeatingHvacMode::AUTO) ||
-                              card_moves_with(profile, source->fn, HeatingHvacMode::HEAT);
+      // Every auto and heat state of the profile: two states can show as auto and only one of them run the programme
+      // (a radiator's PROG, not its AUTO).
+      bool card_reads = false;
+      for (const HeatingObservedState &mode : profile.observed) {
+        if (mode.hvac == HeatingHvacMode::AUTO || mode.hvac == HeatingHvacMode::HEAT)
+          card_reads = card_reads || card_moves_with(profile, source->fn, &mode);
+      }
       const bool override_register =
           profile.programme_period != nullptr && source->fn == profile.programme_period->derogation_fn;
       EXPECT_EQ(heating_profile_reads(profile, row.reading), card_reads || override_register)

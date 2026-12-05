@@ -46,6 +46,10 @@ struct DeviceConfig {
   bool battery_entities{false};        ///< `battery: true` declared: the battery entities exist for this device.
   bool has_system_key{false};          ///< `system_key:` declared: the device keeps a key of its own.
   uint8_t system_key[AES_KEY_SIZE]{};  ///< That key; meaningful only when `has_system_key`. Never logged.
+  /// YAML `sub_node_id:` on a heater: auxiliary node pushing 0x20 telemetry.
+  // The empty initializer keeps -Wmissing-field-initializers quiet at the partial initializers of the other
+  // devices; clang-tidy calls it redundant.
+  std::string push_sub_node_id{};  // NOLINT(readability-redundant-member-init)
 };
 
 /// Where a registered device's `low_power` value comes from.
@@ -234,6 +238,14 @@ class DeviceRegistry {
   void for_each_linked_remote(
       const std::function<void(const std::string &, const std::vector<std::string> &)> &fn) const;
 
+  /// Resolve an auxiliary heater push sub-node ID (`sub_node_id:`) to the parent heater's device ID.
+  /// @param src_id Source node ID string (6 hex characters).
+  /// @return Parent heater device ID, or empty string when @p src_id is not an opted-in push sub-node.
+  [[nodiscard]] std::string resolve_push_heater(const std::string &src_id) const;
+
+  /// Invoke @p fn(sub_node_id, heater_id) for every registered heater push sub-node.
+  void for_each_push_sub_node(const std::function<void(const std::string &, const std::string &)> &fn) const;
+
   /// Mutable begin iterator over (device_id, IoDevice) pairs (supports range-for in the poll loop).
   std::map<std::string, IoDevice>::iterator begin() { return devices_.begin(); }
   /// Mutable end iterator over (device_id, IoDevice) pairs.
@@ -247,6 +259,7 @@ class DeviceRegistry {
   std::vector<DeviceUpdateCallback> callbacks_;
   std::map<std::string, std::vector<std::string>> linked_remotes_;
   std::map<DeviceType, std::vector<std::string>> linked_remote_classes_;
+  std::map<std::string, std::string> push_sub_nodes_;  ///< sub_node_id -> heater device_id.
 };
 
 }  // namespace home_io_control

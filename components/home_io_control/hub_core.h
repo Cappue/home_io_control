@@ -34,6 +34,7 @@
 #include "proto_device_readings.h"
 #include "proto_frame.h"
 #include "proto_heater_clock.h"
+#include "proto_heater_push.h"
 #include "proto_heating.h"
 #include "proto_heating_profiles.h"
 #include "radio_interface.h"
@@ -1545,6 +1546,11 @@ class IOHomeControlComponent : public Component,
   /// `linked_remotes:` and the devices each one is linked to. `drives:` links share the registry's
   /// remote map but are left out here; dump_oneway_driven_devices_() lists them.
   void dump_linked_remotes_config_() const;
+  /// @brief Emit the Heater Push Sub-nodes section of the config dump (`sub_node_id:` bindings).
+  void dump_push_sub_nodes_config_() const;
+  /// @brief Handle an inbound 2W CMD_WRITE_PRIVATE (0x20) push frame from an opted-in heater sub-node.
+  /// @return true when the frame was an opted-in, allowlisted push write and was handled here.
+  bool try_handle_heater_push_write_(const IoFrame &frame, uint32_t rx_freq_hz);
   /// @brief Whether @p node_id is the address of a configured one-way identity.
   ///
   /// The registry stores a `drives:` link under the identity's address, next to the real remote
@@ -1722,6 +1728,10 @@ class IOHomeControlComponent : public Component,
   };
   /// Subscribers to remote presses; one per one-way cover that lists `follows:` senders.
   std::vector<OneWayPressSubscription> oneway_press_subscriptions_;
+  /// Rate limiter capping outbound 0x21 ACKs for opted-in heater push sub-nodes.
+  PushAckRateLimiter push_ack_limiter_;
+  /// Keeps a burst of heater pushes from moving its authenticated verify poll back (one poll per burst).
+  PushVerifyPollGate push_verify_gate_;
 };
 
 // ----------------------------------------------------------------------------
