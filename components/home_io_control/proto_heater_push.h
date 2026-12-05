@@ -51,8 +51,8 @@ inline constexpr uint32_t HEATER_PUSH_VERIFY_POLL_DELAY_MS = 5000;
 
 /// Validated push write extracted from an inbound CMD_WRITE_PRIVATE (0x20) frame.
 struct HeaterPushWrite {
-  DeviceRegister fn;                       ///< Allowlisted telemetry register.
-  std::span<const uint8_t> value_bytes{};  ///< Validated value slice inside the source IoFrame.
+  DeviceRegister fn;                     ///< Allowlisted telemetry register.
+  std::span<const uint8_t> value_bytes;  ///< Validated value slice inside the source IoFrame.
 };
 
 /// @brief Check whether @p fn is on the strict telemetry-only push allowlist for a heater with @p features,
@@ -72,9 +72,9 @@ struct HeaterPushWrite {
   }
 }
 
-/// @brief Return true when @p frame is a 2W CMD_WRITE_PRIVATE (0x20 : 0C 61 01 <reg> <val...>) addressed to @p own_node_id.
-[[nodiscard]] inline bool is_heater_push_write_envelope(const IoFrame &frame,
-                                                        const uint8_t own_node_id[NODE_ID_SIZE]) {
+/// @brief Return true when @p frame is a 2W CMD_WRITE_PRIVATE (0x20, `0C 61 01 <reg> <val...>`) addressed to @p
+/// own_node_id.
+[[nodiscard]] inline bool is_heater_push_write_envelope(const IoFrame &frame, const uint8_t own_node_id[NODE_ID_SIZE]) {
   return (frame.ctrl0 & CTRL0_PROTOCOL_1W) == 0 && frame.cmd == CMD_WRITE_PRIVATE &&
          std::memcmp(frame.dst, own_node_id, NODE_ID_SIZE) == 0 &&
          frame.data_len >= PRIVATE_REGISTER_HEADER_SIZE + 1U && frame.data_len <= sizeof(frame.data) &&
@@ -88,8 +88,9 @@ struct HeaterPushWrite {
 /// @param heater_features Resolved capabilities of the target heater bound to `frame.src`.
 /// @return Validated register + value slice, or nullopt if any envelope, allowlist, capability, length or codec check
 ///         fails.
-[[nodiscard]] inline std::optional<HeaterPushWrite> classify_heater_push_write(
-    const IoFrame &frame, const uint8_t own_node_id[NODE_ID_SIZE], DeviceFeatures heater_features) {
+[[nodiscard]] inline std::optional<HeaterPushWrite> classify_heater_push_write(const IoFrame &frame,
+                                                                               const uint8_t own_node_id[NODE_ID_SIZE],
+                                                                               DeviceFeatures heater_features) {
   if (!is_heater_push_write_envelope(frame, own_node_id)) {
     return std::nullopt;
   }

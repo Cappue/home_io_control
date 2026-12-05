@@ -253,9 +253,8 @@ TEST(HeaterController, AModeWriteIntoTheProgrammeIsReadBackThenTheTemperatureInF
     uint8_t from_wire;
     uint8_t to_wire;
   };
-  for (const Case &c :
-       {Case{true, DRYER_MODE, DRYER_IN_FORCE, DRYER_HEAT, DRYER_PROGRAMME},
-        Case{false, RADIATOR_MODE, RADIATOR_IN_FORCE, RADIATOR_HEAT, RADIATOR_PROGRAMME}}) {
+  for (const Case &c : {Case{true, DRYER_MODE, DRYER_IN_FORCE, DRYER_HEAT, DRYER_PROGRAMME},
+                        Case{false, RADIATOR_MODE, RADIATOR_IN_FORCE, RADIATOR_HEAT, RADIATOR_PROGRAMME}}) {
     HeaterControllerFixture fx;
     IoDevice *dev = c.towel ? make_towel_dryer_in_programme(fx, NAN, heating_level::COMFORT)
                             : make_radiator_in_programme(fx, HeatingMode::MANUAL, NAN);
@@ -1368,9 +1367,9 @@ TEST(HeaterControllerClimate, ATwoStepRequestPlansTheSecondStepOnlyWhenTheFirstI
   queue_radiator_eco_period(fx);
   queue_register_write_and_read_back(fx, OVERRIDE_REGISTER, 0xD2, 0xD2);
 
-  const ClimateRun run = run_climate(
-      fx, {{.kind = HeatingWriteKind::PRESET, .preset = HeatingPresetId::CUSTOM, .custom_name = "Program"},
-           {.kind = HeatingWriteKind::TARGET, .target_c = 21.0F}});
+  const ClimateRun run =
+      run_climate(fx, {{.kind = HeatingWriteKind::PRESET, .preset = HeatingPresetId::CUSTOM, .custom_name = "Program"},
+                       {.kind = HeatingWriteKind::TARGET, .target_c = 21.0F}});
 
   EXPECT_EQ(sent_registers(fx),
             (std::vector<uint8_t>{RADIATOR_MODE, RADIATOR_MODE, RADIATOR_IN_FORCE, RADIATOR_MODE, OVERRIDE_REGISTER,

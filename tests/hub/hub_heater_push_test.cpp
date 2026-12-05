@@ -87,8 +87,8 @@ TEST(HubHeaterPush, AllowlistedPushStoresValueSendsAckSchedulesVerifyPollWithout
   ASSERT_EQ(radio.get_send_count(), 1) << "must send immediate 0x21 ACK";
   EXPECT_EQ(radio.get_tx_configs().at(0).freq_hz, FREQ_CH3) << "ACK must transmit on the arrival channel";
   IoFrame sent_ack{};
-  ASSERT_TRUE(parse(radio.get_sent_data().at(0).data(),
-                    static_cast<uint8_t>(radio.get_sent_data().at(0).size()), sent_ack));
+  ASSERT_TRUE(
+      parse(radio.get_sent_data().at(0).data(), static_cast<uint8_t>(radio.get_sent_data().at(0).size()), sent_ack));
   EXPECT_EQ(sent_ack.cmd, CMD_WRITE_PRIVATE_ACK);
   ASSERT_EQ(sent_ack.data_len, 2U);
   EXPECT_EQ(sent_ack.data[0], 0x0C);
@@ -132,8 +132,7 @@ TEST(HubHeaterPush, BusyHubSuppressesAckAndRateLimiterCapsBurstAtFourPerWindow) 
 
   const uint8_t sub_node[3] = {0xAB, 0xC1, 0x22};
   const uint8_t own_node[3] = {0xC0, 0xFF, 0xEE};
-  const RadioRxPacket pkt =
-      test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
+  const RadioRxPacket pkt = test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
 
   hub.busy_ = true;
   hub.process_received_packet_(pkt);
@@ -159,8 +158,7 @@ TEST(HubHeaterPush, RepeatedPushesNeverMoveTheAuthenticatedVerifyPollBack) {
 
   const uint8_t sub_node[3] = {0xAB, 0xC1, 0x22};
   const uint8_t own_node[3] = {0xC0, 0xFF, 0xEE};
-  const RadioRxPacket pkt =
-      test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
+  const RadioRxPacket pkt = test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
   const RadioRxPacket refused_pkt =
       test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x03, 0x00, 0xFA}));
 
@@ -190,8 +188,7 @@ TEST(HubHeaterPush, PushAfterAQuietPeriodOfMoreThanTwentyFourDaysStillArmsTheVer
 
   const uint8_t sub_node[3] = {0xAB, 0xC1, 0x22};
   const uint8_t own_node[3] = {0xC0, 0xFF, 0xEE};
-  const RadioRxPacket pkt =
-      test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
+  const RadioRxPacket pkt = test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
 
   hub.process_received_packet_(pkt);
   ASSERT_EQ(hub.last_timeout_id_, decisions::remote_poll_timer_id(HEATER_NODE));
@@ -212,8 +209,7 @@ TEST(HubHeaterPush, PushStreamTriggersAtMostTheSharedBudgetOfVerifyPollsPerWindo
 
   const uint8_t sub_node[3] = {0xAB, 0xC1, 0x22};
   const uint8_t own_node[3] = {0xC0, 0xFF, 0xEE};
-  const RadioRxPacket pkt =
-      test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
+  const RadioRxPacket pkt = test::make_rx_packet(build_push_frame(sub_node, own_node, {0x0C, 0x61, 0x01, 0x10, 0x01}));
 
   // One push each time the previous verify poll is due: every push would arm a new authenticated read.
   uint32_t armed = 0;
