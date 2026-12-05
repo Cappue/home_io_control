@@ -16,6 +16,7 @@
 #include <iterator>
 #include <optional>
 #include <span>
+#include <utility>
 #include <variant>
 
 namespace esphome {
@@ -573,7 +574,7 @@ bool mode_shows_programme(const HeatingProfile &profile, const IoDevice &dev) {
   if (mode < 0)
     return false;
   if (profile.programme_period != nullptr && profile.programme_period->mode_wire.has_value())
-    return mode == static_cast<int>(*profile.programme_period->mode_wire);
+    return std::cmp_equal(mode, *profile.programme_period->mode_wire);
   const HeatingObservedState *shown = find_observed_state(profile, static_cast<uint8_t>(mode));
   return shown != nullptr && shown->hvac == HeatingHvacMode::AUTO;
 }

@@ -46,7 +46,10 @@ struct DeviceConfig {
   bool battery_entities{false};        ///< `battery: true` declared: the battery entities exist for this device.
   bool has_system_key{false};          ///< `system_key:` declared: the device keeps a key of its own.
   uint8_t system_key[AES_KEY_SIZE]{};  ///< That key; meaningful only when `has_system_key`. Never logged.
-  std::string push_sub_node_id;        ///< YAML `sub_node_id:` on a heater: auxiliary node pushing 0x20 telemetry.
+  /// YAML `sub_node_id:` on a heater: auxiliary node pushing 0x20 telemetry.
+  // The empty initializer keeps -Wmissing-field-initializers quiet at the partial initializers of the other
+  // devices; clang-tidy calls it redundant.
+  std::string push_sub_node_id{};  // NOLINT(readability-redundant-member-init)
 };
 
 /// Where a registered device's `low_power` value comes from.
