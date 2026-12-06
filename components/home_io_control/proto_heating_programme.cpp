@@ -77,7 +77,7 @@ std::optional<uint8_t> parse_small_number(std::string_view digits) {
   for (const char c : digits) {
     if (std::isdigit(static_cast<unsigned char>(c)) == 0)
       return std::nullopt;
-    value = static_cast<uint8_t>(value * DECIMAL_BASE + (c - '0'));
+    value = static_cast<uint8_t>((value * DECIMAL_BASE) + (c - '0'));
   }
   return value;
 }
@@ -96,7 +96,7 @@ TimeParse parse_slot(std::string_view text, uint8_t &slot) {
   if (*minutes % MINUTES_PER_SLOT != 0 || *minutes >= MINUTES_PER_HOUR || *hours > HOURS_PER_DAY ||
       (*hours == HOURS_PER_DAY && *minutes != 0))
     return TimeParse::NOT_A_SLOT;
-  slot = static_cast<uint8_t>(*hours * PROGRAMME_SLOTS_PER_HOUR + *minutes / MINUTES_PER_SLOT);
+  slot = static_cast<uint8_t>((*hours * PROGRAMME_SLOTS_PER_HOUR) + (*minutes / MINUTES_PER_SLOT));
   return TimeParse::OK;
 }
 
@@ -181,8 +181,8 @@ std::array<uint8_t, PROGRAMME_RECORD_SIZE> encode_programme_day(const ProgrammeD
   std::array<uint8_t, PROGRAMME_RECORD_SIZE> record{};
   record[0] = day.day;
   for (size_t i = 0; i < day.periods.size(); i++) {
-    record[1 + 2 * i] = day.periods[i].start;
-    record[2 + 2 * i] = day.periods[i].end;
+    record[1 + (2 * i)] = day.periods[i].start;
+    record[2 + (2 * i)] = day.periods[i].end;
   }
   return record;
 }

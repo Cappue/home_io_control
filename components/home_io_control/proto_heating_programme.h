@@ -33,7 +33,7 @@ constexpr const char *PROGRAMME_DAY_FUNCTION = "set_programme_day";
 constexpr uint8_t PROGRAMME_DAY_COUNT = 7;        ///< Monday (0) to Sunday (6).
 constexpr uint8_t PROGRAMME_PERIODS_PER_DAY = 3;  ///< Comfort periods a day holds at most.
 /// @brief Bytes of one day's record: the day, then a start and an end per period.
-constexpr uint8_t PROGRAMME_RECORD_SIZE = 1 + 2 * PROGRAMME_PERIODS_PER_DAY;
+constexpr uint8_t PROGRAMME_RECORD_SIZE = 1 + (2 * PROGRAMME_PERIODS_PER_DAY);
 constexpr uint8_t PROGRAMME_SLOTS_PER_HOUR = 2;  ///< The programme counts half hours.
 /// @brief The last time a period may end: 24:00. The radiator's own editor offers it.
 constexpr uint8_t PROGRAMME_END_OF_DAY = 24 * PROGRAMME_SLOTS_PER_HOUR;

@@ -685,7 +685,9 @@ void ManagementActions::run_programme_day_(const IoDevice &dev, const std::strin
     result.message = "a towel dryer keeps its programme in another layout; nothing was written";
     return;
   }
-  const VerifiedWriteResult write = this->call_hub_([&] { return hub_.write_programme_day(result.device_id, *day); });
+  // Dereferenced here, where the check above is in sight: the optional check does not follow it into a lambda.
+  const ProgrammeDay &wanted = *day;
+  const VerifiedWriteResult write = this->call_hub_([&] { return hub_.write_programme_day(result.device_id, wanted); });
   apply_verified_write(write, result);
 }
 
