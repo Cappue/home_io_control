@@ -101,7 +101,8 @@ TimeParse parse_slot(std::string_view text, uint8_t &slot) {
 }
 
 std::string format_slot(uint8_t slot) {
-  char text[sizeof("24:00")];
+  // Sized for any byte, not only the slots a parse gives (up to 24:00): 255 half hours print as 127:30.
+  char text[sizeof("127:30")];
   snprintf(text, sizeof(text), "%02u:%02u", static_cast<unsigned>(slot / PROGRAMME_SLOTS_PER_HOUR),
            static_cast<unsigned>((slot % PROGRAMME_SLOTS_PER_HOUR) * MINUTES_PER_SLOT));
   return text;
