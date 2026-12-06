@@ -560,8 +560,20 @@ ManagementActionResult ManagementActions::force_open_device(const std::string &d
   return result;
 }
 
+/// @brief Why a device's programme cannot be written, before anything is sent; nullptr when it may be.
+static const char *programme_device_refusal(const IoDevice &dev) {
+  if (!device_supports_climate_control(dev.type, dev.subtype))
+    return "device is not a climate device";
+  if (!device_uses_heating_registers(dev.type, dev.subtype))
+    return "device is commanded with heating levels, not private registers";
+  if (dev.model == DeviceModel::TOWEL_DRYER)
+    return "a towel dryer keeps its programme in another layout; nothing was written";
+  return nullptr;
+}
+
 /// @brief Report a verified write's outcome (HeaterController::write_programme_day(),
-/// HeaterController::write_heating_register_verified()) in an action result.
+/// HeaterController::write_heating_register_verified(), HeaterController::probe_programme_record()) in an action
+/// result.
 static void apply_verified_write(const VerifiedWriteResult &write, ManagementActionResult &result) {
   result.success = write.outcome == VerifiedWriteOutcome::VERIFIED;
   result.verified = result.success;
@@ -580,9 +592,14 @@ ManagementActionResult ManagementActions::heating_control(const std::string &dev
   if (dev == nullptr)
     return result;
 
-  // The programme is not one register: its function has its own path (ADR 0153).
-  if (normalize_lower_argument(function) == PROGRAMME_DAY_FUNCTION) {
+  // The programme is not one register: its functions have their own path (ADR 0153).
+  const std::string programme_function = normalize_lower_argument(function);
+  if (programme_function == PROGRAMME_DAY_FUNCTION) {
     this->run_programme_day_(*dev, value, result);
+    return result;
+  }
+  if (programme_function == PROGRAMME_RECORD_PROBE_FUNCTION) {
+    this->run_programme_record_probe_(*dev, value, result);
     return result;
   }
 
@@ -699,21 +716,38 @@ void ManagementActions::run_programme_day_(const IoDevice &dev, const std::strin
     result.message = parse_error;
     return;
   }
-  if (!device_supports_climate_control(dev.type, dev.subtype)) {
-    result.message = "device is not a climate device";
-    return;
-  }
-  if (!device_uses_heating_registers(dev.type, dev.subtype)) {
-    result.message = "device is commanded with heating levels, not private registers";
-    return;
-  }
-  if (dev.model == DeviceModel::TOWEL_DRYER) {
-    result.message = "a towel dryer keeps its programme in another layout; nothing was written";
+  if (const char *refusal = programme_device_refusal(dev)) {
+    result.message = refusal;
     return;
   }
   // Dereferenced here, where the check above is in sight: the optional check does not follow it into a lambda.
   const ProgrammeDay &wanted = *day;
   const VerifiedWriteResult write = this->call_hub_([&] { return hub_.write_programme_day(result.device_id, wanted); });
+  apply_verified_write(write, result);
+}
+
+void ManagementActions::run_programme_record_probe_(const IoDevice &dev, const std::string &value,
+                                                    ManagementActionResult &result) {
+  if (!this->probes_enabled()) {
+    result.message = std::string(PROGRAMME_RECORD_PROBE_FUNCTION) +
+                     " is a diagnostic and runs only with diagnostic_probes: true; nothing was sent";
+    return;
+  }
+  uint8_t register_low = 0;
+  std::string parse_error;
+  const std::optional<ProgrammeDay> day = parse_programme_record_probe(value, register_low, parse_error);
+  if (!day) {
+    result.message = parse_error;
+    return;
+  }
+  if (const char *refusal = programme_device_refusal(dev)) {
+    result.message = refusal;
+    return;
+  }
+  // Dereferenced here, where the check above is in sight: the optional check does not follow it into a lambda.
+  const ProgrammeDay &wanted = *day;
+  const VerifiedWriteResult write =
+      this->call_hub_([&] { return hub_.probe_programme_record(result.device_id, register_low, wanted); });
   apply_verified_write(write, result);
 }
 

@@ -61,9 +61,10 @@ using HeaterExecuteBuildFn = std::function<bool(IoFrame &, const IoDevice &)>;
 
 /// @brief How a heater's register exchange (HeaterControllerHub::exchange) ended.
 enum class HeaterExchangeResult : uint8_t {
-  REPLY,     ///< The device answered with a reply frame, now in the response.
-  NO_REPLY,  ///< The exchange brought no reply frame: silence, an unconfirmed acceptance, an error reply, or an
-             ///< exchange the hub refused (a fault of the hub, logged there).
+  REPLY,        ///< The device answered with a reply frame, now in the response.
+  ERROR_REPLY,  ///< The device refused the request with CMD_ERROR_RESP, now in the response: its result code first.
+  NO_REPLY,     ///< The exchange brought no reply frame: silence, an unconfirmed acceptance, or an exchange the hub
+                ///< refused (a fault of the hub, logged there).
 };
 
 /// @brief The hub capabilities a HeaterController needs, injected by the hub in its initializer list.
@@ -71,7 +72,7 @@ struct HeaterControllerHub {
   /// Runs one authenticated exchange on the command channel with the shared exchange bookkeeping
   /// (exchange counters, link health of a failed ending, result code of an error reply, device event
   /// reports) and no poll backoff. HeaterExchangeResult::REPLY only when the device answered with a reply frame in
-  /// `response`.
+  /// `response`; ERROR_REPLY when it refused with CMD_ERROR_RESP, also in `response`.
   std::function<HeaterExchangeResult(const std::string &device_id, const IoFrame &request, IoFrame &response,
                                      uint8_t max_tries)>
       exchange;
@@ -111,7 +112,8 @@ struct HeaterControllerHub {
 
 /// @brief How the exchange of a heating frame ended (HeaterController::exchange_heating_()).
 enum class HeatingExchangeEnd : uint8_t {
-  ACKNOWLEDGED,      ///< The device answered with CMD_WRITE_PRIVATE_ACK.
+  ACKNOWLEDGED,  ///< The device answered with CMD_WRITE_PRIVATE_ACK.
+  REJECTED,      ///< The device refused the frame with CMD_ERROR_RESP; the response's first byte is its result code.
   NOT_ACKNOWLEDGED,  ///< The exchange ran and the device sent no acknowledgement (silence or another reply).
 };
 
@@ -388,12 +390,31 @@ class HeaterController {
   ///          and writes nothing when its value does not have the Divali layout (splice_programme_day()). The register
   ///          is written whole, with only the day's record changed and every other byte as read, then read again. A
   ///          write that is not acknowledged, or whose read-back is silent or differs, is sent again:
-  ///          VERIFIED_WRITE_ATTEMPTS writes at most. Not send_heating_command(): the post-write poll of a setting has
-  ///          nothing to show for a programme.
+  ///          VERIFIED_WRITE_ATTEMPTS writes at most. A write the device refuses with an error reply is not sent
+  ///          again, and the result names its result code. Not send_heating_command(): the post-write poll of a
+  ///          setting has nothing to show for a programme.
   /// @param device_id Target device ID.
   /// @param day The day and its comfort periods (parse_programme_day()).
   /// @return VERIFIED only when a read-back equals what was written.
   VerifiedWriteResult write_programme_day(const std::string &device_id, const ProgrammeDay &day);
+
+  /// @brief Write one day's record alone to a Divali register, once, and report what the radiator then holds: the
+  /// diagnostic `probe_programme_record`, which the action runs only with `diagnostic_probes: true`.
+  /// @details A Divali H refuses a write of a whole programme register (CMD_ERROR_RESP 0x80, COMMAND_REJECTED); this
+  ///          tries the day's seven bytes alone, to a register parse_programme_record_probe() allows. The gates of
+  ///          write_programme_day() come first. Then the register written is read, and the day's own register as well
+  ///          when it is another; nothing is written when 0x011E does not hold a record or the day's register does
+  ///          not have the Divali layout. One write, never sent again; then both registers are read again, whatever
+  ///          the ending: a refusal shows that nothing changed, a lost acknowledgement what did.
+  /// @param device_id Target device ID.
+  /// @param register_low Low byte of the register to write: 0x1E, or the day's own register when the day opens it.
+  /// @param day The day and its comfort periods.
+  /// @return VERIFIED when the write was acknowledged and the day's register then holds what a write of the whole
+  ///         register would have left in it; NOT_READ_BACK when acknowledged but it does not; REJECTED (the message
+  ///         names the result code) or NOT_ACKNOWLEDGED for a write that went out; REFUSED when nothing was sent. The
+  ///         message carries every value read.
+  VerifiedWriteResult probe_programme_record(const std::string &device_id, uint8_t register_low,
+                                             const ProgrammeDay &day);
 
   /// @brief Write a register through send_heating_command() and read it back until the read-back shows the value
   /// (the eco setback, ADR 0153).
@@ -542,6 +563,13 @@ class HeaterController {
   bool read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
                            std::vector<uint8_t> &value);
 
+  /// @brief The gates a programme write passes before any programme register is read (ADR 0153): a device of the hub
+  /// that is a register heater and not a towel dryer, and that reports a Divali model name (register 0x0119, read
+  /// here).
+  /// @param device_id Target device ID.
+  /// @return Why nothing may be written; nullopt when the write may go on.
+  std::optional<std::string> programme_write_refusal_(const std::string &device_id);
+
   /// @brief Remember an answered register read as the device's last reply.
   /// @details The reply before it becomes the one the judge compares with; a proven register's latest bytes are kept
   ///          current, so a control read always has the bytes the heater gave last.
@@ -685,10 +713,11 @@ class HeaterController {
   /// @param device_id Target device ID.
   /// @param label What was sent, for the log ("comfort_setpoint", "read room_temperature").
   /// @param request The framed CMD_WRITE_PRIVATE request.
-  /// @param[out] response The device's reply; valid when ACKNOWLEDGED is returned.
+  /// @param[out] response The device's reply; valid when ACKNOWLEDGED or REJECTED is returned.
   /// @param max_tries Transmit-attempt cap.
   /// @param notify Who notifies the entities of an acknowledged reply (see read_private_register()).
-  /// @return ACKNOWLEDGED only if the reply is a CMD_WRITE_PRIVATE_ACK; NOT_ACKNOWLEDGED for every other end.
+  /// @return ACKNOWLEDGED only if the reply is a CMD_WRITE_PRIVATE_ACK; REJECTED for a CMD_ERROR_RESP;
+  ///         NOT_ACKNOWLEDGED for every other end.
   HeatingExchangeEnd exchange_heating_(const std::string &device_id, const char *label, const IoFrame &request,
                                        IoFrame &response, uint8_t max_tries, AckNotify notify = AckNotify::NOW);
 

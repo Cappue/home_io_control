@@ -84,7 +84,8 @@ home_io_control:
   has no time source and `sync_clock: true` is refused. Set `timezone:` on the `time:` entry: the heater is given that
   local time. See [Setting the clock of a heater](climate.md#setting-the-clock-of-a-heater).
 - `diagnostic_probes` (Optional, default: `false`): Enables the `probe_device`/`probe_sweep` actions for sending opcodes this project hasn't fully decoded yet. See
-  [Diagnostic probes](../diagnostic-probes.md#calling-the-actions).
+  [Diagnostic probes](../diagnostic-probes.md#calling-the-actions). Also enables the `heating_control` diagnostic
+  `probe_programme_record` ([Diagnostic: writing one day's record alone](climate.md#diagnostic-writing-one-days-record-alone)).
 - `on_action_result` (Optional, [Automation](https://esphome.io/automations/actions.html)): Runs for every result of a hub action, with or without `api:`. Variables: `data`, `action`, `device_id`, `success`. See
   [Reacting to a result](actions.md#reacting-to-a-result).
 - `on_sender_event` (Optional, [Automation](https://esphome.io/automations/actions.html)): Runs for every press of a sender in `exposed_senders`, with or without `api:`. Variables: `data`, `remote_id`, `intent`. See

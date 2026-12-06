@@ -75,6 +75,29 @@ to another model could damage what it holds.
    between two steps is refused, not rounded, with `setback must be between 2.0 and 9.0 in steps of 0.5`, so the
    radiator never holds a number the caller did not ask for.
 
+## Field results
+
+Field trial on 2026-12-06, on an Atlantic Divali H (`0x0119` reads "Divali H"), with a gateway built from this ADR.
+
+- `set_eco_setback` 2.0, 2.5, then 2.0 was written, read back (`verified: true`) and shown on the display as
+  -2.0, -2.5 and -2.0 °C.
+- Every write of the whole programme register `0x0133` (14 bytes, decision 3) was answered at once with
+  `CMD_ERROR_RESP` result `0x80` (`COMMAND_REJECTED`), with no authentication challenge, in PROG, BASIC and external
+  pilot modes. Decision 3 therefore cannot write the programme on that model.
+- A write the device refuses with an error reply is not sent again. The verified write returns
+  `VerifiedWriteOutcome::REJECTED`, and the message names the code: `the device refused the programme write
+  (result 0x80 COMMAND_REJECTED)`.
+- A temporary diagnostic, `probe_programme_record` in the `heating_control` action, runs only with
+  `diagnostic_probes: true` ([ADR 0024](0024-diagnostic-probes-gated-and-isolated-from-the-status-decoder.md)). It writes
+  one day's 7-byte record alone, once, to `0x011E`, or to the day's own register when that record opens it (`tue`
+  `0x0132`, `thu` `0x0133`, `sat` `0x0134`). It reads the written register and the day's register before and after
+  the write, whatever the outcome, and reports every value. `verified` is true only when the write was acknowledged
+  and the day's register then holds what a whole-register write would have left. See
+  [the diagnostic](../configuration/climate.md#diagnostic-writing-one-days-record-alone).
+- The diagnostic is removed once the trials settle whether a Divali takes any programme write. If neither form is
+  accepted, `set_programme_day` cannot write a Divali's programme, and the programme stays with the home
+  automation's own scheduling.
+
 ## Consequences
 
 - The action can set a Divali's programme and setback that before only its display could.

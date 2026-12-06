@@ -198,3 +198,56 @@ TEST(HeatingProgrammeModel, OnlyADivaliHasThisLayout) {
   EXPECT_FALSE(is_divali_model_name("Divo"));
   EXPECT_FALSE(is_divali_model_name(""));
 }
+
+// === The value of the diagnostic probe_programme_record ===
+
+namespace {
+
+/// The register and day a probe value names; the register is 0 and the day nullopt when the value is refused.
+struct ProbeTarget {
+  uint8_t register_low{0};
+  std::optional<ProgrammeDay> day;
+  std::string error;
+};
+
+ProbeTarget probe_target(const std::string &text) {
+  ProbeTarget target;
+  target.day = parse_programme_record_probe(text, target.register_low, target.error);
+  return target;
+}
+
+constexpr const char *RECORD_REGISTER_ERROR =
+    "the value must start with the register to write: 0x1E, or the day's own register for tue (0x32), thu (0x33) or "
+    "sat (0x34)";
+
+}  // namespace
+
+TEST(HeatingProgrammeRecordProbe, TheRegisterComesFirstAsItsOwnByteOrInFull) {
+  for (const char *text : {"0x33 thu 07:00-08:00", "0X0133 THU 07:00-08:00", "0x133, thu 07:00-08:00"}) {
+    const ProbeTarget target = probe_target(text);
+    ASSERT_TRUE(target.day.has_value()) << text << ": " << target.error;
+    EXPECT_EQ(target.register_low, 0x33) << text;
+    EXPECT_EQ(*target.day, parsed("thu 07:00-08:00")) << text;
+  }
+}
+
+TEST(HeatingProgrammeRecordProbe, ARecordGoesTo011EOrToItsOwnRegisterOnlyWhereItOpensIt) {
+  for (const char *text : {"0x1E mon", "0x011e sun 09:00-10:00", "0x32 tue", "0x33 thu", "0x34 sat 22:00-24:00"}) {
+    const ProbeTarget target = probe_target(text);
+    EXPECT_TRUE(target.day.has_value()) << text << ": " << target.error;
+  }
+  // Monday follows six bytes in 0x0131, and Wednesday, Friday and Sunday follow another day's record.
+  for (const char *text : {"0x31 mon", "0x32 wed", "0x33 fri", "0x34 sun", "0x34 thu", "0x19 thu", "0x0033 thu",
+                           "0x10133 thu", "33 thu", "0x thu", "0xZZ thu", "0x-1 thu", "thu", ""}) {
+    const ProbeTarget target = probe_target(text);
+    EXPECT_FALSE(target.day.has_value()) << text;
+    EXPECT_EQ(target.error, RECORD_REGISTER_ERROR) << text;
+  }
+}
+
+TEST(HeatingProgrammeRecordProbe, TheDayIsReadAsSetProgrammeDayReadsIt) {
+  EXPECT_EQ(probe_target("0x33").error, refusal(""));
+  EXPECT_EQ(probe_target("0x33 thu 07:15-08:00").error, refusal("thu 07:15-08:00"));
+  EXPECT_EQ(probe_target("0x33 thu 06:00-07:00 08:00-09:00 10:00-11:00 12:00-13:00").error,
+            refusal("thu 06:00-07:00 08:00-09:00 10:00-11:00 12:00-13:00"));
+}

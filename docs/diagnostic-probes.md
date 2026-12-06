@@ -31,6 +31,10 @@ tooling for closing exactly that kind of open question on hardware you own — s
 gated and isolated from the rest of this component, and
 [ADR 0060](adr/0060-a-state-changing-diagnostic-probe.md) for the one probe that changes a device.
 
+The same option also enables `probe_programme_record`, a diagnostic function of the `heating_control` action that
+writes one day's record of an Atlantic Divali's weekly programme alone. Unlike the probes on this page, it changes the
+device: it writes the radiator's programme. See [writing one day's record alone](configuration/climate.md#diagnostic-writing-one-days-record-alone).
+
 ```yaml
 home_io_control:
   node_id: "C0FFEE"

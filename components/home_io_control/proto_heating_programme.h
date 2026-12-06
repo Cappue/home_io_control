@@ -30,6 +30,15 @@ namespace home_io_control {
 /// not after one register: a day lives in one of four registers.
 constexpr const char *PROGRAMME_DAY_FUNCTION = "set_programme_day";
 
+/// @brief The diagnostic `heating_control` function that writes one day's record alone, to find a write the Divali
+/// takes: it refuses a write of a whole programme register (CMD_ERROR_RESP 0x80, COMMAND_REJECTED). It runs only with
+/// `diagnostic_probes: true`, and goes once the trials are over.
+constexpr const char *PROGRAMME_RECORD_PROBE_FUNCTION = "probe_programme_record";
+
+/// @brief A register of the heater family that holds one day's record by itself: a Divali H showed Monday's in it while
+/// its clock read Sunday. What the radiator keeps it for is not known.
+constexpr uint8_t PROGRAMME_RECORD_REGISTER = 0x1E;
+
 constexpr uint8_t PROGRAMME_DAY_COUNT = 7;        ///< Monday (0) to Sunday (6).
 constexpr uint8_t PROGRAMME_PERIODS_PER_DAY = 3;  ///< Comfort periods a day holds at most.
 /// @brief Bytes of one day's record: the day, then a start and an end per period.
@@ -56,13 +65,15 @@ struct ProgrammeDay {
 };
 
 /// @brief Writes a verified write sends at most: the first, and two more after a write that was not acknowledged or
-/// whose read-back differs. The hub's own choice.
+/// whose read-back differs. A write the device refuses is not sent again. The hub's own choice.
 constexpr uint8_t VERIFIED_WRITE_ATTEMPTS = 3;
 
-/// @brief How a write that the hub reads back ended (`set_programme_day`, `set_eco_setback`).
+/// @brief How a write that the hub reads back ended (`set_programme_day`, `set_eco_setback`, and the diagnostic
+/// `probe_programme_record`).
 enum class VerifiedWriteOutcome : uint8_t {
   VERIFIED,          ///< Written, and a read-back of the register shows exactly what was written.
   REFUSED,           ///< Nothing was written: the device, its model or what its register holds does not allow it.
+  REJECTED,          ///< The device answered the write with an error reply (CMD_ERROR_RESP): it refused it.
   NOT_ACKNOWLEDGED,  ///< The last write went out and the device did not acknowledge it.
   NOT_READ_BACK,     ///< The last write was acknowledged, but its read-back got no answer or another value.
 };
@@ -71,7 +82,7 @@ enum class VerifiedWriteOutcome : uint8_t {
 struct VerifiedWriteResult {
   VerifiedWriteOutcome outcome{VerifiedWriteOutcome::REFUSED};
   uint8_t writes{0};    ///< Writes sent, VERIFIED_WRITE_ATTEMPTS at most.
-  std::string message;  ///< Why nothing was written, or what the last read-back showed.
+  std::string message;  ///< Why nothing was written, what the device refused, or what the last read-back showed.
 };
 
 /// @brief Where a day's record lives.
@@ -96,6 +107,20 @@ std::optional<ProgrammeDayLayout> programme_day_layout(uint8_t day);
 /// @param[out] error The caller-facing reason, when the text is refused.
 /// @return The day with its periods in time order; nullopt when refused.
 std::optional<ProgrammeDay> parse_programme_day(std::string_view text, std::string &error);
+
+/// @brief Read the value of the diagnostic `probe_programme_record`: a register, then a day as `set_programme_day`
+/// takes it (`0x33 thu 07:00-08:00`).
+/// @details The register is `0x`-prefixed hex, its low byte (`0x33`) or the whole register of the heater family
+///          (`0x0133`). It must be 0x011E, or the register that holds the day when the day's record opens it: Tuesday
+///          (0x0132), Thursday (0x0133) or Saturday (0x0134). There, a radiator that takes a short value as the
+///          register's first bytes and one that takes it as the day's record change the same seven bytes, so neither
+///          another day's record nor the six bytes that open 0x0131 can be written over.
+/// @param text The value argument, as the action received it.
+/// @param[out] register_low The register's low byte, when the text is accepted.
+/// @param[out] error The caller-facing reason, when the text is refused.
+/// @return The day with its periods in time order; nullopt when refused.
+std::optional<ProgrammeDay> parse_programme_record_probe(std::string_view text, uint8_t &register_low,
+                                                         std::string &error);
 
 /// @return The seven bytes of the day's record.
 std::array<uint8_t, PROGRAMME_RECORD_SIZE> encode_programme_day(const ProgrammeDay &day);

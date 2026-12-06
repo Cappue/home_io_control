@@ -530,10 +530,11 @@ HeaterControllerHub IOHomeControlComponent::make_heater_controller_hub_() {
     switch (this->exchange_and_record_(device_id, request, response, {false, 0, max_tries})) {
       case RequestResult::REPLY:
         return HeaterExchangeResult::REPLY;
+      case RequestResult::ERROR_REPLY:
+        return HeaterExchangeResult::ERROR_REPLY;
       case RequestResult::FAILED:
       case RequestResult::ACCEPTED_NO_PAYLOAD:
       case RequestResult::UNCONFIRMED:
-      case RequestResult::ERROR_REPLY:
         break;
     }
     return HeaterExchangeResult::NO_REPLY;
@@ -596,6 +597,9 @@ ManagementActionsHub IOHomeControlComponent::make_management_actions_hub_() {
   };
   hub.write_programme_day = [this](const std::string &device_id, const ProgrammeDay &day) {
     return this->heater_controller_.write_programme_day(device_id, day);
+  };
+  hub.probe_programme_record = [this](const std::string &device_id, uint8_t register_low, const ProgrammeDay &day) {
+    return this->heater_controller_.probe_programme_record(device_id, register_low, day);
   };
   hub.pair_declared_device = [this](const std::string &device_id) { return this->pair_declared_device_(device_id); };
   hub.pull_key_from = [this](const uint8_t *controller) { return this->pull_key_from_(controller); };
