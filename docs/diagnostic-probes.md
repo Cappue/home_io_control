@@ -4,7 +4,7 @@
 Sending opcodes this project has not fully decoded yet, to learn what a device answers. This is a
 deliberately gated feature. Every probe but three is read-only reconnaissance; the exceptions,
 `subscribe_event` and `unsubscribe_event`, which change the device, and `execute_priority`, which sends a STOP, are
-marked as such below.
+marked as such below. `priority_level` is meant as a read; the two devices captured with no lock active answered it with `ERROR_RESP FE 05`, and what a device with a lock active answers is not on record.
 `read_object` reads a device object in several frames and is described in [Reading a device object](#reading-a-device-object). `register_00` and `register_01` read one register and are described in [Reading registers](#reading-registers).
 
 
@@ -121,10 +121,11 @@ data:
 | `limitation` | `CMD_LIMITATION_STATUS_REQ` (0x25) with data `{selector, 00, 00}` | `0` = resulting minimum, `1` = resulting maximum (any other value is rejected; `probe_sweep` accepts `0` to `1`) | `0`, then `1` | The request pair a VELUX KLF 200 gateway sends to its windows every five minutes, heard on air at 868 MHz in issue #98 (selector `80`, then `C0`). Its purpose follows the KLF 200 API specification v3.18, section 10.5 (get limitation: resulting minimum and maximum). The value layout is confirmed on a VELUX window dry and under rain; the originator and remaining-time bytes are unverified. |
 | `subscribe_event` | `CMD_SUBSCRIBE_EVENT` (0x73) with data `01 <event hi> <event lo>` | `0` = battery level event `0x2001`, `1` = local sensor event `0x2005` (any other value is rejected; `probe_sweep` refuses this probe) | `1` | **Both indexes accepted by an RS100 Solar io** ([issue #156](https://github.com/laberning/home_io_control/issues/156)). The one probe that changes a device: it asks the device to report the event from now on, and no way to cancel that is known. Only those two events can be sent. A try the device authenticated but did not answer is sent once more, never a third time, so a device that takes the subscription and says nothing back ends as "accepted but no response". The RS100 answers at once with the event's current value, which the probe result names (`[event 0x2005, 5 data bytes]`) and puts on the "Last Device Event" sensor. To read these values regularly, use the cover keys `sun_level_poll_interval` and `battery_level_poll_interval` instead ([Sun level and battery level](configuration/cover.md#sun-level-and-battery-level)). |
 | `unsubscribe_event` | `CMD_SUBSCRIBE_EVENT` (0x73) with data `00 <event hi> <event lo>` | Same as `subscribe_event` (`probe_sweep` refuses it too) | `1` | **Untested guess.** The subscribe request with its first byte cleared, as an attempt to undo a subscription. Whether it works shows only in whether the device's reports stop on "Last Device Event" afterwards; an answer to the request alone proves nothing. Same guards and re-send rule as `subscribe_event`. |
-| `read_object` | `CMD_TRANSFER_OPEN` (0x46), then `CMD_UNKNOWN4A_REQ` (0x4A) blocks, then a close | `0` to `30`, one object each, listed under "Objects you can read" below, optionally followed by `:<offset>` (any other value is rejected; `probe_sweep` walks the offsets of one row) | `2` first, then `3`, `4`, `0`, `1` | Reads, never writes. See "Reading a device object" below. |
+| `read_object` | `CMD_TRANSFER_OPEN` (0x46), then `CMD_UNKNOWN4A_REQ` (0x4A) blocks, then a close | `0` to `31`, one object each, listed under "Objects you can read" below, optionally followed by `:<offset>` (any other value is rejected; `probe_sweep` walks the offsets of one row) | `2` first, then `3`, `4`, `0`, `1` | Reads, never writes. See "Reading a device object" below. |
 | `register_00` | `CMD_WRITE_PRIVATE` (0x20) with data `0C 60 00 <index>`: a read of register `0x00<index>` | The low byte of the register number, `0` to `255` | `0`, then upward in blocks of 16 (`probe_sweep` accepts it) | Swept on an Atlantic Calypso Connecté water heater ([issue #198](https://github.com/laberning/home_io_control/issues/198)). Only for register-protocol heaters and domestic hot water devices; refused for every other kind. Read direction only: see [Reading registers](#reading-registers). |
 | `register_01` | `CMD_WRITE_PRIVATE` (0x20) with data `0C 60 01 <index>`: a read of register `0x01<index>` | The low byte of the register number, `0` to `255` | `0`, then upward in blocks of 16 (`probe_sweep` accepts it) | The request shape climate support sends to Atlantic AGILIA IO radiators when it polls them ([issue #165](https://github.com/laberning/home_io_control/issues/165)). Same kind restriction and read-only guarantee as `register_00`. |
 | `execute_priority` | `CMD_EXECUTE` (0x00) STOP (`D2 00`) at a chosen ACEI priority level (`0x47` at level 2, `0xE7` at level 7) | The ACEI priority level, `2` (user_high) to `7` (auto_default); `0` and `1` are protection levels and refused (`probe_sweep` refuses this probe) | `7`, then `2` | **A command, not a read.** A Somfy motor behind a wired Smoove Uno io A/M switch answers `7` with `ERROR_RESP FE 38` (`PRIORITY_LOCKED`) while the switch is on M and takes `2`; on A it takes `7`. A STOP asks a resting cover that question without moving it; compare the answer to `7` with the switch on A and on M. The probe refuses a cover the hub believes is moving, but a STOP still stops a cover that was moved from a pad the hub did not hear. |
+| `priority_level` | `CMD_PRIORITY_LEVEL_REQ` (0x19) with one data byte, the priority level | The priority level, `2` (user_high) to `7` (auto_default); `0` and `1` are protection levels and refused (`probe_sweep` refuses this probe) | `7`, then `2` | A real gateway sends this request to a Somfy awning motor with the level 2 and then 4 ([issue #27](https://github.com/laberning/home_io_control/issues/27)); a Somfy Sunea awning (levels 2 to 7) and a Somfy Izymo dimmer (levels 7 and 2), each with no lock active, answered every level with `ERROR_RESP FE 05` (the awning after a challenge, the dimmer without one) (result code 0, state done) and no `0x1A` reply, and took commands from the hub as before (`somfy_awning_probe_priority_level_sx1262`, `somfy_izymo_dimmer_probe_priority_level_sx1262`). What a device with a lock active answers is not on record, so the probe is not known to be a pure read and is not swept. The probe reports whatever comes back (an answer, an error answer or silence) raw and decodes nothing. Try `7`, then `2`, on a motor with a lock active (a Smoove Uno io A/M switch on M, or a wind or rain lock), and afterwards move the cover from the hub and from its remote to check that it still takes commands. Please share the raw answers in an issue, and say there if the cover stopped taking a command. |
 
 A `get_info2` reply (`0x57`) leads with printable ASCII: paste the raw hex into the corpus and
 read the string off it, but record only what the wire shows — do not resolve it to a model name
@@ -214,7 +215,7 @@ An object of 150 bytes takes about 11 seconds to read. Its exchanges count in th
 
 Each index opens one object. The class is the second byte of the open request: class 0 holds the
 records of the first ten rows, class 2 holds Somfy manufacturer objects and class `0x0C` the entries of
-an Atlantic heat pump.
+an Atlantic heat pump or boiler.
 
 | index | class | object | what it is |
 |---|---|---|---|
@@ -227,6 +228,7 @@ an Atlantic heat pump.
 | `10` to `12` | 2 | `0x6103`, `0x6104`, `0x6105` | Somfy objects; on an RS100 Solar io `0x6103` was read in full, `0x6104` got no answer and `0x6105` answered status 7 with length 0 |
 | `13` to `29` | 2 | `0xA601`, `0xA602`, `0xA603`, `0xA604`, `0xA606`, `0xA607`, `0xA609`, `0xA60B`, `0xA60D`, `0xA610`, `0xA611`, `0xA612`, `0xA613`, `0xA614`, `0xA615`, `0xA617`, `0xA618` (in this order) | Somfy objects; on an RS100 Solar io 13 of the 17 were read in full, `0xA601` (366 bytes), `0xA613` (431) and `0xA615` (341) have not been read yet, and `0xA606` was lost on the air |
 | `30` | `0x0C` | `0x1001`, then `0x1002` | An entry of an Atlantic heat pump ([issue #244](https://github.com/laberning/home_io_control/issues/244)), read at one of the offsets a TaHoma reads: `0x0001`-`0x0004`, `0x0006`-`0x0008`, `0x0019`, `0x001D`, `0x001F`-`0x0021`, `0x0023`, `0x0025`, `0x0027`, `0x002A`, `0x002E`, `0x0041`, `0x0045`, `0x005C`, `0x0062`, `0x0073`, `0x0084`, `0x0088`, `0x0099`, `0x00BD`, `0x00CE`, `0x00F0`, `0x0104`, `0x0108`, `0x010A`, `0x011B`, `0x012B`, `0x013C`-`0x0143`, `0x0154`, `0x0171`-`0x0173`, `0x0175`, `0x0177`, `0x0178`, `0x0189`, `0x019B`, `0x019F`, `0x01A6`, `0x01BB`, `0x01CC`, `0x01DD`, `0x02D8`, `0x02DA`, `0x02DD` and `0x03C2`; an offset is required. The open of `0x1001` is answered empty and only prepares the open of `0x1002`, which gives the entry. `0x0023` (heating energy), `0x0025` (hot-water energy) and `0x019B` (outdoor temperature) are the [heat pump's readings](devices/atlantic-heat-pump.md) |
+| `31` | `0x0C` | `0x1001`, then `0x1002` | An entry of an Atlantic boiler ([issue #281](https://github.com/laberning/home_io_control/issues/281)), read at one of the offsets of its [readings](devices/atlantic-boiler.md): `0x002F` (heating mode), `0x0089` (comfort target), `0x009A` (eco target), `0x00F1` (heating target), `0x0101` and `0x0102` (hot-water comfort and eco targets), `0x0104` (hot-water target) and `0x018A` (zone temperature). An offset is required. The opens are the heat pump's, so other offsets the boiler shares with the heat pump (up to 18 bytes) can be read at index `30` |
 
 A device that does not keep an object answers the open with status 3 and length 0, and nothing more
 is sent; the probe reports "the device does not keep this object". Any other refusing status, such as 6
@@ -327,12 +329,24 @@ reports be decoded.
 
 ## Reading a `private2` / `private2_short` reply
 
-The reply command byte is `CMD_PRIVATE2_RESP` (**0x0D**), not `0x04`. The reply data is a flags
-byte, a two-byte main value, and further bytes: `05 <main value> 00 00` in the short-form replies
-below. The main value is a stored parameter on the same `0x0000`-`0xC800` scale as a position
-(`0xC800` is 100 %), not a live position reading. `D4 00` in its place (`POS_UNKNOWN`) carries no
-value; the awning answers it at the indices it holds nothing for. It is not an echo of the
-request: the short-form request starts with `D8`.
+The reply command byte is `CMD_PRIVATE2_RESP` (**0x0D**), not `0x04`. The reply data is
+`[status][main value, 2 bytes][bitmap 1][one 2-byte value per bit set in bitmap 1][bitmap 2]`:
+`05 <main value> 00 00` in the short-form replies below. The probe result shows the decode next to
+the raw hex, for example `result 0, state done, stored position 36.2 % (IO scale, 0 % = open)`. The probe shows the raw
+value on the IO scale, not the scale of a cover entity.
+
+- **Status byte.** It splits like the first byte of an error answer: bits 7 to 3 are the result
+  code, bits 2 to 0 the execution state. `05` is code 0, state 5 (done); `6D` is code 13
+  (`ALIAS_INCOHERENCE`), state 5. A VELUX window answers the same codes with state 0: `00` and
+  `68` (`velux_window_probe_metadata_replies`). The decode names a non-zero code.
+- **Main value.** A stored parameter on the same `0x0000`-`0xC800` scale as a position (`0xC800`
+  is 100 %), not a live position reading. `D4 00` in its place (`POS_UNKNOWN`) carries no value;
+  the awning answers it at the indices it holds nothing for, and the decode reads
+  `no stored value`. It is not an echo of the request: the short-form request starts with `D8`.
+- **Bitmaps.** The long form's `80` announces one value, functional parameter 1, shown as
+  `FP1 = ...`. Only that case is captured, so a value for any other parameter is decoded on an
+  unconfirmed layout. An answer that does not fit the layout, for example one with bytes after
+  bitmap 2, shows as `stored position answer: unexpected payload`.
 
 - **Short form, index 0 (`D8 00 00 00`), favourite position.** A Somfy Sunea awning answered
   `05 48 78 00 00` (about 36 %) while it stood at 0 %, so the value is not its current position.
@@ -345,6 +359,14 @@ request: the short-form request starts with `D8`.
   `somfy_awning_probe_private2_short_favorite_restored_sx1262`. Five mains Somfy RS100 IO each
   answered a different position, and one read back `0x6614` after `0x6600` was written to it
   (`somfy_rs100_probe_private2_short_favorite_five_motors_sx1276`).
+- **Short form, index 0, after a clear.** After the
+  [`clear_favorite_position`](configuration/actions.md#clear_favorite_position) action the Sunea awning
+  answered `05 D1 00 00 00`: it keeps the written value `D1 00`, where an index it holds nothing for
+  answers `D4 00` (`somfy_awning_probe_private2_short_favorite_after_clear_sx1262`). The decode reads
+  `favorite position cleared`. The Favorite Position button then moved nothing
+  (`somfy_awning_exchange_favorite_cleared_at_10_percent_sx1262`). A written position read back as
+  written: 40 % as `05 50 00 00 00` (`somfy_awning_probe_private2_short_favorite_after_set_sx1262`)
+  and 36 % as `05 48 00 00 00` (`somfy_awning_exchange_restore_favorite_position_sx1262`).
 - **Other indices.** On the same awning index 7 and index 9 answered `6D D4 00 00 00`: no stored
   value (`somfy_awning_probe_private2_short_index7_sx1262`,
   `somfy_awning_probe_private2_short_index9_sx1262`). A Somfy garage drive answered index 9 with
@@ -353,17 +375,19 @@ request: the short-form request starts with `D8`.
 - **Long form (`D4 00 80 D8 <modifier> 00`).** The Sunea awning and the Izymo dimmer answered
   `6D D4 00 00 00` at modifier `0x00` and `0x03`, also after the My position was changed
   (`somfy_awning_probe_private2_favorite_after_reprogram_lr1121`). A real hub's `0x06` modifier
-  draws a longer reply, for example `05 D4 00 80 C8 00 00` for `1F3807`; the bytes after `80`
-  look position-shaped and match the `status_ext` last-command tail. They are not battery or
-  charge telemetry, and they do not vary over a day/night cycle (checked on 17 solar devices).
+  draws a longer reply, for example `05 D4 00 80 C8 00 00` for `1F3807`, which decodes as no
+  main value and functional parameter 1 = `0xC800`; the value looks position-shaped and matches the
+  `status_ext` last-command tail. It is not battery or charge telemetry, and it does not vary over
+  a day/night cycle (checked on 17 solar devices).
   `0x0C` is not a live-telemetry read.
 - **Izymo dimmer.** Its short form at index 0 answered `05 70 00 00 00` (56 %), so a light replies
   with a value too (`somfy_izymo_dimmer_probe_private2_short_favorite_sx1262`). The dimmer's
   remote was not used, so it is not confirmed that this value is its stored favourite level.
 
-The favourite-position reading is confirmed on the Sunea only. Treat it as experimental on any
-other device until a second device confirms it. The component does not read or show it; the probe
-only logs the reply.
+The favourite-position reading, written and cleared, is confirmed on the Sunea only. Treat it as experimental on any
+other device until a second device confirms it. The component does not read it by itself; the probe
+reports the reply, and `set_favorite_position` logs what the motor acknowledged (see
+[`set_favorite_position`](configuration/actions.md#set_favorite_position)).
 
 ## Widen carefully
 

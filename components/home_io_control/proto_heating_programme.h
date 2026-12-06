@@ -2,7 +2,7 @@
 
 /// @file proto_heating_programme.h
 /// @brief The weekly programme of an Atlantic Divali radiator: where each day lives in registers 0x0131-0x0134, the
-/// text the `heating_control` function `set_programme_day` takes, and the bytes a write of one day sends (ADR 0145).
+/// text the `heating_control` function `set_programme_day` takes, and the bytes a write of one day sends (ADR 0153).
 /// @ingroup hioc_protocol
 ///
 /// A day holds up to three comfort periods. Each is a start and an end, counted in half hours from midnight; outside

@@ -10,6 +10,7 @@
 /// frame container (proto_frame.h) and the device model (proto_device_model.h).
 
 #include "proto_sizes.h"
+#include "proto_value_codecs.h"
 
 #include <algorithm>
 #include <array>
@@ -34,39 +35,52 @@ static constexpr uint8_t CMD_SET_STORED_POSITION =
     0x0A;  ///< Writes the favorite position that POS_FAVORITE recalls, called "My" on a Somfy motor. Eight payload
            ///< bytes `<originator> <ACEI> D8 <modifier> <MP hi> <MP lo> 00 00`: CMD_EXECUTE's
            ///< stored-position selector, then the position to store. Requires authentication.
-           ///< Answered with CMD_PRIVATE2_RESP (0x0D) carrying the main parameter the request asked
-           ///< for, so only a CMD_PRIVATE2 read says what the device kept, which it may round onto a
-           ///< grid of its own. Built by create_set_stored_position(), confirmed on a mains Somfy
-           ///< RS100 IO, corpus `somfy_rs100_exchange_set_favorite_position_sx1276`.
+           ///< Answered with CMD_PRIVATE2_RESP (0x0D), decoded by decode_stored_position_reply(): its main
+           ///< parameter is the one the request carried (`05 66 00 00 00` for a write of 0x6600), so only
+           ///< a CMD_PRIVATE2 read says what the device kept, which it may round onto a grid of its own.
+           ///< Built by create_set_stored_position(), confirmed on a mains Somfy RS100 IO, corpus
+           ///< `somfy_rs100_exchange_set_favorite_position_sx1276`.
 static constexpr uint8_t CMD_PRIVATE2 =
     0x0C;  ///< Reads the stored position that CMD_EXECUTE's POS_FAVORITE/POS_VENT_MODIFIER selector
            ///< recalls. The request carries that selector with the execution prefix stripped. Two
            ///< request shapes are captured (create_private2_read()) and are not interchangeable:
            ///< only the short one draws a position from every device tried. Sent by the `private2`
-           ///< and `private2_short` diagnostic probes. No dispatch path decodes the reply.
+           ///< and `private2_short` diagnostic probes, which render the answer through
+           ///< decode_stored_position_reply().
 static constexpr uint8_t CMD_PRIVATE2_RESP =
-    0x0D;  ///< Answers CMD_PRIVATE2 and CMD_SET_STORED_POSITION: the request's own payload with the
-           ///< two selector bytes replaced by a position on the main-parameter scale, behind a leading
-           ///< 0x05. The short read's `D8 <modifier> 00 00` comes back as `05 <MP hi> <MP lo> 00 00`,
-           ///< the long read's `D4 00 80 D8 <modifier> 00` as `05 D4 00 80 <MP hi> <MP lo> 00`.
-           ///< POS_UNKNOWN (0xD4) in the position's high byte means no position is stored. A leading
-           ///< 0x6D in place of the 0x05 marks an answer that carries no position. What that byte
-           ///< means is unknown.
+    0x0D;  ///< Answers CMD_PRIVATE2 and CMD_SET_STORED_POSITION. Data `[status][MP hi][MP lo][FPI1]
+           ///< [one 2-byte value per FPI1 bit][FPI2]`, see StoredPositionReply. Byte 0 splits like the first
+           ///< byte of an error answer: result code in bits 7 to 3, execution state in bits 2 to 0. A Somfy
+           ///< device's `05` is code 0, state 5 (done), and the `6D` that only answers without a position
+           ///< carry is code 13 (RESULT_ALIAS_INCOHERENCE), state 5; a VELUX window answers the same codes
+           ///< with state 0, `00` and `68` (corpus `velux_window_probe_metadata_replies`). The main parameter
+           ///< is the stored position; POS_UNKNOWN (0xD4) in its high byte means none is stored. The short
+           ///< read's `D8 <modifier> 00 00` comes back as `05 <MP hi> <MP lo> 00 00`; the long read's
+           ///< `D4 00 80 D8 <modifier> 00` as `05 D4 00 80 <value> 00`, the position then a functional
+           ///< parameter 1 value (corpus `multi_somfy_probe_private2_long_form`).
 
 // Priority-level and private register commands
 static constexpr uint8_t CMD_PRIORITY_LEVEL_REQ =
-    0x19;  ///< Priority-level (lock) query: a one-byte priority level in, the device's lock state
-           ///< for that level out (CMD_PRIORITY_LEVEL_RESP). io-homecontrol arbitrates control by
+    0x19;  ///< Priority-level (lock) query, read as such: a one-byte priority level in; what a
+           ///< CMD_PRIORITY_LEVEL_RESP carries is not known. io-homecontrol arbitrates control by
            ///< priority level (0-7), and protective functions such as wind protection hold an
            ///< actuator by locking it at a level. The only capture is
            ///< tests/corpus/captures/exchange/somfy_awning_exchange_priority_level_sx1276.yaml
            ///< (issue #27): a real Somfy TaHoma Switch sends 0x02 and then 0x04 to a Sunea io
            ///< screen it owns, ~212 ms apart. That level-by-level walk fits a lock query and fits
            ///< it better than the "inject sensor value" reading this opcode was once filed under.
-           ///< Still a working interpretation: no reply has been captured, so the payload
-           ///< semantics are unconfirmed. No builder or dispatch path exists in this codebase.
+           ///< Still a working interpretation. Two Somfy devices with no lock active (a Sunea
+           ///< awning and an Izymo dimmer, corpus `somfy_awning_probe_priority_level_sx1262` and
+           ///< `somfy_izymo_dimmer_probe_priority_level_sx1262`) answered every level tried (2 to 7
+           ///< on the awning, 7 and 2 on the dimmer) with `FE 05` and no CMD_PRIORITY_LEVEL_RESP;
+           ///< what a device with a lock active answers is not on record, so the payload semantics
+           ///< are unconfirmed. create_priority_level_request() builds it for the `priority_level`
+           ///< diagnostic probe; nothing else sends or decodes it.
 static constexpr uint8_t CMD_PRIORITY_LEVEL_RESP = 0x1A;  ///< Reply to CMD_PRIORITY_LEVEL_REQ. Never
-                                                          ///< observed on the wire.
+                                                          ///< observed on the wire: the two unlocked devices
+                                                          ///< captured answered with an error reply instead; the
+                                                          ///< `priority_level` probe reports it raw and nothing
+                                                          ///< decodes it.
 
 // Device identification
 static constexpr uint8_t CMD_IDENTIFY = 0x1E;  ///< Device physical identification / jog — requires authentication
@@ -218,18 +232,30 @@ static constexpr uint8_t CMD_TRANSFER_OPEN =
            ///< answered it unauthenticated and challenged the block reads. Sent only by the `read_object`
            ///< diagnostic probe (ADR 0062) and the queued transfer reader (ADR 0099), and only for the objects and
            ///< offsets of TRANSFER_RECIPES; create_transfer_open() refuses every other. The sibling 0x48 opens a
-           ///< write and has no builder anywhere in this codebase.
+           ///< write and is built only for an entry of TRANSFER_WRITE_ENTRIES (ADR 0152).
 static constexpr uint8_t CMD_TRANSFER_OPEN_RESP =
     0x47;  ///< Answer to CMD_TRANSFER_OPEN: `<handle> <status> <length u16 BE>`. Status 0 = accepted,
            ///< 1 = adapted, anything else an error; length 0 means there is nothing to read.
+static constexpr uint8_t CMD_TRANSFER_WRITE_OPEN =
+    0x48;  ///< Opens a write of one entry of a device object: the nine payload bytes of CMD_TRANSFER_OPEN, with the
+           ///< offset of the entry and the length of the value that will follow in the last two bytes. An Atlantic
+           ///< Naia gas boiler took it unauthenticated, from the hub's own node ID, with originator
+           ///< ORIGINATOR_USER_REMOTE (issue #281). Sent only by HeaterController::write_value() for an entry of
+           ///< TRANSFER_WRITE_ENTRIES; create_transfer_write_open() refuses every other (ADR 0152).
+static constexpr uint8_t CMD_TRANSFER_WRITE_OPEN_RESP =
+    0x49;  ///< Answer to CMD_TRANSFER_WRITE_OPEN: `<handle> <status> <length u16 BE>`, the layout of
+           ///< CMD_TRANSFER_OPEN_RESP. Status 0 = accepted, with the length of the value it takes. The boiler
+           ///< refused the open of an entry it computes itself with status 4 (issue #281).
 static constexpr uint8_t CMD_UNKNOWN4A_REQ =
     0x4A;  ///< Reads chunk `<handle><chunk u16>` of a buffer opened by CMD_TRANSFER_OPEN, counting down
            ///< from ceil(length/18) to 1, then `<handle> 00 00` closes it. Seen on air between two VELUX
-           ///< KLR 200 controllers in a copy session. Sent only by the `read_object` probe, through
-           ///< create_transfer_read(), whose payload is exactly these three bytes: a 0x4A that carries
-           ///< data is the write direction of the block and cannot be built here (ADR 0062).
+           ///< KLR 200 controllers in a copy session. Sent by the `read_object` probe and the transfer reader
+           ///< through create_transfer_read(), whose payload is exactly these three bytes. With data after
+           ///< `<handle> 00 01` it is the data block of a write opened by CMD_TRANSFER_WRITE_OPEN, built only by
+           ///< create_transfer_write_block() (ADR 0152).
 static constexpr uint8_t CMD_UNKNOWN4A_RESP =
-    0x4B;  ///< Echoes `<handle><chunk>` followed by up to 18 bytes of data (none in the close echo). Also
+    0x4B;  ///< Echoes `<handle><chunk>` followed by up to 18 bytes of data (none in the close echo and in the
+           ///< acknowledgement of a write block). Also
            ///< seen answering an ON_OFF_SWITCH-type device's traffic
            ///< (tests/corpus/captures/probe/velux_kig300_probe_capability_burst.yaml), where the `01 00 00`
            ///< payload has the shape of a close echo.
@@ -266,6 +292,9 @@ static constexpr uint8_t TRANSFER_OBJECT_CLASS_DEVICE = 0;  ///< Object class of
 static constexpr uint8_t TRANSFER_OBJECT_CLASS_SOMFY = 2;
 static constexpr uint8_t TRANSFER_OPEN_RESP_DATA_SIZE = 4;  ///< CMD_TRANSFER_OPEN_RESP payload bytes.
 static constexpr uint8_t TRANSFER_READ_REQ_DATA_SIZE = 3;   ///< CMD_UNKNOWN4A_REQ payload bytes: handle + chunk.
+/// Chunk number of the one data block of a write: the value of a data-object entry is a few bytes, so a write is a
+/// single chunk.
+static constexpr uint16_t TRANSFER_WRITE_CHUNK = 1;
 static constexpr uint8_t TRANSFER_BLOCK_SIZE = 18;  ///< Data bytes per CMD_UNKNOWN4A_RESP; 18 fills a 32-byte frame.
 static constexpr uint8_t TRANSFER_STATUS_ACCEPTED = 0;  ///< CMD_TRANSFER_OPEN_RESP status: request accepted.
 static constexpr uint8_t TRANSFER_STATUS_ADAPTED = 1;   ///< CMD_TRANSFER_OPEN_RESP status: accepted with changes.
@@ -369,21 +398,21 @@ static constexpr TransferOpenStep TRANSFER_PROBE_STEPS[] = {
 /// Number of one-step recipes in TRANSFER_RECIPES that TRANSFER_PROBE_STEPS gives rise to.
 static constexpr size_t TRANSFER_PROBE_RECIPE_COUNT = std::size(TRANSFER_PROBE_STEPS);
 
-/// @name Atlantic heat pump data objects (node type 0x16, subtype 1)
+/// @name Atlantic heat pump and boiler data objects (node type 0x16, subtypes 1 and 2)
 /// Seen on air between a TaHoma Switch and an Atlantic Alfea Duo Extensa A.I. (issue #244).
 /// @{
-/// Object class of the heat pump's data objects. The TaHoma opens both objects below with this class.
+/// Object class of these data objects. The TaHoma opens both objects below with this class.
 static constexpr uint8_t TRANSFER_OBJECT_CLASS_ATLANTIC = 0x0C;
 /// Opened first at every offset and answered empty (status accepted, length 0): 91 of the TaHoma's 96 captured
 /// opens and every open of the hub's own. It only prepares the open of TRANSFER_OBJECT_ATLANTIC_DATA. What it is for
 /// is unknown: the TaHoma sends it, so the recipe does too.
 static constexpr uint16_t TRANSFER_OBJECT_ATLANTIC_PREPARE = 0x1001;
-/// The heat pump's entry table, opened at the offset of one entry; the answer is that entry, for example
+/// The appliance's entry table, opened at the offset of one entry; the answer is that entry, for example
 /// `80 24 AC` (a marker byte, then 9388 kWh big-endian) at offset 0x0025.
 static constexpr uint16_t TRANSFER_OBJECT_ATLANTIC_DATA = 0x1002;
 /// @}
 
-/// @brief The opens of an Atlantic heat pump entry read: the empty prepare open, then the data open (issue #244).
+/// @brief The opens of an Atlantic entry read: the empty prepare open, then the data open (issue #244).
 static constexpr TransferOpenStep TRANSFER_ATLANTIC_STEPS[] = {
     {{TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_PREPARE}, /*expect_empty=*/true},
     {{TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_DATA}},
@@ -398,8 +427,15 @@ static constexpr uint16_t TRANSFER_ATLANTIC_OFFSETS[] = {
     0x013F, 0x0140, 0x0141, 0x0142, 0x0143, 0x0154, 0x0171, 0x0172, 0x0173, 0x0175, 0x0177, 0x0178,
     0x0189, 0x019B, 0x019F, 0x01A6, 0x01BB, 0x01CC, 0x01DD, 0x02D8, 0x02DA, 0x02DD, 0x03C2};
 
+/// @brief The offsets that an Atlantic boiler's readings are read from, ascending.
+/// The three set values of a zone (the heating mode 0x002F and the comfort and eco targets 0x0089 and 0x009A) and the
+/// two hot-water targets (0x0101 comfort, 0x0102 eco) are the entries the hub also writes (TRANSFER_WRITE_ENTRIES).
+static constexpr uint16_t TRANSFER_BOILER_OFFSETS[] = {0x002F, 0x0089, 0x009A, 0x00F1, 0x0101, 0x0102, 0x0104, 0x018A};
+
 /// Row of TRANSFER_RECIPES that reads an Atlantic heat pump entry; also its `read_object` probe index.
 static constexpr uint8_t TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP = TRANSFER_PROBE_RECIPE_COUNT;
+/// Row of TRANSFER_RECIPES that reads an Atlantic boiler entry; also its `read_object` probe index.
+static constexpr uint8_t TRANSFER_RECIPE_ATLANTIC_BOILER = TRANSFER_PROBE_RECIPE_COUNT + 1;
 
 namespace transfer_detail {
 /// One recipe per step of @p steps: that single open, offset 0, the probe's size cap, no retry.
@@ -425,12 +461,19 @@ consteval std::array<TransferRecipe, N + M> probe_rows_then(const TransferOpenSt
 }  // namespace transfer_detail
 
 /// @brief The recipes for scheduled reads, appended behind the probe rows; append only, never reorder.
-static constexpr std::array<TransferRecipe, 1> TRANSFER_APPENDED_RECIPES = {{
+static constexpr std::array<TransferRecipe, 2> TRANSFER_APPENDED_RECIPES = {{
     // Row TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP: one entry, 3 bytes in the captures, so a single block is enough.
     // About one in three of the TaHoma's data opens carried no data (94 of 249) on the capturing installation, so
     // an empty answer is tried once more from the prepare open.
     {.opens = TRANSFER_ATLANTIC_STEPS,
      .offsets = TRANSFER_ATLANTIC_OFFSETS,
+     .max_bytes = TRANSFER_BLOCK_SIZE,
+     .retry_empty_open = true},
+    // Row TRANSFER_RECIPE_ATLANTIC_BOILER: the appliance answers a data open sent less than 400 ms after the prepare
+    // open with a length of 0xFFFF, which TRANSFER_STEP_GAP_MS (650 ms) avoids. The two rows name the same objects,
+    // so create_transfer_open() accepts either row's offsets on both appliances.
+    {.opens = TRANSFER_ATLANTIC_STEPS,
+     .offsets = TRANSFER_BOILER_OFFSETS,
      .max_bytes = TRANSFER_BLOCK_SIZE,
      .retry_empty_open = true},
 }};
@@ -442,7 +485,120 @@ static constexpr std::array<TransferRecipe, 1> TRANSFER_APPENDED_RECIPES = {{
 /// probe index is the row. create_transfer_open() refuses any class, id and offset that no row names.
 static constexpr std::array<TransferRecipe, TRANSFER_PROBE_RECIPE_COUNT + TRANSFER_APPENDED_RECIPES.size()>
     TRANSFER_RECIPES = transfer_detail::probe_rows_then(TRANSFER_PROBE_STEPS, TRANSFER_APPENDED_RECIPES);
-static_assert(TRANSFER_RECIPES.size() > TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP);
+static_assert(TRANSFER_RECIPES.size() > TRANSFER_RECIPE_ATLANTIC_BOILER);
+
+// === The write table (ADR 0152) ===
+
+/// The object an Atlantic appliance takes a write at: the object a read opens empty first
+/// (TRANSFER_OBJECT_ATLANTIC_PREPARE). A write is one open of it at the entry's offset, with originator
+/// ORIGINATOR_USER_REMOTE (issue #281).
+static constexpr uint16_t TRANSFER_OBJECT_ATLANTIC_WRITE = TRANSFER_OBJECT_ATLANTIC_PREPARE;
+
+/// @brief The offset of an entry of a zone: the entry of zone 1 is at @p zone_one_offset, each further zone one offset
+/// on.
+/// @details An Atlantic boiler keeps the heating mode, the comfort target and the eco target of its zones side by side:
+///          zone 1 at 0x002F, 0x0089 and 0x009A, zone 2 at 0x0030, 0x008A and 0x009B (issue #281). Only zone 1 has been
+///          written on a boiler, so only zone 1 is in TRANSFER_WRITE_ENTRIES; a further zone is one more row built with
+///          this helper.
+/// @param zone_one_offset Offset of the entry of zone 1.
+/// @param zone The zone, from 1.
+/// @return The offset of the entry of that zone.
+[[nodiscard]] constexpr uint16_t transfer_zone_offset(uint16_t zone_one_offset, uint8_t zone) {
+  return static_cast<uint16_t>(zone_one_offset + zone - 1);
+}
+
+/// @brief One entry of a device's data object that the hub may write: where it is, how long its value is and what
+/// values it takes.
+///
+/// A row of TRANSFER_WRITE_ENTRIES is the unit of the write allowlist, as a TransferRecipe is the read allowlist:
+/// create_transfer_write_open() and create_transfer_write_block() build a request only for an entry equal to a row of
+/// the table. `form` is the entry's value as a write sends it (no marker byte, unlike a read), and its range is the
+/// range a value must meet to be sent: a product fact of the device kind that carries the row.
+struct TransferWriteEntry {
+  TransferObject object{};  ///< The object a write of the entry opens.
+  uint16_t offset{0};       ///< Offset of the entry in the object, sent big-endian.
+  uint8_t length{0};        ///< Bytes of the value, the length the open announces and the block carries.
+  ValueForm form{};         ///< Codec and range of the value; its encoded length is `length`.
+};
+
+/// @brief Do two entries describe the same write: object, offset, length and the form's codec, bound and range?
+[[nodiscard]] constexpr bool same_transfer_write_entry(const TransferWriteEntry &a, const TransferWriteEntry &b) {
+  const bool same_range = a.form.write_range.has_value() == b.form.write_range.has_value() &&
+                          (!a.form.write_range || (a.form.write_range->min == b.form.write_range->min &&
+                                                   a.form.write_range->max == b.form.write_range->max));
+  return a.object.object_class == b.object.object_class && a.object.id == b.object.id && a.offset == b.offset &&
+         a.length == b.length && a.form.codec == b.form.codec && a.form.max_value == b.form.max_value && same_range;
+}
+
+/// The heating targets of a boiler zone, in degrees: the comfort and eco targets a write may set and the range a
+/// heating target in force is read within (a boiler reports 0.0 while its heating is stopped, which is no target). The
+/// boiler keeps its own limits in two entries (5.0 and 35.0 on the reporter's boiler, issue #281); the hub does not
+/// read them.
+/// @{
+static constexpr float BOILER_HEATING_TARGET_MIN_C = 5.0F;
+static constexpr float BOILER_HEATING_TARGET_MAX_C = 35.0F;
+/// @}
+/// The hot-water targets a boiler takes, in whole degrees: the range of its panel (issue #281). The boiler ignores a
+/// write outside it without an error.
+/// @{
+static constexpr float BOILER_HOT_WATER_TARGET_MIN_C = 30.0F;
+static constexpr float BOILER_HOT_WATER_TARGET_MAX_C = 65.0F;
+/// @}
+/// Highest heating mode a boiler zone takes: 7, stop. 1 comfort, 2 eco and 3 internal scheduling were written and read
+/// back from the hub (issue #281); the mode row names the four values it offers.
+static constexpr uint16_t BOILER_HEATING_MODE_MAX = 7;
+
+/// The entries of an Atlantic boiler (node type 0x16, subtype 2) that the hub writes, one named row each.
+/// \todo Experimental until a write of each entry from the hub has been captured and read back: the heating mode and
+/// the hot-water comfort target were written and read back by the boiler's owner, the comfort and eco targets and the
+/// hot-water eco target are listed by him as written and read back, without the frames (issue #281).
+/// @{
+static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_HEATING_MODE = {
+    .object = {TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_WRITE},
+    .offset = transfer_zone_offset(0x002F, 1),
+    .length = 1,
+    .form = {.codec = ValueCodec::BOUNDED_BYTE,
+             .max_value = BOILER_HEATING_MODE_MAX,
+             .write_range = ValueRange{1.0F, static_cast<float>(BOILER_HEATING_MODE_MAX)}}};
+static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_COMFORT_TARGET = {
+    .object = {TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_WRITE},
+    .offset = transfer_zone_offset(0x0089, 1),
+    .length = 2,
+    .form = {.codec = ValueCodec::TENTHS_S16_BE,
+             .write_range = ValueRange{BOILER_HEATING_TARGET_MIN_C, BOILER_HEATING_TARGET_MAX_C}}};
+static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_ECO_TARGET = {
+    .object = {TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_WRITE},
+    .offset = transfer_zone_offset(0x009A, 1),
+    .length = 2,
+    .form = {.codec = ValueCodec::TENTHS_S16_BE,
+             .write_range = ValueRange{BOILER_HEATING_TARGET_MIN_C, BOILER_HEATING_TARGET_MAX_C}}};
+static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_HOT_WATER_COMFORT_TARGET = {
+    .object = {TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_WRITE},
+    .offset = 0x0101,
+    .length = 1,
+    .form = {.codec = ValueCodec::BOUNDED_BYTE,
+             .max_value = VALUE_BYTE_MAX,
+             .write_range = ValueRange{BOILER_HOT_WATER_TARGET_MIN_C, BOILER_HOT_WATER_TARGET_MAX_C}}};
+static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_HOT_WATER_ECO_TARGET = {
+    .object = {TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_WRITE},
+    .offset = 0x0102,
+    .length = 1,
+    .form = {.codec = ValueCodec::BOUNDED_BYTE,
+             .max_value = VALUE_BYTE_MAX,
+             .write_range = ValueRange{BOILER_HOT_WATER_TARGET_MIN_C, BOILER_HOT_WATER_TARGET_MAX_C}}};
+/// @}
+
+/// @brief Every entry the hub may write: the write allowlist (ADR 0152), separate from the read recipes.
+///
+/// create_transfer_write_open() and create_transfer_write_block() build a request only for an entry equal to a row of
+/// this table. Append a row and its write side; nothing else changes.
+static constexpr std::array<TransferWriteEntry, 5> TRANSFER_WRITE_ENTRIES = {{
+    TRANSFER_WRITE_BOILER_HEATING_MODE,
+    TRANSFER_WRITE_BOILER_COMFORT_TARGET,
+    TRANSFER_WRITE_BOILER_ECO_TARGET,
+    TRANSFER_WRITE_BOILER_HOT_WATER_COMFORT_TARGET,
+    TRANSFER_WRITE_BOILER_HOT_WATER_ECO_TARGET,
+}};
 
 // Device info commands
 static constexpr uint8_t CMD_GET_NAME = 0x50;       ///< Request device name
@@ -579,9 +735,13 @@ static constexpr uint8_t CMD_ERROR_RESP = 0xFE;  ///< Error response to any comm
 // tilt_cover_exchange_priority_locked_error.yaml). The RESULT_* values below that are multiples
 // of 8 (RESULT_COMMAND_UNKNOWN .. RESULT_ALREADY_CONFIGURED) are those codes already shifted into
 // place. The run-status values with state bits set (0x01-0x24) and the limitation values
-// (0xDF-0xEE) stay as a fallback: one Somfy capture does answer with 0x05
-// (tests/corpus/captures/identify/somfy_awning_identify_wrong_systemkey_sx1276.yaml), so not
-// every device uses the packed form.
+// (0xDF-0xEE) stay as a fallback. The byte 0x05 splits as code 0, state 5 (done): a Somfy awning answers an
+// identify with it, and a Somfy awning and a Somfy dimmer, both holding the hub's key, answer a priority-level
+// request with it at every level (tests/corpus/captures/identify/somfy_awning_identify_wrong_systemkey_sx1276.yaml,
+// tests/corpus/captures/probe/somfy_awning_probe_priority_level_sx1262.yaml,
+// tests/corpus/captures/probe/somfy_izymo_dimmer_probe_priority_level_sx1262.yaml). Each of these devices took
+// authenticated commands with the hub's key in the same session, so the byte is no key error there; what code 0 with
+// state done means to these devices is not known, so RESULT_CODE_0_STATE_DONE names the split and no more.
 static constexpr uint8_t ERROR_RESP_CODE_SHIFT = 3;     ///< Result code sits in bits [7:3] of the 0xFE byte.
 static constexpr uint8_t ERROR_RESP_STATE_MASK = 0x07;  ///< Execution state sits in bits [2:0] of the 0xFE byte.
 static constexpr uint8_t ERROR_RESP_CODE_MAX = 0x11;    ///< Highest named result code (17, "already configured").
@@ -592,7 +752,7 @@ static constexpr uint8_t RESULT_COMMAND_COMPLETED_OK = 0x01;        ///< No erro
 static constexpr uint8_t RESULT_NO_CONTACT = 0x02;                  ///< No communication to node.
 static constexpr uint8_t RESULT_MANUALLY_OPERATED = 0x03;           ///< Manually operated by a user.
 static constexpr uint8_t RESULT_BLOCKED = 0x04;                     ///< Node blocked by an object.
-static constexpr uint8_t RESULT_WRONG_SYSTEMKEY = 0x05;             ///< Node contains the wrong system key.
+static constexpr uint8_t RESULT_CODE_0_STATE_DONE = 0x05;           ///< Result code 0, execution state 5 (done).
 static constexpr uint8_t RESULT_PRIORITY_LEVEL_LOCKED = 0x06;       ///< Node is locked on this priority level.
 static constexpr uint8_t RESULT_REACHED_WRONG_POSITION = 0x07;      ///< Node stopped in another position than expected.
 static constexpr uint8_t RESULT_NO_EXECUTION = 0x09;                ///< Node did not move.
@@ -701,6 +861,19 @@ static constexpr uint8_t EXECUTE_MAIN_BYTE_OFFSET = 2;
 /// to retract an awning or close a shutter to a wind-safe state.
 static constexpr uint8_t POS_SECURED_TARGET = 0xD1;
 
+/// @brief The stored value `D1 00` that a CMD_SET_STORED_POSITION write takes in place of a position to clear the
+/// favorite position.
+///
+/// A Somfy Sunea io awning acknowledged the write, answered a stored-position read with the same `D1 00`, and a
+/// favorite EXECUTE then moved nothing, with the awning retracted and at 10 %
+/// (`somfy_awning_exchange_clear_favorite_position_sx1262`,
+/// `somfy_awning_probe_private2_short_favorite_after_clear_sx1262`,
+/// `somfy_awning_exchange_favorite_cleared_at_0_percent_sx1262`,
+/// `somfy_awning_exchange_favorite_cleared_at_10_percent_sx1262`). The high byte is the one POS_SECURED_TARGET names
+/// in a CMD_EXECUTE; the captures show no more than that the two share it, so the value is not derived from it.
+/// \todo Experimental on every device but that awning: no other motor is known to take or keep this value.
+static constexpr uint16_t STORED_POSITION_CLEARED = 0xD100;
+
 /// @brief Wire value for the default position command.
 ///
 /// Moves the actuator to its factory or user-configured default position.
@@ -807,6 +980,17 @@ constexpr uint8_t fp_bitmap_bit(uint8_t fp) {
   constexpr unsigned first_parameter_bit = 1U << (BITS_PER_BYTE - 1U);
   return static_cast<uint8_t>(first_parameter_bit >> ((fp - 1U) % BITS_PER_BYTE));
 }
+
+/// @name Answer to a stored-position read or write (CMD_PRIVATE2_RESP)
+/// Layout of the data: `[status][MP hi][MP lo][FPI1][one 2-byte value per FPI1 bit, FP1 first][FPI2]`. Not the
+/// layout of a status reply (CMD_PRIVATE_RESP), whose bitmaps sit further in.
+/// @{
+static constexpr size_t STORED_POSITION_REPLY_MAIN_PARAMETER_OFFSET = 1;  ///< Main parameter, MSB first.
+static constexpr size_t STORED_POSITION_REPLY_FPI1_OFFSET = 3;            ///< Bitmap of the values that follow it.
+static constexpr size_t STORED_POSITION_REPLY_VALUES_OFFSET = 4;          ///< First value, if FPI1 has a bit set.
+static constexpr size_t STORED_POSITION_REPLY_MIN_SIZE = 5;               ///< Status, main parameter, FPI1, FPI2.
+static constexpr size_t STORED_POSITION_REPLY_FP_COUNT = 8;               ///< Parameters FPI1 can announce (FP1-FP8).
+/// @}
 
 /// @name Limitation read (CMD_LIMITATION_STATUS_REQ / CMD_LIMITATION_STATUS_RESP)
 /// The layout is a hypothesis built from frames a VELUX KLF 200 was heard sending (issue #98) and

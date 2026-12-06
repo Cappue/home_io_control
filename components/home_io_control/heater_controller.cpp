@@ -24,7 +24,10 @@
 #include "proto_private_registers.h"
 #include "proto_timing.h"
 #include "status_poll_policy.h"
+#include "transfer_write_session.h"
 
+#include "esphome/core/application.h"
+#include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
 #include <algorithm>
@@ -143,7 +146,7 @@ HeaterController::HeaterController(const uint8_t *node_id, const bool *initializ
 
 // === Register heater ===
 
-bool HeaterController::set_heating_level(const std::string &device_id, uint8_t level) {
+HeaterWriteStepResult HeaterController::set_heating_level(const std::string &device_id, uint8_t level) {
   // The same funnel as the other execute-family operations: gate, frame, exchange, and a settle poll
   // that reads the level back.
   return this->hub_.execute(
@@ -155,8 +158,8 @@ bool HeaterController::set_heating_level(const std::string &device_id, uint8_t l
       HeaterExecuteKind::WITH_ROLLBACK);
 }
 
-bool HeaterController::set_heating_temperature(const std::string &device_id, uint16_t main_parameter,
-                                               const HeatingFp &fp) {
+HeaterWriteStepResult HeaterController::set_heating_temperature(const std::string &device_id, uint16_t main_parameter,
+                                                                const HeatingFp &fp) {
   return this->hub_.execute(
       device_id, "heating temperature",
       [](const IoDevice &d) { return device_uses_heating_temperature(d.type, d.subtype); },
@@ -177,30 +180,31 @@ bool HeaterController::set_heating_temperature(const std::string &device_id, uin
       HeaterExecuteKind::WITH_ROLLBACK);
 }
 
-bool HeaterController::execute_heating_plan(const std::string &device_id, const HeatingWritePlan &plan,
-                                            const std::function<void()> &on_accepted) {
-  bool accepted = false;
+HeaterWriteStepResult HeaterController::execute_heating_plan(const std::string &device_id, const HeatingWritePlan &plan,
+                                                             const std::function<void()> &on_accepted) {
+  HeaterWriteStepResult result = HeaterWriteStepResult::NOT_SENT;
   switch (plan.kind) {
     case HeatingPlanKind::REGISTER:
       // The planner always names the register of a register plan; a plan without one is a programming error.
       if (!plan.register_fn) {
         ESP_LOGE(detail::TAG, "Device %s: a register write was planned without a register, nothing sent",
                  device_id.c_str());
-        return false;
+        return HeaterWriteStepResult::NOT_SENT;
       }
-      accepted = this->send_heating_command(device_id, *plan.register_fn, plan.register_value);
+      result = this->send_heating_command(device_id, *plan.register_fn, plan.register_value);
       break;
     case HeatingPlanKind::LEVEL:
-      accepted = this->set_heating_level(device_id, plan.level);
+      result = this->set_heating_level(device_id, plan.level);
       break;
     case HeatingPlanKind::TEMPERATURE:
-      accepted = this->set_heating_temperature(device_id, plan.main_parameter, plan.fp);
+      result = this->set_heating_temperature(device_id, plan.main_parameter, plan.fp);
       break;
     case HeatingPlanKind::NONE:
+      ESP_LOGW(detail::TAG, "Device %s: the plan holds no write, nothing sent", device_id.c_str());
       break;
   }
-  if (!accepted)
-    return false;
+  if (result != HeaterWriteStepResult::ACCEPTED)
+    return result;
   if (on_accepted)
     on_accepted();
   // Only a register plan reads a register back (a plan that sets read_back without one cannot be planned).
@@ -220,7 +224,7 @@ bool HeaterController::execute_heating_plan(const std::string &device_id, const 
     if (read_back == HeatingRead::VALUE)
       this->show_temperature_in_force_after_write_(device_id, plan);
   }
-  return true;
+  return HeaterWriteStepResult::ACCEPTED;
 }
 
 void HeaterController::show_temperature_in_force_after_write_(const std::string &device_id,
@@ -331,8 +335,9 @@ void HeaterController::enable_device_reading(const std::string &device_id, Devic
     ask_register_reading(*dev, fn);
 }
 
-bool HeaterController::exchange_heating_(const std::string &device_id, const char *label, const IoFrame &request,
-                                         IoFrame &response, uint8_t max_tries, AckNotify notify) {
+HeatingExchangeEnd HeaterController::exchange_heating_(const std::string &device_id, const char *label,
+                                                       const IoFrame &request, IoFrame &response, uint8_t max_tries,
+                                                       AckNotify notify) {
   // A read and a write of the same register share the label, so the log names which one it was: a
   // read-back that fails after an acknowledged write must not read as a refused write.
   const bool is_read = request.data_len > 1 && request.data[1] == PRIVATE_REGISTER_DIRECTION_GET;
@@ -343,9 +348,6 @@ bool HeaterController::exchange_heating_(const std::string &device_id, const cha
   // result code of an error reply, device event reports) runs inside the hub's exchange. The heater
   // poll keeps its own backoff ladder, so the exchange schedules none.
   const HeaterExchangeResult result = this->hub_.exchange(device_id, request, response, max_tries);
-  // Nothing went out, and the hub has said so: no "no acknowledgement" line about a device that was never asked.
-  if (result == HeaterExchangeResult::REFUSED)
-    return false;
   const bool replied = result == HeaterExchangeResult::REPLY;
   IoDevice *dev = this->registry_.get(device_id);
   if (replied && dev != nullptr) {
@@ -363,7 +365,7 @@ bool HeaterController::exchange_heating_(const std::string &device_id, const cha
   if (!acknowledged) {
     ESP_LOGW(detail::TAG, "Heating %s %s: no CMD_WRITE_PRIVATE_ACK from device %s", direction, label,
              device_id.c_str());
-    return false;
+    return HeatingExchangeEnd::NOT_ACKNOWLEDGED;
   }
 
   // Logging the ack payload lets a field tester read back what the heater reports even for the
@@ -371,53 +373,79 @@ bool HeaterController::exchange_heating_(const std::string &device_id, const cha
   char ack_payload_hex[FRAME_LOG_HEX_BUFFER_SIZE];
   bytes_to_hex(response.data, response.data_len, ack_payload_hex, sizeof(ack_payload_hex));
   ESP_LOGD(detail::TAG, "heating %s %s ACK payload: %s", direction, label, ack_payload_hex);
-  return true;
+  return HeatingExchangeEnd::ACKNOWLEDGED;
 }
 
-bool HeaterController::send_heating_command(const std::string &device_id, DeviceRegister fn, float value) {
+HeaterWriteStepResult HeaterController::send_heating_command(const std::string &device_id, DeviceRegister fn,
+                                                             float value) {
   const IoDevice *dev = this->registry_.get(device_id);
-  if (dev == nullptr || !*this->initialized_)
-    return false;
+  if (dev == nullptr || !*this->initialized_) {
+    ESP_LOGW(detail::TAG,
+             "Heating command %s for device %s not sent: the device is not known to the hub, or the hub is "
+             "not set up",
+             device_register_name(fn), device_id.c_str());
+    return HeaterWriteStepResult::NOT_SENT;
+  }
 
   // Capability gate: only via the predicate, never an inline device-type or vendor list.
   if (!device_takes_register(*dev, fn)) {
     detail::log_rejected_operation(device_id, *dev, "heating command", device_register_owner(fn));
-    return false;
+    return HeaterWriteStepResult::NOT_SENT;
   }
 
-  // A register written with the limit the device reported sends it back after the value; the hub never makes it up.
-  const std::optional<uint8_t> limit = register_reported_limit(*dev, fn);
-  if (register_limit_reading(fn) && !limit) {
-    ESP_LOGW(detail::TAG, "Heating command %s for device %s not sent: the device has not reported its limit yet",
-             device_register_name(fn), device_id.c_str());
-    return false;
+  // A register bounded by the maximum the device reported is refused above it, and while the device has reported none.
+  switch (register_limit_refusal(*dev, fn, value)) {
+    case ValueWriteRefusal::LIMIT_UNKNOWN:
+      ESP_LOGW(detail::TAG, "Heating command %s for device %s not sent: the device has not reported its limit yet",
+               device_register_name(fn), device_id.c_str());
+      return HeaterWriteStepResult::NOT_SENT;
+    case ValueWriteRefusal::NONE:
+      break;
+    default:
+      ESP_LOGW(detail::TAG,
+               "Heating command %s for device %s rejected: value %.2f is above the maximum the device reports",
+               device_register_name(fn), device_id.c_str(), static_cast<double>(value));
+      return HeaterWriteStepResult::NOT_SENT;
   }
   uint8_t payload[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE];
-  const size_t payload_len = encode_heating_payload(fn, value, payload, limit);
+  const size_t payload_len = encode_heating_payload(fn, value, payload);
   if (payload_len == 0) {
     ESP_LOGW(detail::TAG, "Heating command %s for device %s rejected: value %.2f out of range",
              device_register_name(fn), device_id.c_str(), value);
-    return false;
+    return HeaterWriteStepResult::NOT_SENT;
   }
 
   IoFrame request;
   if (!create_write_private(request, this->node_id_, dev->node_id, dev->low_power, payload, payload_len)) {
     ESP_LOGW(detail::TAG, "Heating command %s for device %s: failed to build frame", device_register_name(fn),
              device_id.c_str());
-    return false;
+    return HeaterWriteStepResult::NOT_SENT;
   }
 
   IoFrame response;
   // A write is something the user waits on: the full retry budget.
-  if (!this->exchange_heating_(device_id, device_register_name(fn), request, response, EXCHANGE_RETRY_COUNT))
-    return false;
+  if (this->exchange_heating_(device_id, device_register_name(fn), request, response, EXCHANGE_RETRY_COUNT) !=
+      HeatingExchangeEnd::ACKNOWLEDGED)
+    return HeaterWriteStepResult::NOT_ACKNOWLEDGED;
   // A device that keeps the value echoes it in the ack; one that ignores the write acks something else (issue #198),
-  // so the ack is logged for a field report.
+  // so the ack is logged for a field report. An ack that carries another value than the one sent is a warning: the
+  // device kept its own, and the read-back (or the next poll) shows what it holds.
   if (const auto ack_value = register_reply_value(response, fn)) {
     char ack_hex[FRAME_LOG_HEX_BUFFER_SIZE];
     bytes_to_hex(ack_value->data(), ack_value->size(), ack_hex, sizeof(ack_hex));
-    ESP_LOGI(detail::TAG, "Device %s: %s write acknowledged with value [%s]", device_id.c_str(),
-             device_register_name(fn), ack_hex);
+    // A read (the action's read functions) is the header alone: no value bytes, nothing to compare.
+    const std::span<const uint8_t> sent_value(payload + PRIVATE_REGISTER_VALUE_OFFSET,
+                                              payload_len - PRIVATE_REGISTER_VALUE_OFFSET);
+    if (decisions::ack_kept_written_value(sent_value, *ack_value)) {
+      ESP_LOGI(detail::TAG, "Device %s: %s write acknowledged with value [%s]", device_id.c_str(),
+               device_register_name(fn), ack_hex);
+    } else {
+      char sent_hex[FRAME_LOG_HEX_BUFFER_SIZE];
+      bytes_to_hex(sent_value.data(), sent_value.size(), sent_hex, sizeof(sent_hex));
+      ESP_LOGW(detail::TAG,
+               "Device %s: %s write acknowledged with [%s], not the value sent [%s]: the device kept its own",
+               device_id.c_str(), device_register_name(fn), ack_hex, sent_hex);
+    }
   }
   // A written temporary state starts or ends a run: the minutes left of an earlier run must not show as the new
   // run's until the next poll reads them. The exchange blocks, so the record is looked up again.
@@ -427,7 +455,7 @@ bool HeaterController::send_heating_command(const std::string &device_id, Device
   // The regulator answers the new setpoint or mode only after a while: poll the heater again soon, so
   // heating / idle catches up without waiting a whole poll interval.
   this->schedule_poll(device_id, HEATING_POST_WRITE_POLL_DELAY_MS);
-  return true;
+  return HeaterWriteStepResult::ACCEPTED;
 }
 
 bool HeaterController::read_private_register(const std::string &device_id, uint8_t reg_hi, uint8_t reg_lo,
@@ -451,7 +479,8 @@ bool HeaterController::read_private_register(const std::string &device_id, uint8
     return false;
   }
 
-  if (!this->exchange_heating_(device_id, label, request, response, max_tries, notify))
+  if (this->exchange_heating_(device_id, label, request, response, max_tries, notify) !=
+      HeatingExchangeEnd::ACKNOWLEDGED)
     return false;
   if (!private_reply_echoes_register(response, reg_hi, reg_lo)) {
     // The caller stores nothing from a reply for another register, so the reply's link health is notified here.
@@ -578,9 +607,7 @@ void HeaterController::schedule_poll(const std::string &device_id, uint32_t dela
 
 HeaterWriteStepResult HeaterController::write_step_(const std::string &device_id, const HeaterWriteStep &step) {
   if (const auto *fn = std::get_if<DeviceRegister>(&step.target)) {
-    // send_heating_command() tells a refusal of the register's rule from a missed acknowledgement only in its log.
-    return this->send_heating_command(device_id, *fn, step.value) ? HeaterWriteStepResult::ACCEPTED
-                                                                  : HeaterWriteStepResult::NOT_ACKNOWLEDGED;
+    return this->send_heating_command(device_id, *fn, step.value);
   }
   return this->write_value(device_id, std::get<DeviceReading>(step.target), step.value);
 }
@@ -632,11 +659,9 @@ HeaterWriteStepResult HeaterController::run_climate_step_(const std::string &dev
     if (plan.is_write()) {
       // The step is reported as accepted at the moment the heater acknowledged the write, before the read-back, so an
       // entity that shows the command has applied it by the time the read-back notifies.
-      const bool accepted = this->execute_heating_plan(
+      const HeaterWriteStepResult result = this->execute_heating_plan(
           device_id, plan, [&] { say(HeaterWriteReportKind::STEP, HeaterWriteStepResult::ACCEPTED); });
-      const HeaterWriteStepResult result =
-          accepted ? HeaterWriteStepResult::ACCEPTED : HeaterWriteStepResult::NOT_ACKNOWLEDGED;
-      if (!accepted)
+      if (result != HeaterWriteStepResult::ACCEPTED)
         say(HeaterWriteReportKind::STEP, result);
       say(HeaterWriteReportKind::STEP_OVER, result);
       return result;
@@ -895,6 +920,8 @@ HeaterWriteStepResult HeaterController::write_value(const std::string &device_id
              name, static_cast<double>(value));
     return HeaterWriteStepResult::NOT_SENT;
   }
+  if (plan.transfer_entry)
+    return this->write_transfer_entry_(device_id, *row, plan);
   // Only FP16 has a frame builder; a row that names another parameter is a table fault, refused before the
   // before-write so nothing of it goes out.
   if (plan.functional_parameter && *plan.functional_parameter != DHW_FP_OPERATING_MODE) {
@@ -904,32 +931,91 @@ HeaterWriteStepResult HeaterController::write_value(const std::string &device_id
   }
   // The before-write goes first. The heater has been seen to ignore it, and a missed ack is not fatal either: the
   // target below is what changes the state (ADR 0081).
-  if (plan.before && !this->write_dhw_register_(device_id, plan.before->fn, plan.before->value)) {
-    ESP_LOGW(detail::TAG, "Device %s: %s write not acknowledged, sending %s anyway", device_id.c_str(),
-             device_register_name(plan.before->fn), name);
-  }
-  bool accepted = false;
+  if (plan.before)
+    this->write_before_target_(device_id, *plan.before, name);
+  HeaterWriteStepResult sent = HeaterWriteStepResult::NOT_SENT;
   if (plan.register_fn) {
-    accepted = this->send_heating_command(device_id, *plan.register_fn, plan.register_value);
+    sent = this->send_heating_command(device_id, *plan.register_fn, plan.register_value);
   } else if (plan.functional_parameter) {
-    accepted = this->execute_functional_parameter_(device_id, write_action_label(name, value == 0.0F).c_str(),
-                                                   plan.functional_word);
+    sent = this->execute_functional_parameter_(device_id, write_action_label(name, value == 0.0F).c_str(),
+                                               plan.functional_word);
   } else {
     const uint16_t main_parameter = plan.main_parameter;
-    accepted = this->execute_dhw_(device_id, write_action_label(name, false).c_str(),
-                                  [this, main_parameter](IoFrame &request, const IoDevice &d) {
-                                    return create_execute_heating_main_parameter(request, this->node_id_, d.node_id,
-                                                                                 d.low_power, main_parameter);
-                                  });
+    sent = this->execute_dhw_(device_id, write_action_label(name, false).c_str(),
+                              [this, main_parameter](IoFrame &request, const IoDevice &d) {
+                                return create_execute_heating_main_parameter(request, this->node_id_, d.node_id,
+                                                                             d.low_power, main_parameter);
+                              });
   }
-  if (!accepted)
-    return HeaterWriteStepResult::NOT_ACKNOWLEDGED;
+  if (sent != HeaterWriteStepResult::ACCEPTED)
+    return sent;
   this->read_back_(device_id, *row);
   this->read_back_changes_(device_id, *row);
   return HeaterWriteStepResult::ACCEPTED;
 }
 
-bool HeaterController::execute_functional_parameter_(const std::string &device_id, const char *action, uint16_t word) {
+HeaterWriteStepResult HeaterController::write_transfer_entry_(const std::string &device_id, const DeviceReadingRow &row,
+                                                              const ValueWritePlan &plan) {
+  const IoDevice *dev = this->registry_.get(device_id);
+  if (dev == nullptr || !plan.transfer_entry || !this->hub_.transfer_exchange) {
+    ESP_LOGW(detail::TAG, "%s not written: device %s is not known to the hub, or the hub has no data transport",
+             row.name, device_id.c_str());
+    return HeaterWriteStepResult::NOT_SENT;
+  }
+  // A device serves one transfer at a time: a write opened beside a gateway's session or the hub's own read would cut
+  // it, so it is refused and the user tries again (ADR 0152).
+  if (this->hub_.transfer_device_in_use && this->hub_.transfer_device_in_use(device_id)) {
+    ESP_LOGW(detail::TAG,
+             "Device %s: %s %g not sent: another controller is using the data transport, or a read of it is open",
+             device_id.c_str(), row.name, static_cast<double>(plan.transfer_value));
+    return HeaterWriteStepResult::NOT_SENT;
+  }
+  ESP_LOGI(detail::TAG, "Device %s: writing %s %g", device_id.c_str(), row.name,
+           static_cast<double>(plan.transfer_value));
+  TransferWriteSession session(*plan.transfer_entry, plan.transfer_value);
+  IoFrame request;
+  IoFrame reply;
+  bool first_request = true;
+  while (session.next_request(this->node_id_, dev->node_id, dev->low_power, request)) {
+    // Every request after the first waits the transfer gap after the device's last answer; a blocking sequence, as a
+    // register write's is.
+    if (!first_request) {
+      App.feed_wdt();
+      delay(TRANSFER_STEP_GAP_MS);
+    }
+    first_request = false;
+    const RecordedAnswer answer = this->hub_.transfer_exchange(device_id, request, reply);
+    session.on_answer(answer == RecordedAnswer::REPLY ? &reply : nullptr);
+  }
+  const TransferWriteOutcome outcome = session.outcome();
+  if (outcome == TransferWriteOutcome::WRITTEN) {
+    this->read_back_(device_id, row);
+    this->read_back_changes_(device_id, row);
+    return HeaterWriteStepResult::ACCEPTED;
+  }
+  if (outcome == TransferWriteOutcome::REFUSED) {
+    // The plan took the value, so this is a table fault: nothing was sent.
+    ESP_LOGE(detail::TAG, "Device %s: %s refused by the write table, so nothing was sent", device_id.c_str(), row.name);
+    return HeaterWriteStepResult::NOT_SENT;
+  }
+  ESP_LOGW(detail::TAG, "Device %s: %s %g was not written (%s, status %u)", device_id.c_str(), row.name,
+           static_cast<double>(plan.transfer_value), transfer_write_outcome_name(outcome),
+           static_cast<unsigned>(session.open().status));
+  return HeaterWriteStepResult::NOT_ACKNOWLEDGED;
+}
+
+void HeaterController::write_before_target_(const std::string &device_id, const FixedRegisterWrite &before,
+                                            const char *target_name) {
+  // A write that was not sent has been logged with its reason by send_heating_command(); only a write that went out
+  // unanswered needs this line, which also says the target follows.
+  if (this->write_dhw_register_(device_id, before.fn, before.value) == HeaterWriteStepResult::NOT_ACKNOWLEDGED) {
+    ESP_LOGW(detail::TAG, "Device %s: %s write not acknowledged, sending %s anyway", device_id.c_str(),
+             device_register_name(before.fn), target_name);
+  }
+}
+
+HeaterWriteStepResult HeaterController::execute_functional_parameter_(const std::string &device_id, const char *action,
+                                                                      uint16_t word) {
   return this->execute_dhw_(device_id, action, [this, word](IoFrame &request, const IoDevice &d) {
     return create_execute_heating_with_fp16(request, this->node_id_, d.node_id, d.low_power, MAIN_PARAMETER_KEEP, word);
   });
@@ -955,6 +1041,9 @@ void HeaterController::read_back_(const std::string &device_id, const DeviceRead
     this->read_dhw_reading(device_id, source->fn, EXCHANGE_RETRY_COUNT, ReadJudging::READ_BACK);
   } else if (reading_is_from_status_reply(row)) {
     this->read_dhw_status(device_id, EXCHANGE_RETRY_COUNT);
+  } else if (std::holds_alternative<DataObjectSource>(row.source) && this->hub_.read_data_object) {
+    // Queued, not run here: the transfer reader walks the read between loop passes and the entity shows its answer.
+    this->hub_.read_data_object(device_id, row.reading);
   }
 }
 
@@ -975,17 +1064,17 @@ const char *HeaterController::water_heater_mode_name(const std::string &device_i
   return row != nullptr && row->value_name != nullptr ? row->value_name(static_cast<uint8_t>(mode)) : nullptr;
 }
 
-bool HeaterController::execute_dhw_(const std::string &device_id, const char *action,
-                                    const HeaterExecuteBuildFn &build) {
+HeaterWriteStepResult HeaterController::execute_dhw_(const std::string &device_id, const char *action,
+                                                     const HeaterExecuteBuildFn &build) {
   // The bare execute operation and not the cover-shaped funnel: a water heater never moves, so the
   // optimistic-overlay rollback and the moving evidence of a cover command do not apply.
-  const bool accepted = this->hub_.execute(
+  const HeaterWriteStepResult result = this->hub_.execute(
       device_id, action, [](const IoDevice &d) { return has_feature(d.features, device_feature::WATER_HEATER); },
       "water heater", build, HeaterExecuteKind::TRY);
   // The heating state follows a change only after a while, as on a heater after a write.
-  if (accepted)
+  if (result == HeaterWriteStepResult::ACCEPTED)
     this->schedule_poll(device_id, HEATING_POST_WRITE_POLL_DELAY_MS);
-  return accepted;
+  return result;
 }
 
 const IoDevice *HeaterController::device_for_write_(const std::string &device_id) const {
@@ -993,14 +1082,16 @@ const IoDevice *HeaterController::device_for_write_(const std::string &device_id
   return dev != nullptr && *this->initialized_ ? dev : nullptr;
 }
 
-bool HeaterController::write_dhw_register_(const std::string &device_id, DeviceRegister fn, float value) {
+HeaterWriteStepResult HeaterController::write_dhw_register_(const std::string &device_id, DeviceRegister fn,
+                                                            float value) {
   // The shared register write: the family gate, the value judged by the row, the exchange, the ack log and the poll
   // that follows.
-  if (!this->send_heating_command(device_id, fn, value))
-    return false;
+  const HeaterWriteStepResult result = this->send_heating_command(device_id, fn, value);
+  if (result != HeaterWriteStepResult::ACCEPTED)
+    return result;
   // The entity shows what the heater holds, not what was sent; the heating state follows later.
   this->read_dhw_reading(device_id, fn, EXCHANGE_RETRY_COUNT, ReadJudging::READ_BACK);
-  return true;
+  return result;
 }
 
 // === Regular polls ===
@@ -1226,7 +1317,8 @@ void HeaterController::set_heater_clock_(const std::string &device_id, ClockSync
 
   // Not send_heating_command(): that arms the post-write poll of a setting, which a clock has no use for.
   IoFrame response;
-  if (!this->exchange_heating_(device_id, "clock", request, response, EXCHANGE_RETRY_COUNT)) {
+  if (this->exchange_heating_(device_id, "clock", request, response, EXCHANGE_RETRY_COUNT) !=
+      HeatingExchangeEnd::ACKNOWLEDGED) {
     not_held("the heater did not acknowledge the write");
     return;
   }
@@ -1330,7 +1422,8 @@ VerifiedWriteResult HeaterController::write_programme_day(const std::string &dev
   for (uint8_t attempt = 1; attempt <= VERIFIED_WRITE_ATTEMPTS; attempt++) {
     result.writes = attempt;
     IoFrame response;
-    if (!this->exchange_heating_(device_id, "programme", request, response, EXCHANGE_RETRY_COUNT)) {
+    if (this->exchange_heating_(device_id, "programme", request, response, EXCHANGE_RETRY_COUNT) !=
+        HeatingExchangeEnd::ACKNOWLEDGED) {
       result.outcome = VerifiedWriteOutcome::NOT_ACKNOWLEDGED;
       result.message = "device did not acknowledge the programme write";
       continue;
@@ -1368,7 +1461,10 @@ VerifiedWriteResult HeaterController::write_heating_register_verified(const std:
   VerifiedWriteResult result;
   for (uint8_t attempt = 1; attempt <= VERIFIED_WRITE_ATTEMPTS; attempt++) {
     result.writes = attempt;
-    if (!this->send_heating_command(device_id, fn, value)) {
+    const HeaterWriteStepResult sent = this->send_heating_command(device_id, fn, value);
+    if (sent == HeaterWriteStepResult::NOT_SENT)
+      return refused_write(std::string(device_register_name(fn)) + " was not sent; nothing was written");
+    if (sent != HeaterWriteStepResult::ACCEPTED) {
       result.outcome = VerifiedWriteOutcome::NOT_ACKNOWLEDGED;
       result.message = std::string("device did not acknowledge the ") + device_register_name(fn) + " write";
       continue;

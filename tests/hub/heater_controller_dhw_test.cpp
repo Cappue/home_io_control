@@ -122,7 +122,7 @@ TEST(HeaterController, TheCardRangeOfAWaterHeaterIsTheRangeOfItsTargetRow) {
 TEST(HeaterController, ARefusedTargetExecuteMovesNoPoll) {
   HeaterControllerFixture fx;
   make_water_heater(fx);
-  fx.execute_result = false;
+  fx.execute_result = HeaterWriteStepResult::NOT_ACKNOWLEDGED;
 
   EXPECT_EQ(fx.controller.write_value("ABC123", DeviceReading::HOT_WATER_TARGET, 54.0F),
             HeaterWriteStepResult::NOT_ACKNOWLEDGED);
@@ -246,7 +246,7 @@ TEST(HeaterController, SwitchingOffSendsTheOffWordOnlyAndReadsTheStatus) {
 TEST(HeaterController, AnUnacknowledgedModeWordIsNotReadBack) {
   HeaterControllerFixture fx;
   make_water_heater(fx);
-  fx.execute_result = false;
+  fx.execute_result = HeaterWriteStepResult::NOT_ACKNOWLEDGED;
 
   EXPECT_EQ(fx.controller.write_value("ABC123", DeviceReading::HOT_WATER_BOOST, 0.0F),
             HeaterWriteStepResult::NOT_ACKNOWLEDGED);
@@ -281,14 +281,16 @@ TEST(HeaterController, ARegisterIsWrittenOnlyToADeviceOfTheFamilyThatOwnsIt) {
   {
     HeaterControllerFixture fx;
     fx.add_device_of_kind(DeviceType::ELECTRICAL_HEATER, 1);
-    EXPECT_FALSE(fx.controller.send_heating_command("ABC123", DeviceRegister::DHW_MODE, 1.0F))
+    EXPECT_EQ(fx.controller.send_heating_command("ABC123", DeviceRegister::DHW_MODE, 1.0F),
+              HeaterWriteStepResult::NOT_SENT)
         << "a water heater's register never goes to a radiator";
     EXPECT_TRUE(fx.radio.get_sent_data().empty());
   }
   {
     HeaterControllerFixture fx;
     make_water_heater(fx);
-    EXPECT_FALSE(fx.controller.send_heating_command("ABC123", DeviceRegister::OPERATING_MODE, 1.0F))
+    EXPECT_EQ(fx.controller.send_heating_command("ABC123", DeviceRegister::OPERATING_MODE, 1.0F),
+              HeaterWriteStepResult::NOT_SENT)
         << "a radiator's register never goes to a water heater";
     EXPECT_FALSE(fx.controller.read_heating_register("ABC123", DeviceRegister::ROOM_TEMPERATURE, nullptr, 1));
     EXPECT_TRUE(fx.radio.get_sent_data().empty());

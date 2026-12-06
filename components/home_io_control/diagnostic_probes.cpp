@@ -63,6 +63,8 @@ constexpr const char *PROBE_NAME_REGISTER_01 =
     "register_01";  ///< Read of register 0x01<index> over CMD_WRITE_PRIVATE (read direction only).
 constexpr const char *PROBE_NAME_EXECUTE_PRIORITY =
     "execute_priority";  ///< create_execute_stop_at_priority(); index = ACEI priority level 2 to 7.
+constexpr const char *PROBE_NAME_PRIORITY_LEVEL =
+    "priority_level";  ///< create_priority_level_request(); index = priority level 2 to 7.
 /// Bytes of a register request that a `0x21` answer repeats: `0C 60 <hi> <lo>`.
 constexpr uint8_t PROBE_REGISTER_HEADER_LENGTH = 4;
 constexpr uint8_t PROBE_REGISTER_HIGH_00 = 0x00;  ///< High register byte of `register_00`; family untested.
@@ -200,13 +202,18 @@ bool build_probe_register_01(IoFrame &f, const uint8_t *own, const uint8_t *dst,
   return build_probe_register_read(f, own, dst, PROBE_REGISTER_HIGH_01, index, low_power);
 }
 
-/// A STOP at the ACEI level given as the index; levels 0 and 1 are refused by execute_priority_level_valid().
+/// A STOP at the ACEI level given as the index; levels 0 and 1 are refused by probe_priority_level_valid().
 bool build_probe_execute_priority(IoFrame &f, const uint8_t *own, const uint8_t *dst, uint8_t index, bool low_power) {
   return create_execute_stop_at_priority(f, own, dst, low_power, index);
 }
 
-/// The `execute_priority` index is a level the builder frames: never a protection level (0, 1).
-bool execute_priority_level_valid(uint8_t level) { return level >= PRIORITY_PROBE_MIN_LEVEL; }
+/// A priority-level request (0x19) with the level given as the index.
+bool build_probe_priority_level(IoFrame &f, const uint8_t *own, const uint8_t *dst, uint8_t index, bool low_power) {
+  return create_priority_level_request(f, own, dst, low_power, index);
+}
+
+/// The index of `execute_priority` and `priority_level` is a level the probe names: never a protection level (0, 1).
+bool probe_priority_level_valid(uint8_t level) { return level >= PRIORITY_PROBE_MIN_LEVEL; }
 
 /// @brief One row per probe_device()/probe_sweep() `probe` argument value.
 ///
@@ -289,8 +296,9 @@ constexpr ProbeDescriptor PROBE_TABLE[] = {
      .builder = nullptr,
      .sweepable = true,
      .index_help = "index 0 (actuator capacity 0x8100), 1 (actuator state 0x8103), 2 (name record 0x8003), 3 (general "
-                   "info 1, 0x8001), 4 (general info 2, 0x8002), 5 to 29 (further objects) or 30 (Atlantic heat "
-                   "pump entry, with an offset), see the diagnostic probes documentation",
+                   "info 1, 0x8001), 4 (general info 2, 0x8002), 5 to 29 (further objects), 30 (Atlantic heat "
+                   "pump entry, with an offset) or 31 (Atlantic boiler entry, with an offset), see the diagnostic "
+                   "probes documentation",
      .max_index = PROBE_READ_OBJECT_MAX_INDEX,
      .reads_blocks = true},
     // The register reads (ADR 0063): one CMD_WRITE_PRIVATE frame in the read direction, for register-protocol
@@ -304,7 +312,15 @@ constexpr ProbeDescriptor PROBE_TABLE[] = {
      .sweepable = false,
      .index_help = "ACEI priority level 2 (user_high) to 7 (auto_default); 0 and 1 are protection levels",
      .max_index = ACEI_LEVEL_AUTO_DEFAULT,
-     .index_valid = execute_priority_level_valid},
+     .index_valid = probe_priority_level_valid},
+    // A priority-level request (0x19): its one data byte is the level. Not swept: only devices with no lock active
+    // have answered it (with an error answer), so it is not known to be a pure read.
+    {.name = PROBE_NAME_PRIORITY_LEVEL,
+     .builder = build_probe_priority_level,
+     .sweepable = false,
+     .index_help = "priority level 2 (user_high) to 7 (auto_default); 0 and 1 are protection levels",
+     .max_index = ACEI_LEVEL_AUTO_DEFAULT,
+     .index_valid = probe_priority_level_valid},
 };
 constexpr uint8_t PROBE_TABLE_SIZE = std::size(PROBE_TABLE);
 
@@ -714,6 +730,10 @@ ManagementActionResult DiagnosticProbes::probe_device(const std::string &device_
   // draw a limitation reply reports it. Rendered, never applied: the device record is untouched.
   if (response.cmd == CMD_LIMITATION_STATUS_RESP) {
     result.decoded = detail::describe_limitation_reply(response);
+    result.message += " [" + result.decoded + "]";
+  } else if (response.cmd == CMD_PRIVATE2_RESP) {
+    // Rendered beside the raw hex, never applied: the device record is untouched.
+    result.decoded = detail::describe_stored_position_reply(response);
     result.message += " [" + result.decoded + "]";
   }
   return result;

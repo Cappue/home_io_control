@@ -75,6 +75,11 @@ TEST(ValueCodecs, AMarkedTenthsWordIsSignedAndCarriesANumberOnlyBehindThePresent
       << "the no-value pattern is not -0.1";
   EXPECT_FALSE(decode(ValueCodec::MARKED_TENTHS_S16_BE, {0x00, 0x00, 0x77}).has_value()) << "any other marker";
   EXPECT_FALSE(decode(ValueCodec::MARKED_TENTHS_S16_BE, {0x80, 0x00}).has_value()) << "a cut-off value";
+
+  EXPECT_FLOAT_EQ(*decode(ValueCodec::MARKED_BYTE, {0x80, 0x41}), 65.0F);
+  EXPECT_FLOAT_EQ(*decode(ValueCodec::MARKED_BYTE, {0x80, 0xFF}), 255.0F) << "unsigned: the whole byte";
+  EXPECT_FALSE(decode(ValueCodec::MARKED_BYTE, {0x81, 0xFF}).has_value()) << "the device's no-value marker";
+  EXPECT_FALSE(decode(ValueCodec::MARKED_BYTE, {0x80}).has_value()) << "a cut-off value";
 }
 
 TEST(ValueCodecs, ASignedByteIsTwosComplementAndEveryByteIsAValue) {
@@ -180,6 +185,7 @@ TEST(ValueCodecs, EveryCodecReadsAsManyBytesAsItsEncodingHolds) {
       {ValueCodec::TENTHS_S16_BE, 2},
       {ValueCodec::MARKED_U16_BE, 3},
       {ValueCodec::MARKED_TENTHS_S16_BE, 3},
+      {ValueCodec::MARKED_BYTE, 2},
       {ValueCodec::THOUSANDTHS_U32_BE, 4},
   };
   for (const auto &c : cases)
@@ -337,42 +343,38 @@ TEST(ValueCodecsEncode, ASensorFaultPatternIsNotAValue) {
 TEST(ValueCodecsEncode, AFormWithoutAWritableValueEncodesNothing) {
   EXPECT_TRUE(encode({.codec = ValueCodec::NONE}, 1.0F).empty());
   EXPECT_TRUE(encode({.codec = ValueCodec::FIRST_BYTE_OF_PAIR}, 1.0F).empty())
-      << "its second byte is a limit the caller hands in; without one nothing is made up";
+      << "a setting read in two bytes, never written";
   EXPECT_TRUE(encode({.codec = ValueCodec::FLAG_FIRST_OF_PAIR}, 1.0F).empty()) << "a sensor's state, never written";
 }
 
-TEST(ValueCodecsEncode, APairIsEncodedAsTheValueThenTheLimitTheCallerHandsIn) {
-  const auto encode_pair = [](const ValueForm &form, float value, std::optional<uint8_t> limit) {
-    std::array<uint8_t, 4> out{};
-    const size_t n = encode_value(form, value, out, limit);
-    return std::vector<uint8_t>(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(n));
-  };
-  const ValueForm form{.codec = ValueCodec::FIRST_BYTE_OF_PAIR};
-  EXPECT_EQ(encode_pair(form, 30.0F, 0x3C), (std::vector<uint8_t>{0x1E, 0x3C}));
-  EXPECT_EQ(encode_pair(form, 60.0F, 0x3C), (std::vector<uint8_t>{0x3C, 0x3C})) << "the limit itself is a value";
-  EXPECT_EQ(encode_pair(form, 0.0F, 0x3C), (std::vector<uint8_t>{0x00, 0x3C}))
-      << "no range of its own: 0 is the codec's";
-  EXPECT_TRUE(encode_pair(form, 61.0F, 0x3C).empty()) << "above the limit the device reported";
-  EXPECT_TRUE(encode_pair(form, 30.5F, 0x3C).empty());
-  EXPECT_TRUE(encode_pair(form, -1.0F, 0x3C).empty());
-  EXPECT_TRUE(encode_pair(form, NAN, 0x3C).empty());
-  EXPECT_TRUE(encode_pair(form, 30.0F, std::nullopt).empty()) << "no reported limit, no second byte";
-  const ValueForm ranged{.codec = ValueCodec::FIRST_BYTE_OF_PAIR, .write_range = ValueRange{1.0F, 60.0F}};
-  EXPECT_TRUE(encode_pair(ranged, 0.0F, 0xFF).empty()) << "the form's range narrows the limit";
-  EXPECT_TRUE(encode_pair(ranged, 61.0F, 0xFF).empty());
-  EXPECT_EQ(encode_pair(ranged, 60.0F, 0xFF), (std::vector<uint8_t>{0x3C, 0xFF}));
-  std::array<uint8_t, 1> too_short{};
-  EXPECT_EQ(encode_value(form, 30.0F, too_short, 0x3C), 0u);
-  // The limit is ignored by every other codec.
-  EXPECT_EQ(encode_pair({.codec = ValueCodec::BINARY}, 1.0F, 0x3C), (std::vector<uint8_t>{0x01}));
+TEST(ValueCodecsEncode, ABoundedByteStaysInsideTheWriteRangeOfItsForm) {
+  const ValueForm ranged{.codec = ValueCodec::BOUNDED_BYTE, .max_value = 255, .write_range = ValueRange{1.0F, 60.0F}};
+  EXPECT_EQ(encode(ranged, 1.0F), (std::vector<uint8_t>{0x01}));
+  EXPECT_EQ(encode(ranged, 60.0F), (std::vector<uint8_t>{0x3C}));
+  EXPECT_TRUE(encode(ranged, 0.0F).empty()) << "the range narrows the byte";
+  EXPECT_TRUE(encode(ranged, 61.0F).empty());
+  EXPECT_TRUE(encode(ranged, 30.5F).empty());
+  EXPECT_EQ(encode({.codec = ValueCodec::BOUNDED_BYTE, .max_value = 255}, 0.0F), (std::vector<uint8_t>{0x00}))
+      << "a form without a range keeps the whole byte";
+}
+
+TEST(ValueCodecsEncode, SignedBigEndianTenthsFollowTheirWriteRange) {
+  const ValueForm target{.codec = ValueCodec::TENTHS_S16_BE, .write_range = ValueRange{5.0F, 35.0F}};
+  EXPECT_EQ(encode(target, 21.5F), (std::vector<uint8_t>{0x00, 0xD7}));
+  EXPECT_EQ(encode(target, 35.0F), (std::vector<uint8_t>{0x01, 0x5E}));
+  EXPECT_TRUE(encode(target, 4.9F).empty());
+  EXPECT_TRUE(encode(target, 35.1F).empty());
+  EXPECT_TRUE(encode(target, NAN).empty());
+  EXPECT_EQ(encode({.codec = ValueCodec::TENTHS_S16_BE}, -1.0F), (std::vector<uint8_t>{0xFF, 0xF6}));
+  EXPECT_TRUE(encode({.codec = ValueCodec::TENTHS_S16_BE}, 3277.0F).empty());
 }
 
 TEST(ValueCodecsEncode, TheReadOnlyFormsEncodeNothing) {
-  EXPECT_TRUE(encode({.codec = ValueCodec::TENTHS_S16_BE}, 58.1F).empty());
   EXPECT_TRUE(encode({.codec = ValueCodec::THOUSANDTHS_U32_BE}, 1.0F).empty());
   EXPECT_TRUE(encode({.codec = ValueCodec::ANY_NONZERO}, 1.0F).empty());
   EXPECT_TRUE(encode({.codec = ValueCodec::ANY_NONZERO}, 0.0F).empty());
   EXPECT_TRUE(encode({.codec = ValueCodec::MARKED_TENTHS_S16_BE}, 11.9F).empty());
+  EXPECT_TRUE(encode({.codec = ValueCodec::MARKED_BYTE}, 65.0F).empty());
 }
 
 TEST(ValueCodecsEncode, ABufferThatIsTooShortTakesNothing) {

@@ -164,13 +164,27 @@ What to expect from the sensor:
   to no state after three polls in a row get no answer, so a window that is out of range does not
   keep showing an old reading. A poll that gets no answer is asked once more a minute later, and
   counts as unanswered only if that retry gets no answer either. A reply that carries a non-zero result code gives no
-  state either. Set `logger: level: DEBUG` to see what each poll received: the log shows the
+  state either. A window that answers the request with "command unknown" is not asked again until
+  the hub restarts, and the log says so once. Set `logger: level: DEBUG` to see what each poll received: the log shows the
   decoded limitation reply, or the raw frame when it does not fit.
 - **Only a VELUX window is validated.** A Somfy Sunea awning answers the request and reads "off" (dry), which is
   the measured case. No capture shows a Somfy device under a rain or wind lock, so whether it shows "on" when it
   is locked is unconfirmed; treat the sensor as experimental on any device other than a VELUX window.
+- **It shows the window's current rain limit, not how wet the sensor is.** While a remote's rain
+  override holds the window's limit below the 89 % threshold, the sensor reads "off" (dry) although
+  it still rains. It turns on again when the window's limit goes back up. A wet window answers
+  100 % on a VELUX INTEGRA CVP 060090 ([issue #272](https://github.com/laberning/home_io_control/issues/272))
+  and 93 % on another INTEGRA window ([issue #98](https://github.com/laberning/home_io_control/issues/98)); both
+  are above the threshold.
 - **A reading is as fresh as the interval.** A shower that starts right after a poll shows up at the
   next one.
+- **A change of the sensor makes the hub read the window.** When a poll turns the sensor on or off
+  (rain starts, rain stops, or a remote's override lowers the limit), the hub reads the window's
+  status once right after the poll, so Home Assistant shows the position the window moved to
+  without waiting for the next command. A window that is still moving is followed until it stops.
+  The first answer after a restart and a sensor that goes back to no state read nothing. The hub
+  does the same for a linked remote's press: it hears a hint and reads the device (see
+  [Linked remotes and sender events](remotes.md)).
 - **It does not replace Active Issue.** Rain sensor reports the window's opening limit right now;
   Active Issue reports that the last move was ordered by the rain sensor or that a command was
   clamped — see [Diagnostic entities](../diagnostic-entities.md#active-issue).
@@ -206,9 +220,11 @@ The hub learns a cover's state from its own commands and their follow-up polls, 
 updates the device sends by itself, and from another controller's exchanges it overhears, after
 which it reads the device. A change it hears nothing of stays unseen until the next command: a
 whole exchange between the device and another controller can fall into a moment the hub is
-transmitting or listening on another channel, and a window that a rain sensor closes tells nobody.
-With `status_refresh_interval` set, the hub reads the cover's status whenever the cover has
-reported none for that long.
+transmitting or listening on another channel. A window that a rain sensor closes tells nobody
+either, unless [`rain_sensor_poll_interval`](cover.md#polling-for-rain) is set: the hub reads the
+window as soon as that poll sees the rain sensor change. `status_refresh_interval` remains for the
+changes the hub reads nothing of. With `status_refresh_interval` set, the hub reads the cover's
+status whenever the cover has reported none for that long.
 
 ```yaml
 cover:
@@ -327,8 +343,14 @@ What to expect:
   ([issue #156](https://github.com/laberning/home_io_control/issues/156)). Only 100 % has been seen
   so far. A device that refuses the request, or answers in another shape, keeps the sensor without
   a state, and the log names its answer once. A solar panel does not mean that the motor reports the
-  sun: on a VELUX DSL solar blind `sun_level_poll_interval` is reported not to work (issue #57). If you
-  try them on another motor, please report the result.
+  sun: a VELUX DSL solar blackout blind
+  ([issue #57](https://github.com/laberning/home_io_control/issues/57)) answers the sun level request
+  with "command unknown", and a VELUX roof window
+  ([issue #242](https://github.com/laberning/home_io_control/issues/242)) answers both requests that
+  way. A motor that answers a poll with "command unknown" is not asked for that reading again until
+  the hub restarts, so it is not woken for it, and the log says which key to remove. Its other
+  readings keep their schedule. Remove the poll interval of a reading your motor refuses, so that
+  the sensor is not created. If you try them on another motor, please report the result.
 - **Each poll writes a subscription into the motor.** The hub asks by subscribing the motor to the
   value, and the motor answers with the value at once. The RS100 accepts a repeated subscription,
   but no way to remove one is known.
@@ -440,6 +462,11 @@ short form that carries the main parameter only, and refuses `silent:` and `trav
 interior venetian blind keeps its tilt slider. No two-way device of either kind has confirmed this yet.
 
 ## Position and state
+
+A two-way cover reads its position from the motor, so it needs no travel time. Travel times
+(`open_duration`, `close_duration`) exist only on the hub's one-way identities, see
+[A position from the travel time](oneway-transmit.md#a-position-from-the-travel-time)
+([issue #289](https://github.com/laberning/home_io_control/issues/289)).
 
 - **Position starts at fully open and becomes real after the first status reply.** The protocol
   has no "report your position" request that works from cold, so a cover reports `1.0` until the
@@ -575,7 +602,7 @@ are a hardware report on a Heltec V3 / SX1262 (pull request #268).
 
 ## Notes
 
-- The Favorite Position button moves the cover to its stored position. The [`set_favorite_position`](actions.md#set_favorite_position) action stores a new one. No entity shows the stored position, and nothing here deletes it.
+- The Favorite Position button moves the cover to its stored position. The [`set_favorite_position`](actions.md#set_favorite_position) action stores a new one and [`clear_favorite_position`](actions.md#clear_favorite_position) clears it. No entity shows the stored position.
 - `status_poll_interval` is movement-scoped, not a continuous background refresh; for that, see [Refreshing the status at rest](cover.md#refreshing-the-status-at-rest). The hub polls only while a command or overheard remote activity suggests the device is still moving, and stops once the device reports a stable state or the bounded polling window expires. Many devices report their remaining travel time in seconds in their status replies, and the next poll comes after **min(remaining time + 1 s, configured interval)**, so the interval is a ceiling: a device can shorten it but never stretch it. Without `status_poll_interval`, the ceiling is 3 s. When a device that counts down reports 0 s left, the next poll comes about 1 s later, so the resting position shows up promptly. The remaining time and the chosen delay are visible at debug log level.
 - **A cover that reports its remaining travel time is read once more at the end of its count (confirmed on a Somfy Sunea io awning and a VELUX DSL solar blind, experimental for other devices).** The hub plans one read for 1 s after the remaining time runs out and re-aims it with every report that carries a count, a short count or 0 s included. That read repeats a lost request as often as [`exchange_total_budget_ms`](tuning.md#exchange_total_budget_ms) allows, because a motor can drop its reply in the second it switches its load at the end of the travel (issue #178). The polls in between stay single tries. A poll due within 1 s before that read is skipped, and the read is given up when the count has not fallen for three reports in a row; the polls then back off to 10 s, 15 s and 20 s. On the Sunea the count falls by one per second and the awning is at rest within a second of it reaching 0: in `tests/corpus/captures/statuspoll/somfy_awning_statuspoll_close_with_remaining_time_predicted_end_read_sx1262.yaml` the hub reads a close with five progress reads, then one read 4 s after the report that said 3 s left, and that read finds the awning at rest. On a `low_power` cover that read leads with the wake-up preamble, because the cover has come to rest by its own count, and a poll that goes unanswered before the count has run out does not make the hub switch to the wake-up preamble, which a moving receiver ignores (see [`low_power_wake_belief`](tuning.md#low_power_wake_belief)). The read behind the wake-up preamble is confirmed on a VELUX DSL MK04 (`tests/corpus/captures/statuspoll/velux_dsl_statuspoll_close_with_remaining_time_predicted_end_read_sx1262.yaml`, issue #57); in that move no poll went unanswered, so the second half has not run on hardware yet.
 - The hub reads a device itself after another controller moved or changed it, and at most every 10 minutes after another controller only read it. A status read changes nothing on the device; a write, or a challenge that follows no heard read, does. A gateway that polls its devices in the background therefore costs the device one extra read per 10 minutes at most, and lets the cover pick up a change the hub did not hear, such as a rain closure or a button on the motor, the next time that gateway reads it. Without such traffic the hub reads a cover at rest only when the cover sets `status_refresh_interval`; otherwise a change it heard nothing of stays unseen until the next command (issue #207).

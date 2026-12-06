@@ -182,7 +182,7 @@ void IOHomeControlComponent::arm_execute_confirmation_poll_(const std::string &d
   if (existing != 0 && existing < millis() + delay_ms)
     this->poll_policy_.set_next_update(device_id, existing);
   if (for_stop)
-    this->poll_policy_.mark_stop_settle(device_id);
+    this->note_stop_reached_(device_id);
 }
 
 // A device event report (decisions::is_device_event_report(): a 0x70, or a 0x71 carrying a
@@ -220,10 +220,12 @@ IOHomeControlComponent::RequestResult IOHomeControlComponent::exchange_and_recor
   const bool warn_on_no_response = options.warn_on_no_response;
   const uint32_t retry_after_fail_ms = options.retry_after_fail_ms;
   const ExchangeOutcome outcome = this->exchange_past_device_event_(request, response, options.attempts);
-  // Refused: nothing was sent, so there is nothing to record, no failure to count against the device and no
-  // poll to back off. The refusal itself was logged where it was made.
+  // The one place that knows of a refused exchange (send_and_receive_() made it and logged the fault): nothing was
+  // sent, so nothing is recorded here, no exchange failure or link health is charged to the device and no backoff is
+  // scheduled here. Every caller sees an exchange that got no reply and handles it as one, with its own retry or
+  // backoff.
   if (outcome == ExchangeOutcome::REFUSED)
-    return RequestResult::REFUSED;
+    return RequestResult::FAILED;
   // An unconfirmed acceptance means the device authenticated the request but never closed the
   // exchange. Whether that counts as success depends entirely on what the request was *for*:
   //   - a command (CMD_EXECUTE) is treated as done. The device has it, and most devices that end
@@ -316,7 +318,8 @@ IOHomeControlComponent::RequestResult IOHomeControlComponent::exchange_and_recor
 // parser so all state normalization stays in one place.
 CommandAnswer IOHomeControlComponent::exchange_and_update_(const std::string &device_id, const IoFrame &request,
                                                            bool warn_on_no_response, uint32_t retry_after_fail_ms,
-                                                           const decisions::AttemptRequest &attempts) {
+                                                           const decisions::AttemptRequest &attempts,
+                                                           IoFrame *reply_out) {
   IoFrame response;
   switch (
       this->exchange_and_record_(device_id, request, response, {warn_on_no_response, retry_after_fail_ms, attempts})) {
@@ -325,8 +328,6 @@ CommandAnswer IOHomeControlComponent::exchange_and_update_(const std::string &de
       return {};
     case RequestResult::ERROR_REPLY:
       return {CommandAnswer::Kind::REFUSED, response.data_len > 0 ? response.data[0] : uint8_t{0}};
-    case RequestResult::REFUSED:
-      return {CommandAnswer::Kind::NOT_STARTED};
     case RequestResult::UNCONFIRMED:
       return {CommandAnswer::Kind::UNCONFIRMED};
     case RequestResult::REPLY:
@@ -347,6 +348,8 @@ CommandAnswer IOHomeControlComponent::exchange_and_update_(const std::string &de
       }
     }
   }
+  if (reply_out != nullptr)
+    *reply_out = response;
   return {CommandAnswer::Kind::TAKEN};
 }
 
@@ -381,10 +384,10 @@ bool IOHomeControlComponent::handle_error_response_(const std::string &device_id
 CommandAnswer IOHomeControlComponent::run_execute_operation_(
     const std::string &device_id, const ExecuteRequestSpec &spec, const std::function<bool(const IoDevice &)> &accepts,
     const char *rejection_profile, const std::function<bool(IoFrame &, const IoDevice &)> &build) {
-  // Every answer that is not accepted() means this command will not happen: an unregistered or not-yet-initialized
-  // device, a profile guard rejection, a builder failure, an exchange the hub did not start because other radio work
-  // was running (CommandAnswer::Kind::NOT_STARTED), or an exchange that ended with no valid
-  // response or an explicit CMD_ERROR_RESP. In all of them the prediction the entity applied at
+  // Every answer that is not accepted() means this command will not happen: one the hub did not send
+  // (CommandAnswer::Kind::NOT_STARTED: an unregistered or not-yet-initialized device, a profile guard rejection or a
+  // builder failure), or an exchange that ended with no valid response or an explicit
+  // CMD_ERROR_RESP. In all of them the prediction the entity applied at
   // control() time must be withdrawn, or the Home Assistant cover animates a movement that is not
   // occurring — indefinitely, since only a frame from the device can settle it.
   const CommandAnswer answer = this->try_execute_operation_(device_id, spec, accepts, rejection_profile, build);
@@ -410,21 +413,21 @@ CommandAnswer IOHomeControlComponent::run_execute_operation_(
 
 CommandAnswer IOHomeControlComponent::try_execute_operation_(
     const std::string &device_id, const ExecuteRequestSpec &spec, const std::function<bool(const IoDevice &)> &accepts,
-    const char *rejection_profile, const std::function<bool(IoFrame &, const IoDevice &)> &build) {
+    const char *rejection_profile, const std::function<bool(IoFrame &, const IoDevice &)> &build, IoFrame *reply_out) {
   auto *dev = this->get_device(device_id);
   if (dev == nullptr || !this->initialized_)
-    return {};
+    return {CommandAnswer::Kind::NOT_STARTED};
 
   // Once a device family is known, use the profile helpers to reject YAML/entity mismatches
   // before they hit the radio path. Unknown types still pass through so discovery and imported
   // devices keep working as before.
   if (!accepts(*dev)) {
     detail::log_rejected_operation(device_id, *dev, spec.action, rejection_profile);
-    return {};
+    return {CommandAnswer::Kind::NOT_STARTED};
   }
 
   // Opened before the exchange, which follows it; kept so that a command that does not go out (a frame that cannot be
-  // built, an exchange that is refused) puts back what an earlier command had opened: it changes nothing.
+  // built) puts back what an earlier command had opened: it changes nothing.
   const StatusPollPolicy::TrackingSnapshot tracking_before = this->poll_policy_.snapshot_tracking(device_id);
   this->begin_status_poll_tracking_(device_id, this->poll_policy_.get_interval(device_id));
 
@@ -433,21 +436,16 @@ CommandAnswer IOHomeControlComponent::try_execute_operation_(
 
   IoFrame request;
   if (!build(request, *dev)) {
+    ESP_LOGW(detail::TAG, "Device %s: %s not sent: the frame could not be built", device_id.c_str(), spec.action);
     this->poll_policy_.restore_tracking(device_id, tracking_before);
-    return {};
+    return {CommandAnswer::Kind::NOT_STARTED};
   }
   // A command whose copies have one effect takes the command plan (as many attempts as fit the
   // budget to a mains device); a stored-position or toggle-like command keeps today's three.
   const decisions::AttemptRequest attempts = decisions::is_repeat_safe_command(request)
                                                  ? decisions::AttemptRequest::of_kind(decisions::ReadKind::COMMAND)
                                                  : decisions::AttemptRequest{};
-  const CommandAnswer answer = this->exchange_and_update_(device_id, request, true, 0, attempts);
-  if (answer.kind == CommandAnswer::Kind::NOT_STARTED) {
-    // Nothing went out: the window opened above has nothing to follow, and the device was not silent. The window and
-    // marks of an earlier command stay as they were.
-    this->poll_policy_.restore_tracking(device_id, tracking_before);
-    return answer;
-  }
+  const CommandAnswer answer = this->exchange_and_update_(device_id, request, true, 0, attempts, reply_out);
   if (!answer.accepted()) {
     this->schedule_background_poll_backoff_(device_id, this->exchange_engine_.get_debug().saw_challenge);
     return answer;
@@ -535,16 +533,50 @@ void IOHomeControlComponent::set_automation_lock_(const std::string &device_id, 
   this->notify_device_update_(device_id);
 }
 
+namespace {
+/// Log what a device acknowledged to a favorite position write: INFO for result code 0, WARN with the code's name
+/// otherwise. The position is shown on the cover's scale, the one the favorite position action takes. A reply that is
+/// no stored-position answer logs nothing.
+void log_favorite_position_acknowledgement(const std::string &device_id, const IoFrame &reply,
+                                           detail::CoverScale cover) {
+  StoredPositionReply decoded;
+  if (!decode_stored_position_reply(reply, decoded))
+    return;
+  const std::string text = detail::format_stored_position_reply(decoded, cover);
+  if (decoded.result_code != 0) {
+    ESP_LOGW(detail::TAG, "Device %s: favorite position write answered with %s", device_id.c_str(), text.c_str());
+    return;
+  }
+  ESP_LOGI(detail::TAG, "Device %s: favorite position acknowledged, %s", device_id.c_str(), text.c_str());
+}
+}  // namespace
+
+bool IOHomeControlComponent::write_favorite_position_(
+    const std::string &device_id, const char *action,
+    const std::function<bool(IoFrame &request, const IoDevice &device)> &build_write) {
+  // Not run_execute_operation_(): its rollback and moving evidence only apply to a movement.
+  IoFrame reply;
+  const CommandAnswer answer = this->try_execute_operation_(device_id, {action, false}, accepts_a_favorite_position,
+                                                            "cover with FAVORITE position", build_write, &reply);
+  const IoDevice *dev = this->get_device(device_id);
+  if (answer.kind == CommandAnswer::Kind::TAKEN && dev != nullptr)
+    log_favorite_position_acknowledgement(device_id, reply, detail::CoverScale{.inverted = dev->inverted});
+  return answer.accepted();
+}
+
 bool IOHomeControlComponent::set_favorite_position_(const std::string &device_id, uint8_t position) {
   char action[EXECUTE_ACTION_BUF_SIZE];
   snprintf(action, sizeof(action), "store favorite position=%u%%", position);
-  // Not run_execute_operation_(): its rollback and moving evidence only apply to a movement.
-  const CommandAnswer answer = this->try_execute_operation_(
-      device_id, {action, false}, accepts_a_favorite_position, "cover with FAVORITE position",
-      [this, position](IoFrame &request, const IoDevice &d) {
-        return create_set_stored_position(request, this->node_id_, d.node_id, d.low_power, position);
+  return this->write_favorite_position_(device_id, action, [this, position](IoFrame &request, const IoDevice &d) {
+    return create_set_stored_position(request, this->node_id_, d.node_id, d.low_power, position);
+  });
+}
+
+bool IOHomeControlComponent::clear_favorite_position_(const std::string &device_id) {
+  return this->write_favorite_position_(
+      device_id, "clear favorite position", [this](IoFrame &request, const IoDevice &d) {
+        return create_clear_stored_position(request, this->node_id_, d.node_id, d.low_power);
       });
-  return answer.accepted();
 }
 
 bool IOHomeControlComponent::set_device_tilt_(const std::string &device_id, uint8_t tilt_percent) {
@@ -626,8 +658,6 @@ bool IOHomeControlComponent::request_device_status_(const std::string &device_id
   const uint32_t retry_after_fail_ms = scheduler_managed ? STATUS_RETRY_AFTER_FAIL_MS : 0;
   const decisions::AttemptRequest attempts = this->cover_poll_attempts_(device_id, scheduler_managed, state_unknown);
   const CommandAnswer answer = this->exchange_and_update_(device_id, request, false, retry_after_fail_ms, attempts);
-  if (answer.kind == CommandAnswer::Kind::NOT_STARTED)
-    return false;  // never asked: no catch-up verdict, no backoff
   const bool answered = answer.accepted();
   // The mark is set only for a catch-up read (ADR 0080), whose miss is retried once (ADR 0095).
   if (state_unknown && answered) {
@@ -775,8 +805,6 @@ bool IOHomeControlComponent::request_frame_reading_(const std::string &device_id
   IoFrame response;
   const RequestResult result =
       this->exchange_and_record_(device_id, request, response, {false, 0, PERIODIC_POLL_MAX_TRIES});
-  if (result == RequestResult::REFUSED)
-    return false;  // never asked: no miss to count, the schedule asks again
 
   // A reply consumed inside the blocking exchange never reaches the normal receive path.
   dev = this->registry_.get(device_id);
@@ -799,13 +827,32 @@ bool IOHomeControlComponent::request_frame_reading_(const std::string &device_id
                "stays unknown",
                device_id.c_str(), row.name, response.cmd, hex, row.name);
     }
-  } else if (result == RequestResult::ERROR_REPLY && policy.first_error_reply(key)) {
-    kind->warn_refused(device_id, row);
+  } else if (result == RequestResult::ERROR_REPLY) {
+    if (decisions::reading_refusal_ends_poll(response)) {
+      this->stop_refused_reading_(device_id, row, detail::reading_poll_interval_key(row));
+      return false;
+    }
+    if (policy.first_error_reply(key))
+      kind->warn_refused(device_id, row);
   }
 
   this->apply_periodic_reading_(device_id, row.reading, value, detail_text,
                                 result == RequestResult::FAILED || result == RequestResult::ACCEPTED_NO_PAYLOAD);
   return value.has_value();
+}
+
+void IOHomeControlComponent::stop_refused_reading_(const std::string &device_id, const DeviceReadingRow &row,
+                                                   const std::string &yaml_key) {
+  IoDevice *dev = this->registry_.get(device_id);
+  if (dev == nullptr)
+    return;
+  ESP_LOGW(detail::TAG,
+           "Device %s answers the %s request with COMMAND_UNKNOWN; not asking again until restart. Remove %s from "
+           "this cover.",
+           device_id.c_str(), row.name, yaml_key.c_str());
+  mark_reading_absent(*dev, row.reading);  // drops a value held before; request_device_reading_() skips it from now on
+  this->device_reading_poll_policy_.stop(device_reading_key(device_id, row.reading));
+  this->notify_device_update_(device_id);
 }
 
 void IOHomeControlComponent::apply_periodic_reading_(const std::string &device_id, DeviceReading reading,
@@ -830,8 +877,21 @@ void IOHomeControlComponent::apply_periodic_reading_(const std::string &device_i
              format_reading_value(before).c_str(), format_reading_value(now).c_str(), detail_text.c_str());
     if (now.has_value()) {
       store_reading(*dev, reading, *now);
+      // A named reading's value the hub does not offer (a boiler zone in a mode the select shows as "other") is logged
+      // raw, so a report says which one it was.
+      if (row->value_name != nullptr &&
+          (!value_is_bounded_integer(*now, UINT8_MAX) || !named_value_is_writable(*row, static_cast<uint8_t>(*now)))) {
+        ESP_LOGW(detail::TAG, "Device %s: %s reads %s, a value the hub does not write", device_id.c_str(), row->name,
+                 format_reading_value(now).c_str());
+      }
     } else {
       clear_reading(*dev, reading);
+    }
+    // A limitation that changed may have moved the device without a word to the hub (a window that rain closes).
+    if (decisions::reading_change_reads_status(reading_change_may_move_device(*row), before, now)) {
+      ESP_LOGD(detail::TAG, "Device %s: %s %s -> %s changed the limit: reading its status", device_id.c_str(),
+               row->name, format_reading_value(before).c_str(), format_reading_value(now).c_str());
+      this->queue_request_device_status(device_id);
     }
   } else if (value.has_value() && reading_logs_unchanged(*row)) {
     ESP_LOGD(detail::TAG, "Device %s: %s %s (unchanged)", device_id.c_str(), row->name,
@@ -906,7 +966,7 @@ void IOHomeControlComponent::apply_device_reading_answer_(const std::string &dev
       ESP_LOGW(detail::TAG, "Device %s: no %s to read (%s); it is not read again until the next boot",
                device_id.c_str(), row->name, transfer_outcome_name(outcome));
       mark_reading_absent(*dev, reading);
-      this->device_reading_poll_policy_.set_interval(key, 0, millis(), 0);
+      this->device_reading_poll_policy_.stop(key);
       this->notify_device_update_(device_id);
       break;
     case TransferOutcome::NO_ANSWER:
@@ -1054,15 +1114,28 @@ bool IOHomeControlComponent::queue_set_device_position_automatic(const std::stri
   return true;
 }
 
-bool IOHomeControlComponent::queue_set_favorite_position(const std::string &device_id, uint8_t position) {
+bool IOHomeControlComponent::queue_favorite_write_accepted_(const std::string &device_id, const char *action) {
   const IoDevice *dev = this->get_device(device_id);
   if (!this->initialized_ || dev == nullptr)
     return false;
   if (!accepts_a_favorite_position(*dev)) {
-    detail::log_rejected_operation(device_id, *dev, "store favorite position", "cover with FAVORITE position");
+    detail::log_rejected_operation(device_id, *dev, action, "cover with FAVORITE position");
     return false;
   }
+  return true;
+}
+
+bool IOHomeControlComponent::queue_set_favorite_position(const std::string &device_id, uint8_t position) {
+  if (!this->queue_favorite_write_accepted_(device_id, "store favorite position"))
+    return false;
   this->op_queue_.enqueue_set_favorite_position(device_id, position);
+  return true;
+}
+
+bool IOHomeControlComponent::queue_clear_favorite_position(const std::string &device_id) {
+  if (!this->queue_favorite_write_accepted_(device_id, "clear favorite position"))
+    return false;
+  this->op_queue_.enqueue_clear_favorite_position(device_id);
   return true;
 }
 
@@ -1257,6 +1330,9 @@ void IOHomeControlComponent::process_pending_operation_() {
       break;
     case PendingOperationType::SET_FAVORITE_POSITION:
       this->set_favorite_position_(operation.device_id, operation.position);
+      break;
+    case PendingOperationType::CLEAR_FAVORITE_POSITION:
+      this->clear_favorite_position_(operation.device_id);
       break;
     case PendingOperationType::SET_LIGHT_STATE:
       // operation.position already carries the target IO position (0-100) regardless of whether

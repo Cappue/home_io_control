@@ -10,9 +10,12 @@
 #include "proto_constants.h"
 #include "proto_crypto.h"
 #include "proto_device_types.h"
+#include "proto_value_codecs.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
+#include <span>
 
 namespace esphome {
 namespace home_io_control {
@@ -82,9 +85,12 @@ constexpr uint8_t EXECUTE_ACEI =
 /// (protection_human, the highest level)
 /// Composition: (ACEI_LEVEL_PROTECTION_HUMAN << 5) | (1 << 1) | 1 = 0x03.
 /// @note Real-hardware testing confirmed this correctly moves a device to fully open (see
-///       create_force_open()'s position-inversion note), but elevation to level 0 has not yet
-///       been confirmed to actually override an *active* lock — only that the device accepts
-///       the frame when nothing is locking it.
+///       create_force_open()'s position-inversion note) when nothing is locking it. It does not
+///       override the rain protection of a VELUX INTEGRA CVP 060090 window: six authenticated
+///       tries in rain were each answered with result code 9 (parameter limitation adjustment)
+///       and the window stayed closed (issue #272).
+/// \todo Whether level 0 overrides a wind lock, or a lock on a device of another make, is
+///       unconfirmed.
 constexpr uint8_t EXECUTE_ACEI_FORCE_OPEN =
     (ACEI_LEVEL_PROTECTION_HUMAN << ACEI_LEVEL_SHIFT) | (1 << ACEI_EXTENDED_SHIFT) | ACEI_VALID_BIT;
 
@@ -179,6 +185,22 @@ bool build_main_parameter_execute(IoFrame &f, const uint8_t *own, const uint8_t 
   init_request(f, own, dst, low_power);
   const uint8_t payload[EXECUTE_SPECIAL_PAYLOAD_SIZE] = {EXECUTE_ORIGINATOR, acei, main_high, main_low, 0x00, 0x00};
   return set_cmd(f, CMD_EXECUTE, payload, sizeof(payload));
+}
+
+/// Build the CMD_SET_STORED_POSITION frame that stores @p stored, a main-parameter word, under the favorite selector.
+/// The one payload layout of create_set_stored_position() and create_clear_stored_position().
+bool build_stored_position_write(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool low_power, uint16_t stored) {
+  init_request(f, own, dst, low_power);
+  const uint8_t payload[SET_STORED_POSITION_PAYLOAD_SIZE] = {
+      EXECUTE_ORIGINATOR,
+      EXECUTE_ACEI,
+      static_cast<uint8_t>(SET_STORED_POSITION_SELECTOR >> BITS_PER_BYTE),
+      static_cast<uint8_t>(SET_STORED_POSITION_SELECTOR & MAIN_PARAMETER_LOW_BYTE_MASK),
+      static_cast<uint8_t>(stored >> BITS_PER_BYTE),
+      static_cast<uint8_t>(stored & MAIN_PARAMETER_LOW_BYTE_MASK),
+      0x00,
+      0x00};
+  return set_cmd(f, CMD_SET_STORED_POSITION, payload, sizeof(payload));
 }
 
 /// @brief Build the standard 8-byte position payload shared by create_execute_position() and
@@ -365,18 +387,11 @@ bool create_set_stored_position(IoFrame &f, const uint8_t *own, const uint8_t *d
   // 0xD2 would store "stop" as the device's favorite position.
   if (position > POSITION_PERCENT_MAX)
     return false;
-  const uint16_t stored = position_main_parameter(position);
-  init_request(f, own, dst, low_power);
-  const uint8_t payload[SET_STORED_POSITION_PAYLOAD_SIZE] = {
-      EXECUTE_ORIGINATOR,
-      EXECUTE_ACEI,
-      static_cast<uint8_t>(SET_STORED_POSITION_SELECTOR >> BITS_PER_BYTE),
-      static_cast<uint8_t>(SET_STORED_POSITION_SELECTOR & MAIN_PARAMETER_LOW_BYTE_MASK),
-      static_cast<uint8_t>(stored >> BITS_PER_BYTE),
-      static_cast<uint8_t>(stored & MAIN_PARAMETER_LOW_BYTE_MASK),
-      0x00,
-      0x00};
-  return set_cmd(f, CMD_SET_STORED_POSITION, payload, sizeof(payload));
+  return build_stored_position_write(f, own, dst, low_power, position_main_parameter(position));
+}
+
+bool create_clear_stored_position(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool low_power) {
+  return build_stored_position_write(f, own, dst, low_power, STORED_POSITION_CLEARED);
 }
 
 /// Build a force-open execute frame (0x00): an ordinary position command to the device's
@@ -413,6 +428,14 @@ bool create_execute_stop_at_priority(IoFrame &f, const uint8_t *own, const uint8
   // PRIORITY_PROBE_ACEI_LOW_BITS, so a probe varies the level and nothing else.
   const auto acei = static_cast<uint8_t>((level << ACEI_LEVEL_SHIFT) | PRIORITY_PROBE_ACEI_LOW_BITS);
   return build_main_parameter_execute(f, own, dst, low_power, acei, POS_STOP, 0x00);
+}
+
+/// Build a priority-level request (0x19) with one data byte. See proto_commands.h.
+bool create_priority_level_request(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool low_power, uint8_t level) {
+  if (level > ACEI_LEVEL_AUTO_DEFAULT)
+    return false;
+  init_request(f, own, dst, low_power);
+  return set_cmd(f, CMD_PRIORITY_LEVEL_REQ, &level, 1);
 }
 
 /// Build a position execute frame (0x00) at automation priority. See proto_commands.h.
@@ -774,6 +797,50 @@ bool create_transfer_read(IoFrame &f, const uint8_t *own, const uint8_t *dst, ui
   const uint8_t d[TRANSFER_READ_REQ_DATA_SIZE] = {handle, static_cast<uint8_t>(chunk >> 8),
                                                   static_cast<uint8_t>(chunk & 0xFF)};
   return set_cmd(f, CMD_UNKNOWN4A_REQ, d, sizeof(d));
+}
+
+namespace {
+
+/// True when @p entry equals a row of @p allowlist.
+bool transfer_write_allowed(const TransferWriteEntry &entry, std::span<const TransferWriteEntry> allowlist) {
+  return std::ranges::any_of(
+      allowlist, [&entry](const TransferWriteEntry &allowed) { return same_transfer_write_entry(entry, allowed); });
+}
+
+}  // namespace
+
+/// Build the transfer write-open request (see the header for the allowlist and the byte layout).
+bool create_transfer_write_open(IoFrame &f, const uint8_t *own, const uint8_t *dst, const TransferWriteEntry &entry,
+                                bool low_power, std::span<const TransferWriteEntry> allowlist) {
+  if (!transfer_write_allowed(entry, allowlist))
+    return false;
+  init_request(f, own, dst, low_power);
+  // The layout of the read open, with the length of the value to come in the last word instead of zero.
+  const uint8_t d[TRANSFER_OPEN_DATA_SIZE] = {ORIGINATOR_USER_REMOTE,
+                                              entry.object.object_class,
+                                              0x00,
+                                              static_cast<uint8_t>(entry.object.id >> 8),
+                                              static_cast<uint8_t>(entry.object.id & 0xFF),
+                                              static_cast<uint8_t>(entry.offset >> 8),
+                                              static_cast<uint8_t>(entry.offset & 0xFF),
+                                              0x00,
+                                              entry.length};
+  return set_cmd(f, CMD_TRANSFER_WRITE_OPEN, d, sizeof(d));
+}
+
+/// Build the data block of a write (see the header).
+bool create_transfer_write_block(IoFrame &f, const uint8_t *own, const uint8_t *dst, uint8_t handle,
+                                 const TransferWriteEntry &entry, float value, bool low_power,
+                                 std::span<const TransferWriteEntry> allowlist) {
+  if (!transfer_write_allowed(entry, allowlist))
+    return false;
+  static_assert(TRANSFER_WRITE_CHUNK <= UINT8_MAX, "the chunk number is written as a zero high byte and this low byte");
+  uint8_t d[TRANSFER_READ_REQ_DATA_SIZE + TRANSFER_BLOCK_SIZE] = {handle, 0x00, TRANSFER_WRITE_CHUNK};
+  const size_t length = encode_value(entry.form, value, std::span<uint8_t>(d).subspan(TRANSFER_READ_REQ_DATA_SIZE));
+  if (length == 0 || length != entry.length)
+    return false;
+  init_request(f, own, dst, low_power);
+  return set_cmd(f, CMD_UNKNOWN4A_REQ, d, static_cast<uint8_t>(TRANSFER_READ_REQ_DATA_SIZE + length));
 }
 
 /// Build a tilt-aware get-status request (0x03) that returns the extended 16-byte tilt payload.

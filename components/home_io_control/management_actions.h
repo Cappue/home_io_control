@@ -23,6 +23,7 @@
 #include "device_registry.h"
 #include "diagnostic_probes.h"
 #include "exchange_engine.h"
+#include "heater_write_request.h"
 #include "hub_events.h"
 #include "management_helpers.h"
 #include "proto_constants.h"
@@ -61,6 +62,7 @@ inline constexpr const char *MANAGEMENT_ACTION_PAIR_DEVICE = "pair_device";
 inline constexpr const char *MANAGEMENT_ACTION_PULL_KEY = "pull_key";
 inline constexpr const char *MANAGEMENT_ACTION_SET_POSITION_AUTOMATIC = "set_position_automatic";
 inline constexpr const char *MANAGEMENT_ACTION_SET_FAVORITE_POSITION = "set_favorite_position";
+inline constexpr const char *MANAGEMENT_ACTION_CLEAR_FAVORITE_POSITION = "clear_favorite_position";
 
 /// The arguments of an action as received, in the order of its row's `arg_names`.
 using ManagementArgs = std::vector<std::string>;
@@ -93,7 +95,8 @@ struct ManagementActionsHub {
   /// Read the stored name of a device and keep it in the registry (the rename's read-back). True if answered.
   std::function<bool(const std::string &device_id)> read_device_name;
   /// Write one heater register through the heater controller (HeaterController::send_heating_command()).
-  std::function<bool(const std::string &device_id, DeviceRegister fn, float value)> write_heating_register;
+  std::function<HeaterWriteStepResult(const std::string &device_id, DeviceRegister fn, float value)>
+      write_heating_register;
   /// Read one heater register through the heater controller (HeaterController::read_heating_register()).
   std::function<bool(const std::string &device_id, DeviceRegister fn, float *value_out, uint8_t max_tries)>
       read_heating_register;
@@ -110,6 +113,8 @@ struct ManagementActionsHub {
   std::function<bool(const std::string &device_id, uint8_t position)> queue_set_device_position_automatic;
   /// Queue a favorite-position write. True when queued.
   std::function<bool(const std::string &device_id, uint8_t position)> queue_set_favorite_position;
+  /// Queue the clearing of a favorite position. True when queued.
+  std::function<bool(const std::string &device_id)> queue_clear_favorite_position;
   /// Queue a named cover command. True when queued.
   std::function<bool(const std::string &device_id, CoverCommand cmd)> queue_device_command;
   /// The configured 1W controller identities.
@@ -236,8 +241,16 @@ class ManagementActions {
   /// @return Structured result describing whether the write was queued.
   ManagementActionResult set_favorite_position(const std::string &device_id, const std::string &position);
 
-  /// @brief Move a registered cover device to fully open at elevated priority, intended to
-  /// bypass wind/rain soft locks.
+  /// @brief Queue the clearing of a cover's favorite position, so that its function button no longer moves it.
+  ///
+  /// The write carries STORED_POSITION_CLEARED in place of a position. `verified` is never set, since the write is only
+  /// queued here.
+  /// \todo Experimental: confirmed on a Somfy Sunea io awning only; no other motor is known to take the value.
+  /// @param device_id Target device ID (hex string, case-insensitive).
+  /// @return Structured result describing whether the write was queued.
+  ManagementActionResult clear_favorite_position(const std::string &device_id);
+
+  /// @brief Move a registered cover device to fully open at elevated priority.
   ///
   /// Safety-sensitive: this deliberately requires an explicit `device_id` (a hub-level action,
   /// not a permanent per-device button) because it can override legitimate environmental
@@ -246,10 +259,10 @@ class ManagementActions {
   /// poll tracking, and backoff — this method does not talk to the radio directly. The result
   /// therefore only confirms that the command was queued; the actual movement outcome arrives
   /// later via the device's normal cover-state/polling pipeline, so `verified` is always false.
-  /// @note The elevated-priority mechanism (see create_force_open() in proto_commands.cpp) is
-  ///       confirmed on real hardware to correctly move a device to fully open, but bypassing
-  ///       an *active* environmental lock is still experimental — only that the device accepts
-  ///       the frame and opens when nothing is locking it has been observed so far.
+  /// @note The elevated-priority mechanism (see EXECUTE_ACEI_FORCE_OPEN in proto_commands.cpp) is
+  ///       confirmed on real hardware to move an unlocked device to fully open. It does not lift
+  ///       the rain protection of a VELUX INTEGRA CVP 060090 window (result code 9, issue #272);
+  ///       whether it gets past a wind lock is unconfirmed.
   /// @param device_id Target device ID (hex string, case-insensitive).
   /// @return Structured result describing whether the command was queued.
   ManagementActionResult force_open_device(const std::string &device_id);
@@ -424,10 +437,10 @@ class ManagementActions {
   ///
   /// `set_programme_day` is the one function named after the programme rather than a register: its value is a day and
   /// its comfort periods (`thu 07:00-08:00`), and it writes the day into whichever of registers 0x0131-0x0134 holds
-  /// it, on an Atlantic Divali only (run_programme_day_(), ADR 0145).
+  /// it, on an Atlantic Divali only (run_programme_day_(), ADR 0153).
   ///
   /// The retired names `power_on`, `set_temperature`, `set_mode`, `set_derogation`, `midnight_sync` and
-  /// `window_open` still work until January 2027 (ADR 0109); a call that uses one logs a warning and ends its
+  /// `window_open` still work until June 2027 (ADR 0109); a call that uses one logs a warning and ends its
   /// result message with the same sentence.
   ///
   /// Delegates to HeaterController::send_heating_command() (and, for `read_window_open`,
@@ -474,7 +487,7 @@ class ManagementActions {
   void run_heating_function_(const IoDevice &dev, DeviceRegister fn, float encoded_value,
                              ManagementActionResult &result);
 
-  /// @brief Run `set_programme_day` on a device and fill `result` with the outcome (ADR 0145).
+  /// @brief Run `set_programme_day` on a device and fill `result` with the outcome (ADR 0153).
   ///
   /// The value is read first (parse_programme_day()), so a malformed day is refused before any device check; then the
   /// device must be a register heater that is not a towel dryer, and HeaterController::write_programme_day() reads,

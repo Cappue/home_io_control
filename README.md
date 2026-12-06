@@ -1,4 +1,5 @@
-# Home IO Control
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-lockup-dark.svg"><source media="(prefers-color-scheme: light)" srcset="docs/images/logo-lockup.svg"><img src="docs/images/logo-lockup.svg" alt="Home IO Control" height="72"></picture></h1>
+
 [![CI](https://github.com/laberning/home_io_control/actions/workflows/ci.yml/badge.svg)](https://github.com/laberning/home_io_control/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/laberning/home_io_control/actions/workflows/codeql.yml/badge.svg)](https://github.com/laberning/home_io_control/actions/workflows/codeql.yml)
 [![Fuzz](https://github.com/laberning/home_io_control/actions/workflows/fuzz.yml/badge.svg)](https://github.com/laberning/home_io_control/actions/workflows/fuzz.yml)
@@ -64,7 +65,8 @@ And around that:
 - **Three radio chips** — SX1276, SX1262 and LR1121, all validated on real devices.
 - **2.4 GHz devices (experimental)** — VELUX products sold outside Europe speak the same protocol on
   2.4 GHz. An nRF52840 board next to the ESP32 does that radio work. So far it has moved real VELUX
-  skylight blinds; pairing through the hub is not tested there. See
+  skylight blinds and extracted the key of a KLR 200 remote; pairing a device to the hub is not tested
+  there. See
   [Controlling 2.4 GHz devices](docs/2-4-ghz.md).
 
 ## Start here

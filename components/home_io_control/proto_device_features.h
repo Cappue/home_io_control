@@ -98,16 +98,18 @@ enum class DeviceFeature : uint8_t {
   /// and maximum it shows (proto_heating.h, DeviceRegister::WEATHER_CONDITION, WEATHER_MIN_TEMPERATURE and
   /// WEATHER_MAX_TEMPERATURE). Gates the climate entry's `weather_condition:`, `weather_min_temperature:` and
   /// `weather_max_temperature:` entities, opt-in on every towel dryer.
-  /// \todo Experimental except on the Thermor Allure 3 G (issue #285): which other dryers have the display is
+  /// Confirmed on the Thermor Allure 3 G (issue #285), written by the hub with the vendor bridge off.
+  /// \todo Experimental on every other dryer: which have the display is
   ///       unknown; a dryer without the registers shows no state, since it answers empty or with the previous reply.
   WEATHER_DISPLAY,
   /// A register heater with a wall clock in register 0x010F (proto_heater_clock.h) that its weekly programme runs on.
   /// Gates the climate entry's `sync_clock:` key, with which the hub keeps that clock in step with the hub's time
   /// source (ADR 0144). The capability says which kinds may ask for it; whether one heater holds the register is
   /// decided by the read.
-  /// \todo Experimental: the register is read on Atlantic Adelis towel dryers (issues #202 and #285) and a Sauter Hekla
-  ///       (issue #222) and written by a vendor bridge (issue #285), but no write by the hub has been confirmed on a
-  ///       heater, and whether the plain radiators hold the register is unknown.
+  /// Confirmed on a Thermor Allure 3 G: the hub set a clock that was an hour off and it held (issue #285).
+  /// \todo Experimental on every other heater: the register is read on Atlantic Adelis towel dryers (issues #202 and
+  ///       #285) and a Sauter Hekla (issue #222), but no write by the hub is confirmed on them, and whether the plain
+  ///       radiators hold the register is unknown.
   HEATER_CLOCK,
   /// A heater that counts the energy it has used, in whole kilowatt-hours, in register 0x0116
   /// (proto_heating.h). Gates the climate entry's `energy:` sensor.
@@ -115,8 +117,8 @@ enum class DeviceFeature : uint8_t {
   ///       with the display on an EMOTION 3 H, an Adelis and a Symphonik, which answer the register.
   ENERGY_METER,
   /// A towel dryer whose boost and drying runs the hub can show: the minutes left of the running run
-  /// (registers 0x013A and 0x013C) and the durations set for them (0x013B and 0x013D, proto_heating.h). Gates the
-  /// climate entry's `remaining_time:`, `boost_duration:` and `drying_duration:` sensors.
+  /// (registers 0x013A and 0x013C) and the duration of the current or last run (0x013B and 0x013D,
+  /// proto_heating.h). Gates the climate entry's `remaining_time:`, `boost_duration:` and `drying_duration:` sensors.
   /// Read on Atlantic Adelis units (issue #202), a Sauter Alutu (issue #262) and, the durations, a Thermor Symphonik
   /// (issue #263).
   /// \todo Check that a dryer without the registers answers them empty.
@@ -146,6 +148,12 @@ enum class DeviceFeature : uint8_t {
   /// \todo Experimental: read on one Atlantic Alfea Duo Extensa A.I. (issue #244) between 11.4 and 14.7 degrees;
   ///       a value below zero has not been seen yet.
   HEAT_PUMP_OUTDOOR_TEMPERATURE,
+  /// An Atlantic boiler that keeps the temperature of its zone, its three heating targets and its hot-water target in
+  /// entries of its data object (TRANSFER_RECIPE_ATLANTIC_BOILER). Gates the `sensor:` entry's
+  /// `zone_temperature:`, `heating_target:`, `comfort_target:`, `eco_target:` and `hot_water_target:` keys.
+  /// \todo Read on one Atlantic Naia gas boiler (issue #281, corpus
+  ///       `atlantic_naia_probe_read_object_readings_sx1276`); confirm on a second model.
+  BOILER_TEMPERATURES,
   /// A water heater whose target temperature is the main parameter of its status reply over 20 to 62 degrees
   /// (the Atlantic Calypso Connecté, issue #198). A member of the group HOT_WATER_TARGET: the row of the
   /// reading DeviceReading::HOT_WATER_TARGET that it selects holds the range (proto_device_readings.cpp).

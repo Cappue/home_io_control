@@ -184,6 +184,35 @@ TEST(HeaterControllerWrite, AValueTheRowRefusesIsReportedAsNotSentWithOneWarning
   EXPECT_TRUE(fx.radio.get_sent_data().empty());
 }
 
+TEST(HeaterControllerWrite, ARegisterValueTheRulesRefuseIsReportedAsNotSentWithOneWarningAndNothingOnTheAir) {
+  HeaterControllerFixture fx;
+  make_heater(fx);
+  Reports reports;
+  const test::LogCapture log;
+
+  // 28.1 C is above what the comfort setpoint's rule takes.
+  fx.controller.run_write({"ABC123", {{.target = DeviceRegister::COMFORT_SETPOINT, .value = 28.1F}}}, reports.fn());
+
+  ASSERT_EQ(reports.all.size(), 3u);
+  EXPECT_EQ(reports.all[0].result, HeaterWriteStepResult::NOT_SENT);
+  EXPECT_EQ(reports.all[1].result, HeaterWriteStepResult::NOT_SENT);
+  EXPECT_EQ(log.count('W'), 1u);
+  EXPECT_TRUE(fx.radio.get_sent_data().empty());
+}
+
+TEST(HeaterControllerWrite, ARegisterTheDeviceDoesNotTakeIsReportedAsNotSentWithOneWarningAndNothingOnTheAir) {
+  HeaterControllerFixture fx;
+  make_heater(fx);
+  Reports reports;
+  const test::LogCapture log;
+
+  fx.controller.run_write({"ABC123", {{.target = DeviceRegister::DHW_MODE, .value = 1.0F}}}, reports.fn());
+
+  EXPECT_EQ(reports.step_results(), (std::vector<HeaterWriteStepResult>{HeaterWriteStepResult::NOT_SENT}));
+  EXPECT_EQ(log.count('W'), 1u);
+  EXPECT_TRUE(fx.radio.get_sent_data().empty());
+}
+
 TEST(HeaterControllerWrite, AStepTheHeaterDidNotAcknowledgeIsNotReadBackAndTheNextStepIsStillWritten) {
   HeaterControllerFixture fx;
   make_light_heater(fx);
@@ -264,7 +293,7 @@ TEST(HeaterControllerWrite, AReadingStepIsWrittenThroughTheWaterHeatersOneDoorAn
 TEST(HeaterControllerWrite, AReadingStepTheHeaterRefusesIsReportedNotAcknowledged) {
   HeaterControllerFixture fx;
   make_water_heater(fx);
-  fx.execute_result = false;
+  fx.execute_result = HeaterWriteStepResult::NOT_ACKNOWLEDGED;
   Reports reports;
 
   fx.controller.run_write({"ABC123", {{.target = DeviceReading::HOT_WATER_AWAY, .value = 0.0F}}}, reports.fn());

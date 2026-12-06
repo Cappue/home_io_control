@@ -17,10 +17,8 @@ Reasons why it is the easiest first build:
 
 - It is the board this project is developed and tested on most, so support is well tested.
 - It is widely stocked and inexpensive.
-- The on-board OLED gives you a status display without extra wiring. The V3 starter config has no
-  display block; the project's own
-  [V2 development config](https://github.com/laberning/home_io_control/blob/main/config/heltec-wifi-lora-32-v2.yaml)
-  has one you can adapt to the V3's pins, including the pin that switches the display's supply (Vext).
+- The on-board OLED shows the hub's status without extra wiring. The V3 starter config drives it:
+  see [Status display](#status-display).
 - You can get a nice case for it, which makes the whole device look very clean.
 
 Its full pin block, with the two settings the SX1262 needs beyond the pins:
@@ -90,11 +88,12 @@ Someone running the board says it works. It has not been tested here.
 | Heltec Wireless Paper V1.2 | SX1262 | Not reported | `cs_pin: 8`, `rst_pin: 12`, `dio1_pin: 14`, `busy_pin: 13` | `tcxo_voltage: 1_8V` | 1W only: two VELUX roof windows (issue #249) |
 | LilyGO T-ETH-Elite (ESP32-S3) + LoRa shield SX1276 | SX1276 | `clk_pin: 10`, `mosi_pin: 11`, `miso_pin: 9` | `cs_pin: 40`, `rst_pin: 46`, `dio0_pin: 8` | See the notes below | Key extraction from a VELUX KLF 200 (issue #195) |
 | LilyGO LoRa32 V1.3 SX1276 | SX1276 | `clk_pin: 5`, `mosi_pin: 27`, `miso_pin: 19` | `cs_pin: 18`, `rst_pin: 14`, `dio0_pin: 26` | | |
-| LilyGO T3 V1.6.1 (TTGO LoRa32 V2.1) SX1276 | SX1276 | `clk_pin: 5`, `mosi_pin: 27`, `miso_pin: 19` | `cs_pin: 18`, `rst_pin: 23`, `dio0_pin: 26` | Same pins as the Heltec V2 except `rst_pin: 23` | Three users: VELUX SSL shutters, VELUX roof windows (issue #225), Thermor radiators (issue #228) |
+| LilyGO T3 V1.6.1 (TTGO LoRa32 V2.1) SX1276 | SX1276 | `clk_pin: 5`, `mosi_pin: 27`, `miso_pin: 19` | `cs_pin: 18`, `rst_pin: 23`, `dio0_pin: 26` | Same pins as the Heltec V2 except `rst_pin: 23` | Four users: VELUX SSL shutters, VELUX roof windows (issue #225), Thermor radiators (issue #228), a Somfy horizontal awning two-way with a Situo 1 io Pure II (issues #289, #291) |
 | LilyGO T-Beam v1.2 SX1276 | SX1276 | `clk_pin: 5`, `mosi_pin: 27`, `miso_pin: 19` | `cs_pin: 18`, `rst_pin: 23`, `dio0_pin: 26` | Same pins as the T3 V1.6.1. See the notes below | Five mains Somfy RS100 IO roller shutters, two-way ([pull request #258](https://github.com/laberning/home_io_control/pull/258)) |
 | ESP32 DevKit + XL1262-P01 module (LLCC68, hand-wired) | LLCC68, as `sx1262` | `clk_pin: 18`, `mosi_pin: 23`, `miso_pin: 19` (the reporter's wiring) | `cs_pin: 26`, `rst_pin: 25`, `dio1_pin: 32`, `busy_pin: 27` | `tcxo_voltage: none`, `sx1262_rx_bandwidth: 156.2`; see the notes below | 1W only: a VELUX roller shutter (issue #177) |
 | ESP32-S3-Zero + RFM95 module (hand-wired) | SX1276 | `clk_pin: 6`, `mosi_pin: 7`, `miso_pin: 8` (the reporter's wiring) | `cs_pin: 9`, `rst_pin: 10`, `dio0_pin: 11` | Default `pa_pin: BOOST`, run at 10 dBm | Five VELUX roof windows polled, one moved ([issue #242](https://github.com/laberning/home_io_control/issues/242)) |
 | Seeed XIAO ESP32-S3 Sense + Wio-SX1262 (board-to-board kit) | SX1262 | `clk_pin: 7`, `mosi_pin: 9`, `miso_pin: 8` | `cs_pin: 41`, `rst_pin: 42`, `dio1_pin: 39`, `busy_pin: 40` | `tcxo_voltage: 1_8V`, `fem_pa_pin: 38` with `fem: none`. See the notes below | A VELUX SSS solar awning, over 1W and two-way (issues #74, #275) |
+| ESP32 (FireBeetle) + Seeed Wio-SX1262 module (hand-wired) | SX1262 | `clk_pin: 18`, `mosi_pin: 23`, `miso_pin: 19` (the reporter's wiring) | `cs_pin: 26`, `rst_pin: 13`, `dio1_pin: 17`, `busy_pin: 27` | `tcxo_voltage: 1_8V`; `fem: none` with `fem_pa_pin:` on the GPIO wired to the module's `RF_SW` line, see the notes below | A VELUX DSL MK06 solar blackout blind over 1W and two-way ([issue #279](https://github.com/laberning/home_io_control/issues/279)) |
 | Custom ESP32-S3 board + DX-LR30-900M22SP module | SX1262 | `clk_pin: 12`, `mosi_pin: 11`, `miso_pin: 13` (the reporter's board) | `cs_pin: 10`, `rst_pin: 15`, `dio1_pin: 14`, `busy_pin: 9` | `tcxo_voltage: none` | A Somfy Izymo on/off receiver, following a linked Somfy io remote ([issue #57](https://github.com/laberning/home_io_control/issues/57)) |
 
 "1W only" means the reporter drives the device one-way; two-way use of that board is not reported
@@ -113,14 +112,24 @@ yet. Notes on single boards:
   GPIO12: drive it high with a `gpio` output so the card stays off the bus. GPIO46 is a strapping
   pin, so `rst_pin` needs `ignore_strapping_warning: true`.
 - **LilyGO T3 V1.6.1:** its OLED sits on I2C SDA 21 / SCL 22 with no reset pin according to
-  LilyGO's pinout, so the Heltec example's display block (SDA 4 / SCL 15 / reset 16) leaves it dark
-  until you change the pins.
+  LilyGO's pinout, so the Heltec V2 starter's display section (SDA 4 / SCL 15 / reset 16) leaves it dark.
+  Make three changes to it: set `sda: 21` and `scl: 22`, delete the `power_supply:` block (its GPIO21 is
+  the T3's SDA line), and delete `reset_pin: 16` from `display:`, since the board boot-loops with it
+  (issue #291).
 - **LilyGO T-Beam v1.2:** the on-board power chip needs no configuration. The radio comes up
   with no `axp` block and no rail setting. The OLED header is I2C SDA 21 / SCL 22, as on the
   T3 V1.6.1.
 - **Seeed XIAO ESP32-S3 + Wio-SX1262:** the module has a receive-enable line, `RF_SW`, on GPIO38. With `fem: none` the hub
-  drives `fem_pa_pin` high once at start-up and leaves it there, also while it sends. That works; what it costs in
-  transmit power is not measured (issue #275).
+  drives `fem_pa_pin` high once at start-up and leaves it there, also while it sends. That is the right setting: an
+  A/B measurement between two kits found no difference in transmit power between `RF_SW` high and low (within
+  ±1 dB), while with `RF_SW` low the received signal read about 28 dB weaker and the noise floor about 22 dB lower,
+  which points to an amplifier in the receive path that `RF_SW` switches. Because of that gain, the RSSI this board
+  reports is probably stronger than the signal at the antenna (issue #275).
+- **ESP32 (FireBeetle) + Wio-SX1262, hand-wired:** tie the module's `RF_SW` line high. The reporter wired it to
+  a free GPIO, set that GPIO as `fem_pa_pin` with `fem: none`, and measured 3.3 V on the line; the blind runs
+  two-way this way (issue #279). A floating or low `RF_SW` can cost about 28 dB in receive, measured on the XIAO
+  kit with the same module (issue #275). Wiring `RF_SW` straight to 3.3 V is not measured but holds the line at
+  the same level.
 - **XL1262-P01 module:** the LLCC68 is a reduced SX1262 that keeps the GFSK modem this project
   uses, so `radio_type: sx1262` drives it. The module has a plain crystal: set
   `tcxo_voltage: none` and widen the receive filter to 156.2 kHz with
@@ -159,6 +168,157 @@ standalone: each is one file with its board's pins, and you copy it as it is. Th
 `config/*.yaml` files are the project's development configs and need the board packages in
 [config/boards/](https://github.com/laberning/home_io_control/tree/main/config/boards) next to them;
 see [Working configs in this repo](configuration/index.md#working-configs-in-this-repo).
+
+## Status display
+
+The starters for the Heltec V2, V3, V4.2 and V4.3 and the LilyGo T3-S3 drive the board's OLED, so you see the
+hub's status without opening Home Assistant. The section is the last block of the starter, between the lines
+`# --- display: begin ---` and `# --- display: end ---`.
+
+The display shows four rows:
+
+1. `Home IO Control`.
+2. The name of the Wi-Fi network the board is on, or `Wi-Fi not connected`.
+3. `IP: <address>`, or `IP: -` while the board is not connected.
+4. Whether Home Assistant and your MQTT broker are connected. With only `api:` in the file it reads
+   `API: connected` or `API: waiting`, with only `mqtt:` it reads `MQTT: connected` or `MQTT: waiting`, and
+   with both it reads `API up  MQTT up` (`down` for a connection that is not there). `API: connected`
+   means a client such as Home Assistant is connected to the hub. With neither in the file, the row stays empty.
+
+The display goes dark five minutes after the last change and lights again on the next one: the start, and a
+change of the network, the address or a connection. The Heltec boards switch the display's supply (Vext) on before the I2C
+bus starts and leave it on; the panel itself goes dark.
+
+The pins come from each vendor's published pinout. The panel is a 128x64 OLED at address `0x3C`, driven with
+ESPHome's `ssd1306_i2c` model `SSD1306 128x64`. Heltec's V4.2 and V4.3 datasheets name the panel's controller
+SSD1315; ESPHome has no model of that name, and the SSD1306 model runs the V4.3's display. The V4.2 section is
+written from Heltec's V4.2 datasheet and schematic and has not been tried on a board.
+
+### Showing a device's state
+
+A starter has no device. Once you have pasted in a cover, give it an `id:`, show its position in the
+fourth row instead of the connection state by changing the `lambda:` of the `display:` block in the section,
+and wake the display from the cover's own triggers:
+
+```yaml
+cover:
+  - platform: home_io_control
+    id: patio_awning
+    name: "Patio Awning"
+    # io_device_id, io_device_type and the rest of your cover
+    on_opening:
+      - script.execute: display_wake
+    on_closing:
+      - script.execute: display_wake
+    on_idle:
+      - script.execute: display_wake
+
+display:
+  - platform: ssd1306_i2c
+    # the other keys of the section's display stay as they are
+    lambda: |-
+      it.printf(0, 0, id(display_font_title), "Home IO Control");
+      it.printf(0, 17, id(display_font_text), "%s", id(display_ssid_row).c_str());
+      it.printf(0, 31, id(display_font_text), "%s", id(display_ip_row).c_str());
+      if (std::isnan(id(patio_awning).position)) {
+        it.printf(0, 45, id(display_font_text), "Awning --");
+      } else {
+        it.printf(0, 45, id(display_font_text), "Awning %.0f%%", id(patio_awning).position * 100.0f);
+      }
+```
+
+Keep only one `cover:` key and one `display:` key in the file: put the cover entries into your existing
+`cover:` block and edit the `display:` block of the section. The same holds for every block of the section: if
+your file already has an `i2c:`, `font:`, `globals:`, `script:` or `interval:` block, move the section's entries
+into it, since ESPHome refuses a key that appears twice. The position shows as a percentage once the
+device has reported one, usually after its first move; before that it shows `--`.
+
+### Making the display your own
+
+The rows are yours to change: the section is plain ESPHome, and its `lambda:` draws everything. The panel
+holds four rows: the title at y 0 and three rows of the text font at y 17, 31 and 45. The examples below edit
+the section in place or add a block next to it, and keep one `display:`, `sensor:` or `binary_sensor:` key per
+file, as described above.
+
+#### A Home Assistant value in a row
+
+This shows an outdoor temperature from Home Assistant in the fourth row, in place of the connection state.
+It needs `api:`, because ESPHome's `homeassistant` sensor reads the value through the API connection. Add the
+`sensor:` block, change the `lambda:` of the section's `display:` block to the one below, and use the entity ID
+of your own sensor:
+
+```yaml
+sensor:
+  - platform: homeassistant
+    id: outside_temperature
+    entity_id: sensor.outside_temperature
+    internal: true
+    on_value:
+      - script.execute: display_wake
+
+display:
+  - platform: ssd1306_i2c
+    # the other keys of the section's display stay as they are
+    lambda: |-
+      it.printf(0, 0, id(display_font_title), "Home IO Control");
+      it.printf(0, 17, id(display_font_text), "%s", id(display_ssid_row).c_str());
+      it.printf(0, 31, id(display_font_text), "%s", id(display_ip_row).c_str());
+      if (id(outside_temperature).has_state()) {
+        it.printf(0, 45, id(display_font_text), "Outside %.1f C", id(outside_temperature).state);
+      } else {
+        it.printf(0, 45, id(display_font_text), "Outside --");
+      }
+```
+
+Until Home Assistant has sent a value, the sensor has no state and the row reads `Outside --`. The
+`on_value:` trigger lights the display on every new value, which is every change of the temperature.
+
+#### A button that lights the display
+
+The board's own button wakes the display on demand, so it can stay dark otherwise. All five boards have the
+user button on GPIO0: `PRG` on the Heltec boards, `BOOT` on the T3-S3. Add this block:
+
+```yaml
+binary_sensor:
+  - platform: gpio
+    id: board_button
+    pin:
+      number: 0
+      mode: INPUT_PULLUP
+      inverted: true
+      ignore_strapping_warning: true
+    internal: true
+    on_press:
+      - script.execute: display_wake
+```
+
+The button pulls GPIO0 low, which is also how the chip enters its flash mode at reset, so do not hold it while
+the board starts.
+
+#### More ideas
+
+These need no more than ESPHome and this component offer today:
+
+- **The time.** ESPHome's `time:` component (`platform: homeassistant` with `api:`, or `platform: sntp`
+  without) and `it.strftime(0, 45, id(display_font_text), "%H:%M", id(my_time).now());` in the `lambda:`.
+- **One row per cover.** Print each cover's `position` as in [Showing a device's state](#showing-a-devices-state)
+  and drop the Wi-Fi rows you do not need. Four rows fit, so a hub with more covers needs a smaller font.
+- **The last remote press.** Store `remote_id` and `intent` in a global from the hub's `on_sender_event:`
+  trigger and print the global. The trigger fires only for remotes listed in `exposed_senders:`; see
+  [Reacting to a press in the device's own automations](configuration/remotes.md#reacting-to-a-press-in-the-devices-own-automations).
+  It belongs to the `home_io_control:` block above the section, so it is the one idea that edits outside it.
+- **The Wi-Fi signal.** ESPHome's `wifi_signal` sensor gives the signal strength in dBm; print
+  `id(my_signal).state` like the temperature above.
+
+### Changing the time
+
+The `delay: 5min` in the `display_wake` script of the section is the time until the display goes dark. Change
+it to any ESPHome time, for example `delay: 1min`.
+
+### Removing the display
+
+On a board without a display, or when you do not want it, delete everything from `# --- display: begin ---`
+to `# --- display: end ---`.
 
 ## Radio pin requirements
 
@@ -276,3 +436,4 @@ home_io_control:
 - [Configuration reference](configuration/index.md) — every `home_io_control:` key, including the
   pin names above
 - [LR1121 firmware update](lr1121-firmware.md) — updating the radio firmware on an LR1121 board
+- [Updating the bridge firmware](bridge-firmware-update.md) — updating a bridge from the hub

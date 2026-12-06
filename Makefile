@@ -183,9 +183,10 @@ fuzz-soft-phy: tools
 # or held-log switch or include a header that does (CLANG_TIDY_ONLY_FILES_WITH); the first build has the
 # switch off, so without it the code under IOHOME_FRAME_LOG is never analyzed.
 CLANG_TIDY_FRAME_LOG_CONFIG := config/tests/test-esp32-sx1262-fem.yaml
-# The third pass analyzes the bridge sources (IOHOME_BRIDLE) in a bridge build, which also has the frame log on, so
-# the trace's frame-log code is analyzed with them.
-CLANG_TIDY_BRIDLE_CONFIG := config/tests/test-esp32-bridle.yaml
+# The third pass analyzes the bridge sources (IOHOME_BRIDLE) and the bridge firmware update
+# (IOHOME_BRIDGE_FIRMWARE_UPDATE) in a bridge build that carries an image and has the frame log on, so the trace's
+# frame-log code and the update's controller and entities are analyzed with them.
+CLANG_TIDY_BRIDLE_CONFIG := config/tests/test-esp32-bridle-update.yaml
 # CI runs the default pass in two shards and the two switch passes in a job of their own (the `tidy` matrix in
 # ci.yml): every pass needs a firmware build for its compile database, so each job builds only what it analyzes.
 # One after the other, also under -j: the passes write the same compile database.
@@ -201,7 +202,7 @@ clang-tidy-switches:
 	@echo "Running clang-tidy on a frame-log build..."
 	@CLANG_TIDY_ONLY_FILES_WITH='IOHOME_FRAME_LOG|IOHOME_HELD_LOG' scripts/run-clang-tidy.sh $(CLANG_TIDY_FRAME_LOG_CONFIG)
 	@echo "Running clang-tidy on the Bridle sources in a frame-log build..."
-	@CLANG_TIDY_ONLY_FILES_WITH=IOHOME_BRIDLE scripts/run-clang-tidy.sh $(CLANG_TIDY_BRIDLE_CONFIG)
+	@CLANG_TIDY_ONLY_FILES_WITH='IOHOME_BRIDLE|IOHOME_BRIDGE_FIRMWARE_UPDATE' scripts/run-clang-tidy.sh $(CLANG_TIDY_BRIDLE_CONFIG)
 
 # Cross-language check: tuning parameter names must match between tuning.py and the C++ registry
 tuning-sync:
@@ -244,6 +245,7 @@ include-graph:
 # must match the single source of truth in config/boards/*.yaml -- see scripts/check-board-pinouts.py.
 board-pinout-sync:
 	@echo "Checking board pinout sync (docs <-> config/boards/)..."
+	@python3 scripts/check_board_pinouts_test.py
 	@python3 scripts/check-board-pinouts.py
 
 # Detects (and reports) config/tests/.esphome/build/<env>/ dirs with a stale or
@@ -285,6 +287,11 @@ slow-run-check:
 	@echo "Checking the slow-run lock..."
 	@python3 scripts/slow_run_test.py
 
+# The host test binary's link stamp: what make rebuilds when a test file is added or deleted. See scripts/makefile_link_stamp_test.py.
+makefile-link-check:
+	@echo "Checking that the host test binary follows its object list..."
+	@python3 scripts/makefile_link_stamp_test.py
+
 # Wipes config/tests/.esphome/build/<env>/ for every config/tests/test-*.yaml config (the ones
 # make clang-tidy / firmware-test / check build against), plus config/tests/.esphome/storage/
 # (per-config validated-YAML cache, keyed by config filename rather than device_name, so it's
@@ -320,7 +327,7 @@ clean-test-cache:
 FIRMWARE_TEST_GROUP_1 := test-esp32-arduino.yaml test-esp32-esp-idf-tuning.yaml
 FIRMWARE_TEST_GROUP_2 := test-esp32-bridle.yaml test-esp32-bridle-868.yaml test-esp32-esp-idf.yaml test-esp32-mqtt.yaml
 FIRMWARE_TEST_GROUP_3 := test-esp32-lr1121.yaml test-esp32-sx1262-fem-xy16p35.yaml test-esp32-sx1262-fem.yaml
-FIRMWARE_TEST_GROUP_4 := test-esp32c3-bridle-supermini.yaml test-esp32-mqtt-no-api.yaml
+FIRMWARE_TEST_GROUP_4 := test-esp32c3-bridle-supermini.yaml test-esp32-mqtt-no-api.yaml test-esp32-bridle-update.yaml
 FIRMWARE_TEST_GROUPS := $(FIRMWARE_TEST_GROUP_1) $(FIRMWARE_TEST_GROUP_2) $(FIRMWARE_TEST_GROUP_3) $(FIRMWARE_TEST_GROUP_4)
 FIRMWARE_TEST_EXCLUDED := test-esp32-lr1121-fwupdate.yaml
 
@@ -453,6 +460,7 @@ UNIT_TEST_DEFINES := $(API_DEFINES) \
 			 -DIOHOME_LR1121_FIRMWARE_UPDATE \
 			 -DIOHOME_LR1121_BOOTLOADER_UPDATE \
 			 -DIOHOME_BRIDLE \
+			 -DIOHOME_BRIDGE_FIRMWARE_UPDATE \
 			 -DIOHOME_HELD_LOG \
 			 -DIOHOME_HELD_LOG_LINES=$(HOST_HELD_LOG_LINES) \
 			 -DUSE_WIFI
@@ -547,20 +555,29 @@ HOST_SRCS := $(COMPONENT_SRCS) $(STUB_SRCS) $(TEST_SRCS)
 HOST_OBJS := $(patsubst %.cpp,$(HOST_OBJ_DIR)/%.o,$(HOST_SRCS))
 HOST_DEPS := $(HOST_OBJS:.o=.d)
 HOST_TEST_BIN := $(HOST_BUILD_DIR)/test_home_io_control
-# The variant's compile flags, rewritten only when they change. Every object depends on it, so a changed flag (another
-# HOST_HELD_LOG_LINES, say) rebuilds the whole tree instead of linking objects built with different values.
-HOST_FLAGS_STAMP := $(HOST_BUILD_DIR)/cxxflags
-
-$(HOST_FLAGS_STAMP): FORCE
+# A stamp is a file that holds a list and is rewritten only when the list changes, so what depends on it is remade when
+# the list changes and only then. Make alone compares times: a changed flag makes no object newer, and a source or test
+# file that leaves a binary's object list (deleted, renamed) makes nothing newer than the binary, so the old binary,
+# which still holds the removed tests, would run again. Each stamp names its list in a target-specific STAMP_LIST; this
+# one rule writes every stamp. Two per variant:
+# - the compile flags: every object depends on it, so a changed flag (another HOST_HELD_LOG_LINES, say) rebuilds the
+#   whole tree instead of linking objects built with different values;
+# - the objects the test binary links: the binary depends on it, so a changed list relinks it.
+%.stamp: FORCE
 	@mkdir -p $(dir $@)
-	@echo '$(HOST_CXXFLAGS) $(HOST_COMPONENT_FLAGS)' | cmp -s - $@ || echo '$(HOST_CXXFLAGS) $(HOST_COMPONENT_FLAGS)' > $@
+	@echo '$(STAMP_LIST)' | cmp -s - $@ || echo '$(STAMP_LIST)' > $@
+
+HOST_FLAGS_STAMP := $(HOST_BUILD_DIR)/cxxflags.stamp
+HOST_LINK_STAMP := $(HOST_TEST_BIN).objs.stamp
+$(HOST_FLAGS_STAMP): STAMP_LIST := $(HOST_CXXFLAGS) $(HOST_COMPONENT_FLAGS)
+$(HOST_LINK_STAMP): STAMP_LIST := $(HOST_OBJS)
 
 $(HOST_OBJ_DIR)/%.o: %.cpp $(HOST_FLAGS_STAMP)
 	@mkdir -p $(dir $@)
 	g++ $(HOST_CXXFLAGS) $(if $(filter components/%,$<),$(HOST_COMPONENT_FLAGS)) -MMD -MP -c $< -o $@
 
-$(HOST_TEST_BIN): $(HOST_OBJS)
-	g++ $(HOST_CXXFLAGS) $^ -lgtest -lgtest_main -pthread -o $@
+$(HOST_TEST_BIN): $(HOST_OBJS) $(HOST_LINK_STAMP)
+	g++ $(HOST_CXXFLAGS) $(HOST_OBJS) -lgtest -lgtest_main -pthread -o $@
 
 -include $(HOST_DEPS)
 
@@ -713,7 +730,8 @@ doxygen:
 #   corpus-citation-check -> corpus-citation-check
 #   key-material-scan   -> key-material-scan
 #   private-path-check  -> private-path-check
-lint: format-check yamllint clang-tidy tuning-sync yaml-emitter-sync include-graph stub-sync board-pinout-sync corpus-validate bridle-check bridle-session-check docs-link-check corpus-citation-check docs-prose-check key-material-scan private-path-check slow-run-check
+#   makefile-link-check -> makefile-link-check
+lint: format-check yamllint clang-tidy tuning-sync yaml-emitter-sync include-graph stub-sync board-pinout-sync corpus-validate bridle-check bridle-session-check docs-link-check corpus-citation-check docs-prose-check key-material-scan private-path-check slow-run-check makefile-link-check
 test: unit-test bridle-trace-check unit-test-asan py-test firmware-test
 check: lint test doxygen
 
@@ -729,7 +747,7 @@ test-unit: unit-test
 		docs-link-check corpus-citation-check \
 		include-graph stub-sync \
 		docs-prose-check \
-		key-material-scan private-path-check slow-run-check \
+		key-material-scan private-path-check slow-run-check makefile-link-check \
 		fullstack fullstack-build fullstack-bin fullstack-run bridle-sessions-regen \
 		fuzz-frame fuzz-soft-phy fuzz-bridle-codec fuzz-io2g4-unwrap bridle-check bridle-session-check bridle-trace-check bridle-gen tools \
 		firmware-test firmware-test-run firmware-test-group-1 firmware-test-group-2 firmware-test-group-3 firmware-test-group-4 firmware-test-groups-check firmware-test-minimum \

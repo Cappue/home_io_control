@@ -78,8 +78,15 @@ ActionRun run_action(const std::string &function, const std::string &value, Rig 
   return run;
 }
 
-/// The register's name in a function name: "set_comfort_setpoint" is the function of "comfort_setpoint".
-std::string register_name_of(const std::string &function) { return function.substr(function.find('_') + 1); }
+/// The register's name in a function name: "set_comfort_setpoint" is the function of "comfort_setpoint". A duration is
+/// set under the name of its setting and written to the register that counts the run down.
+std::string register_name_of(const std::string &function) {
+  if (function == "set_boost_duration")
+    return "boost_remaining";
+  if (function == "set_drying_duration")
+    return "drying_remaining";
+  return function.substr(function.find('_') + 1);
+}
 
 /// A value the action accepts and the frame it sends for it.
 struct Accepted {
@@ -147,6 +154,15 @@ TEST(HeatingControlPin, ATowelDryersCentralHeatingModeIsWrittenOnATowelDryer) {
     ASSERT_EQ(run.frames_sent, 1u) << value;
     EXPECT_EQ(run.payload, (std::vector<uint8_t>{0x0C, 0x61, 0x01, 0x53, byte}));
   }
+}
+
+TEST(HeatingControlPin, ACommandTheHubRefusesIsAnsweredAsNotSentAndNotAsUnacknowledged) {
+  // A towel dryer's duration is bounded by the maximum the dryer reported; none is stored here, so nothing goes out.
+  const ActionRun run = run_action("set_boost_duration", "30", Rig::TOWEL_DRYER);
+
+  EXPECT_FALSE(run.result.success);
+  EXPECT_EQ(run.result.message, "heating boost_remaining command not sent; the log says why");
+  EXPECT_EQ(run.frames_sent, 0u);
 }
 
 TEST(HeatingControlPin, ARegisterOfACapabilityIsRefusedOnAKindWithoutItAndNothingIsSent) {
@@ -292,7 +308,7 @@ TEST(HeatingControlPin, ARetiredNameSendsTheFrameOfItsReplacementAndNamesTheRepl
   };
   for (const Retired &c : retired) {
     const std::string sentence = std::string("heating_control function '") + c.old_name +
-                                 "' is deprecated and stops working after January 2027; use '" + c.new_name + "'";
+                                 "' is deprecated and stops working after June 2027; use '" + c.new_name + "'";
     const ActionRun run = run_action(c.old_name, c.value);
     EXPECT_TRUE(run.result.success) << c.old_name;
     EXPECT_EQ(run.payload, c.payload) << c.old_name;
@@ -399,10 +415,10 @@ TEST(HeatingControlPin, AnUnansweredRequestIsReportedAsNotAcknowledged) {
   EXPECT_FALSE(retired.success);
   EXPECT_EQ(retired.message,
             "device did not acknowledge the comfort_setpoint command; heating_control function 'set_temperature' is "
-            "deprecated and stops working after January 2027; use 'set_comfort_setpoint'");
+            "deprecated and stops working after June 2027; use 'set_comfort_setpoint'");
 }
 
-// === Writes the action reads back (ADR 0145) ===
+// === Writes the action reads back (ADR 0153) ===
 
 namespace {
 

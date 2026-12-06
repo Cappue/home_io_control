@@ -568,11 +568,38 @@ TEST(ProtoCommandsProbeBuilders, AtlanticHeatPumpOpensMatchTheCapturedTahomaPayl
   EXPECT_EQ(0, std::memcmp(frame.data, data, sizeof(data)));
 }
 
-TEST(ProtoCommandsProbeBuilders, AtlanticHeatPumpOpenRefusesAnOffsetNotSeenOnAir) {
+TEST(ProtoCommandsProbeBuilders, AtlanticBoilerRecipeOpensTheSameObjectsAtItsOwnOffsets) {
+  ASSERT_EQ(TRANSFER_RECIPE_ATLANTIC_BOILER, 31u) << "the row behind the heat pump's";
+  const TransferRecipe &recipe = TRANSFER_RECIPES[TRANSFER_RECIPE_ATLANTIC_BOILER];
+  EXPECT_EQ(recipe.opens.data(), TRANSFER_RECIPES[TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP].opens.data())
+      << "the same two opens as the heat pump's";
+  EXPECT_EQ(recipe.max_bytes, TRANSFER_BLOCK_SIZE) << "a table entry is 2 or 3 bytes";
+  EXPECT_TRUE(transfer_recipe_allows_offset(recipe, 0x018A)) << "zone temperature";
+  EXPECT_TRUE(transfer_recipe_allows_offset(recipe, 0x0104)) << "hot-water target";
+  EXPECT_FALSE(transfer_recipe_allows_offset(recipe, 0x0189)) << "the table, not its entry";
+  EXPECT_FALSE(transfer_recipe_allows_offset(recipe, 0x0023)) << "a heat pump offset";
+  EXPECT_TRUE(std::ranges::is_sorted(recipe.offsets));
+  EXPECT_EQ(std::ranges::adjacent_find(recipe.offsets), recipe.offsets.end()) << "no offset twice";
+}
+
+TEST(ProtoCommandsProbeBuilders, AtlanticBoilerOpensMatchTheCapturedPayload) {
+  const TransferRecipe &recipe = TRANSFER_RECIPES[TRANSFER_RECIPE_ATLANTIC_BOILER];
+  const uint8_t prepare[TRANSFER_OPEN_DATA_SIZE] = {0x08, 0x0C, 0x00, 0x10, 0x01, 0x01, 0x8A, 0x00, 0x00};
+  const uint8_t data[TRANSFER_OPEN_DATA_SIZE] = {0x08, 0x0C, 0x00, 0x10, 0x02, 0x01, 0x8A, 0x00, 0x00};
+  IoFrame frame{};
+  ASSERT_TRUE(create_transfer_open(frame, test::OWN_ID, test::DST_ID, recipe.opens[0].object, 0x018A, false));
+  ASSERT_EQ(frame.data_len, TRANSFER_OPEN_DATA_SIZE);
+  EXPECT_EQ(0, std::memcmp(frame.data, prepare, sizeof(prepare)));
+  ASSERT_TRUE(create_transfer_open(frame, test::OWN_ID, test::DST_ID, recipe.opens[1].object, 0x018A, false));
+  ASSERT_EQ(frame.data_len, TRANSFER_OPEN_DATA_SIZE);
+  EXPECT_EQ(0, std::memcmp(frame.data, data, sizeof(data)));
+}
+
+TEST(ProtoCommandsProbeBuilders, AtlanticOpenRefusesAnOffsetNotSeenOnAir) {
   IoFrame frame{};
   const TransferRecipe &recipe = TRANSFER_RECIPES[TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP];
   for (const TransferOpenStep &step : recipe.opens)
-    for (uint16_t offset : {0x0000, 0x0005, 0x0022, 0x0024, 0x018A, 0xFFFF}) {
+    for (uint16_t offset : {0x0000, 0x0005, 0x0022, 0x0024, 0x0090, 0xFFFF}) {
       EXPECT_FALSE(create_transfer_open(frame, test::OWN_ID, test::DST_ID, step.object, offset, false))
           << std::hex << step.object.id << " @" << offset;
     }
@@ -691,4 +718,47 @@ TEST(ProtoCommandsProbeBuilders, TransferReadCarriesExactlyHandleAndChunk) {
   EXPECT_EQ(frame.data_len, TRANSFER_READ_REQ_DATA_SIZE);
   EXPECT_EQ(frame.data[1], 0x00);
   EXPECT_EQ(frame.data[2], 0x00);
+}
+
+// --- create_priority_level_request(): the request a real gateway sent (issue #27) ---
+
+TEST(ProtoCommandsProbeBuilders, PriorityLevelRequestMatchesCapturedRequestAtLevelFour) {
+  // The capture holds the level 4 request (the level 2 one is not kept, same shape), from a gateway to an
+  // always-alive screen: ctrl1 clear, one data byte.
+  expect_builder_matches_capture("somfy_awning_exchange_priority_level_sx1276", 0,
+                                 [](IoFrame &f, const uint8_t *own, const uint8_t *dst) {
+                                   return create_priority_level_request(f, own, dst, /*low_power=*/false, 4);
+                                 });
+}
+
+TEST(ProtoCommandsProbeBuilders, PriorityLevelRequestLevelTwoDiffersFromTheCapturedOnlyInTheDataByte) {
+  IoFrame level_two{};
+  IoFrame level_four{};
+  ASSERT_TRUE(create_priority_level_request(level_two, test::OWN_ID, test::DST_ID, false, 2));
+  ASSERT_TRUE(create_priority_level_request(level_four, test::OWN_ID, test::DST_ID, false, 4));
+  EXPECT_EQ(level_two.cmd, CMD_PRIORITY_LEVEL_REQ);
+  ASSERT_EQ(level_two.data_len, 1);
+  EXPECT_EQ(level_two.data[0], 2);
+
+  // On the wire the two frames differ only in their last byte, the data byte the capture shows as 04.
+  uint8_t two_bytes[64] = {0};
+  uint8_t four_bytes[64] = {0};
+  const uint8_t two_len = serialize(level_two, two_bytes, sizeof(two_bytes));
+  const uint8_t four_len = serialize(level_four, four_bytes, sizeof(four_bytes));
+  ASSERT_EQ(two_len, four_len);
+  ASSERT_GE(two_len, 2U);
+  EXPECT_EQ(0, std::memcmp(two_bytes, four_bytes, two_len - 1U));
+  EXPECT_EQ(two_bytes[two_len - 1U], 0x02);
+  EXPECT_EQ(four_bytes[four_len - 1U], 0x04);
+}
+
+TEST(ProtoCommandsProbeBuilders, PriorityLevelRequestLowPowerFlagFollowsTheArgumentAndLevelEightIsRefused) {
+  IoFrame mains{};
+  IoFrame low_power{};
+  ASSERT_TRUE(create_priority_level_request(mains, test::OWN_ID, test::DST_ID, false, 7));
+  ASSERT_TRUE(create_priority_level_request(low_power, test::OWN_ID, test::DST_ID, true, 7));
+  EXPECT_EQ(mains.ctrl1 & CTRL1_LOW_POWER, 0);
+  EXPECT_NE(low_power.ctrl1 & CTRL1_LOW_POWER, 0);
+  IoFrame refused{};
+  EXPECT_FALSE(create_priority_level_request(refused, test::OWN_ID, test::DST_ID, false, 8));
 }

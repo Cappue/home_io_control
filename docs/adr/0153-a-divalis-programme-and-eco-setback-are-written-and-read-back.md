@@ -1,6 +1,6 @@
-# ADR 0145: A Divali's weekly programme and eco setback are written and read back
+# ADR 0153: A Divali's weekly programme and eco setback are written and read back
 
-<!-- doxygen-label: adr0145 -->
+<!-- doxygen-label: adr0153 -->
 
 **Status:** Accepted, amends [ADR 0054](0054-heaters-are-read-back-over-the-private-register-protocol.md) and [ADR 0105](0105-every-device-value-write-is-judged-by-one-rule-per-register.md) · **Recorded:** 2026-12
 

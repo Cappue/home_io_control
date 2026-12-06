@@ -40,7 +40,8 @@ Host tests live in one directory per layer: `tests/proto/`, `tests/radio/`, `tes
 `tests/platform/`, `tests/oneway/` and `tests/tuning/` test that layer's code; `tests/corpus/` replays
 the golden-frame corpus, `tests/sync/` checks that C++ and Python tables agree, and `tests/harness/`
 tests the host stubs themselves. The doubles the suites share are in `tests/support/` (a hub-free `HeaterController` fixture, the hub port doubles, timed replay, a log capture that counts the lines a call logs) and `tests/stubs/` (scripted SPI, the software-PHY test driver); `tests/include/` holds the ESPHome header stubs. Put a new `*_test.cpp` in the directory of the code it tests; the
-Makefile finds it there. Any compiler warning fails the host build.
+Makefile finds it there. Any compiler warning fails the host build. Adding, deleting or renaming a test file, or
+changing a compiler flag, makes the next `make unit-test` relink or rebuild by itself; `make clean-host` is not needed.
 
 `make unit-test` runs three binaries, each in its own object tree under `build/host/`: the whole suite, the
 frame-log binary and a build without the native API. The frame-log binary is built with `-DIOHOME_FRAME_LOG` and the
@@ -52,7 +53,7 @@ the code, read the line through `test::LogCapture` in text mode, and the Makefil
 joins runs whole in that binary.
 
 `tests/fullstack/` is the exception: its tests need a Bridle simulator, a program that speaks the
-[simulator control channel](https://github.com/laberning/bridle/blob/bridle-v0.10.0/SPECIFICATION.md#111-simulator-control-channel)
+[simulator control channel](https://github.com/laberning/bridle/blob/bridle-v0.11.0/SPECIFICATION.md#111-simulator-control-channel)
 of the Bridle specification and has an 802.15.4 radio. `make fullstack` builds and runs them against the
 simulator that `BRIDLE_SIM` names, and `make unit-test` does not build them.
 
@@ -200,7 +201,8 @@ One of the builds they use is 868 MHz through a co-processor: an ESP32-C3 SuperM
 co-processor that carries an SX1262
 ([boards/esp32c3-supermini-868.yaml](https://github.com/laberning/home_io_control/blob/main/config/boards/esp32c3-supermini-868.yaml),
 [ADR 0048](adr/0048-io-868-over-bridle.md)). It exists for testing and development. On a bench its transmissions
-decode on a Heltec V3 and it receives the V3's frames, but no io-homecontrol device has answered through it. A user
+decode on a Heltec V3 and it receives the V3's frames, and a Somfy Izymo dimmer and a Somfy Sunea io awning have
+answered through it ([ADR 0148](adr/0148-real-devices-answer-through-the-868-mhz-bridge.md)). A user
 with 868 MHz devices takes a board from [Hardware for 868 MHz](hardware.md).
 
 | Config (`make compile-…`) | What it is |

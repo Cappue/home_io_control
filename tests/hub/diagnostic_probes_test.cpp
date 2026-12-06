@@ -131,7 +131,8 @@ TEST(HubManagement, ProbeDeviceRejectsUnknownProbeName) {
             "unknown probe \"unknown4a\" (expected private_fn, private_fn_sub, status_ext, status_ext_fn6, "
             "status_ext_fn9, get_info1, get_info2, general_info3, private2, private2_short, status_mp_fp, "
             "status_fp_high, limitation, "
-            "subscribe_event, unsubscribe_event, read_object, register_00, register_01, or execute_priority)");
+            "subscribe_event, unsubscribe_event, read_object, register_00, register_01, execute_priority, or "
+            "priority_level)");
   EXPECT_FALSE(result.terminal_refusal) << "an unrecognized probe name is validated up front by probe_sweep(), "
                                            "not by looping until this flag stops it";
 }
@@ -203,6 +204,48 @@ TEST(HubManagement, ProbeDeviceReportsDecodedLimitationReplyBesideRawHex) {
                             "originator=rain_sensor(0x02) time=0x1D (900 s)");
   EXPECT_NE(result.message.find("(LIMITATION_STATUS_RESP) hex="), std::string::npos) << result.message;
   EXPECT_NE(result.message.find("[" + result.decoded + "]"), std::string::npos) << result.message;
+}
+
+namespace {
+/// A CMD_PRIVATE2_RESP from the probe device to `dst` carrying `data`.
+IoFrame make_stored_position_reply(const uint8_t dst[3], std::initializer_list<uint8_t> data) {
+  IoFrame frame{};
+  init_frame(frame, true, false, true, false);
+  set_dst(frame, dst);
+  set_src(frame, PROBE_DEVICE_NODE_ID);
+  const std::vector<uint8_t> payload(data);
+  set_cmd(frame, CMD_PRIVATE2_RESP, payload.data(), payload.size());
+  return frame;
+}
+}  // namespace
+
+TEST(HubManagement, ProbeDeviceReportsTheDecodedStoredPositionBesideRawHex) {
+  // somfy_awning_probe_private2_short_favorite_sx1262: 05 48 78 00 00
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  component.set_diagnostic_probes_enabled(true);
+  radio.queue_rx(frame_to_packet(make_stored_position_reply(component.node_id_, {0x05, 0x48, 0x78, 0x00, 0x00})));
+
+  const auto result = component.management_actions_.probe_device("ABC123", "private2_short", "0");
+  ASSERT_TRUE(result.success) << result.message;
+  EXPECT_EQ(result.response_cmd, CMD_PRIVATE2_RESP);
+  EXPECT_EQ(result.decoded, "result 0, state done, stored position 36.2 % (IO scale, 0 % = open)");
+  EXPECT_NE(result.message.find("(PRIVATE2_RESP) hex="), std::string::npos) << result.message;
+  EXPECT_NE(result.message.find("[" + result.decoded + "]"), std::string::npos) << result.message;
+}
+
+TEST(HubManagement, ProbeDeviceReportsAStoredPositionAnswerWithNoValue) {
+  // somfy_awning_probe_private2_short_index7_sx1262: 6D D4 00 00 00
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  component.set_diagnostic_probes_enabled(true);
+  radio.queue_rx(frame_to_packet(make_stored_position_reply(component.node_id_, {0x6D, 0xD4, 0x00, 0x00, 0x00})));
+
+  const auto result = component.management_actions_.probe_device("ABC123", "private2_short", "0");
+  ASSERT_TRUE(result.success) << result.message;
+  EXPECT_EQ(result.decoded, "result 13 ALIAS_INCOHERENCE, state done, no stored value");
 }
 
 TEST(HubManagement, ProbeDeviceNonLimitationReplyHasNoDecodedText) {
@@ -615,7 +658,8 @@ TEST(HubManagement, ProbeSweepRejectsUnknownProbeNameWithoutLooping) {
             "unknown probe \"unknown4a\" (expected private_fn, private_fn_sub, status_ext, status_ext_fn6, "
             "status_ext_fn9, get_info1, get_info2, general_info3, private2, private2_short, status_mp_fp, "
             "status_fp_high, limitation, "
-            "subscribe_event, unsubscribe_event, read_object, register_00, register_01, or execute_priority)");
+            "subscribe_event, unsubscribe_event, read_object, register_00, register_01, execute_priority, or "
+            "priority_level)");
   EXPECT_EQ(result.message.find("index="), std::string::npos)
       << "an invalid probe name must not enter the per-index loop at all: " << result.message;
 }
@@ -1329,16 +1373,19 @@ TEST(HubManagement, ReadObjectIsGatedLikeEveryProbeAndIndexBounded) {
     MockRadio radio;
     setup_component(component, radio);
     component.set_diagnostic_probes_enabled(true);
-    EXPECT_FALSE(component.management_actions_.probe_device("ABC123", "read_object", "31").success);
+    EXPECT_FALSE(component.management_actions_.probe_device("ABC123", "read_object", "32").success);
     EXPECT_FALSE(component.management_actions_.probe_device("ABC123", "read_object", "0x8100").success);
-    EXPECT_EQ(component.management_actions_.probe_device("ABC123", "read_object", "31").message,
+    EXPECT_EQ(component.management_actions_.probe_device("ABC123", "read_object", "32").message,
               "probe \"read_object\" takes index 0 (actuator capacity 0x8100), 1 (actuator state 0x8103), 2 (name "
-              "record 0x8003), 3 (general info 1, 0x8001), 4 (general info 2, 0x8002), 5 to 29 (further objects) or "
-              "30 (Atlantic heat pump entry, with an offset), see the diagnostic probes documentation");
-    // Row 30 reads at a listed offset only: without one it is refused before anything is sent.
+              "record 0x8003), 3 (general info 1, 0x8001), 4 (general info 2, 0x8002), 5 to 29 (further objects), "
+              "30 (Atlantic heat pump entry, with an offset) or 31 (Atlantic boiler entry, with an offset), see the "
+              "diagnostic probes documentation");
+    // Rows 30 and 31 read at a listed offset only: without one they are refused before anything is sent.
     EXPECT_EQ(component.management_actions_.probe_device("ABC123", "read_object", "30")
                   .message.rfind("read_object index 30 takes one of the offsets 0x0001 0x0002", 0),
               0u);
+    EXPECT_EQ(component.management_actions_.probe_device("ABC123", "read_object", "31").message,
+              "read_object index 31 takes one of the offsets 0x002F 0x0089 0x009A 0x00F1 0x0101 0x0102 0x0104 0x018A");
     EXPECT_EQ(component.management_actions_.probe_sweep("ABC123", "read_object", "0", "2").message,
               "a read_object sweep walks the offsets of one row: first_index and last_index must name the same row "
               "(<row>:<first offset> and <row>:<last offset>)");
@@ -1729,4 +1776,118 @@ TEST(HubManagement, ProbeSweepRefusesExecutePriority) {
   EXPECT_FALSE(result.success);
   EXPECT_EQ(result.message, "probe \"execute_priority\" cannot be swept; use probe_device");
   EXPECT_TRUE(radio.get_sent_data().empty());
+}
+
+// --- priority_level: a priority-level request (0x19) with the level as its one data byte ---
+
+namespace {
+
+/// A reply from the probed device to a priority-level request. The bytes are made up for the test: no answer to this
+/// request has been captured, so this is not a real or expected layout.
+IoFrame make_made_up_priority_level_reply(const uint8_t dst[3]) {
+  IoFrame frame{};
+  init_frame(frame, true, false, true, false);
+  set_dst(frame, dst);
+  set_src(frame, PROBE_DEVICE_NODE_ID);
+  const uint8_t made_up_payload[2] = {0x11, 0x22};
+  set_cmd(frame, CMD_PRIORITY_LEVEL_RESP, made_up_payload, sizeof(made_up_payload));
+  return frame;
+}
+
+}  // namespace
+
+TEST(HubManagement, ProbeDevicePriorityLevelSendsTheLevelAndReportsAnyReplyRaw) {
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  component.set_diagnostic_probes_enabled(true);
+  radio.queue_rx(frame_to_packet(make_made_up_priority_level_reply(component.node_id_)));
+
+  const auto result = component.management_actions_.probe_device("ABC123", "priority_level", "7");
+  ASSERT_TRUE(result.success) << result.message;
+  ASSERT_FALSE(radio.get_sent_data().empty());
+  const auto sent = sent_frame_bytes(radio, 0);
+  ASSERT_GE(sent.size(), 2U);
+  EXPECT_EQ(sent[sent.size() - 2], CMD_PRIORITY_LEVEL_REQ);
+  EXPECT_EQ(sent[sent.size() - 1], 0x07) << "the index is the one data byte";
+  EXPECT_EQ(result.response_cmd, CMD_PRIORITY_LEVEL_RESP);
+  EXPECT_NE(result.response_hex.find("11 22"), std::string::npos) << result.response_hex;
+  EXPECT_TRUE(result.decoded.empty()) << "the answer is not decoded";
+}
+
+TEST(HubManagement, ProbeDevicePriorityLevelNamesAnErrorAnswer) {
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  component.set_diagnostic_probes_enabled(true);
+  radio.queue_rx(frame_to_packet(make_error_response(component.node_id_, RESULT_COMMAND_UNKNOWN)));
+
+  const auto result = component.management_actions_.probe_device("ABC123", "priority_level", "2");
+  ASSERT_TRUE(result.success) << result.message;
+  EXPECT_EQ(result.response_cmd, CMD_ERROR_RESP);
+  EXPECT_NE(result.message.find("COMMAND_UNKNOWN"), std::string::npos) << result.message;
+}
+
+TEST(HubManagement, ProbeDevicePriorityLevelReportsSilence) {
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  component.set_diagnostic_probes_enabled(true);
+
+  const auto result = component.management_actions_.probe_device("ABC123", "priority_level", "2");
+  EXPECT_FALSE(result.success);
+  EXPECT_NE(result.message.find("no reply"), std::string::npos) << result.message;
+}
+
+TEST(HubManagement, ProbeDevicePriorityLevelRejectsProtectionLevelsAndOutOfRangeWithoutTransmitting) {
+  for (const char *index : {"0", "1", "8"}) {
+    SCOPED_TRACE(index);
+    TestableManagementComponent component;
+    MockRadio radio;
+    setup_component(component, radio);
+    component.set_diagnostic_probes_enabled(true);
+
+    const auto result = component.management_actions_.probe_device("ABC123", "priority_level", index);
+    EXPECT_FALSE(result.success);
+    EXPECT_EQ(result.message, "probe \"priority_level\" takes priority level 2 (user_high) to 7 (auto_default); "
+                              "0 and 1 are protection levels");
+    EXPECT_TRUE(radio.get_sent_data().empty());
+  }
+}
+
+TEST(HubManagement, ProbeSweepRefusesPriorityLevel) {
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  component.set_diagnostic_probes_enabled(true);
+
+  const auto result = component.management_actions_.probe_sweep("ABC123", "priority_level", "2", "7");
+  EXPECT_FALSE(result.success);
+  EXPECT_EQ(result.message, "probe \"priority_level\" cannot be swept; use probe_device");
+  EXPECT_TRUE(radio.get_sent_data().empty());
+}
+
+TEST(HubManagement, ProbeDevicePriorityLevelAnswerNeverUpdatesTheDeviceRecord) {
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  component.set_diagnostic_probes_enabled(true);
+  auto *dev = component.get_device("ABC123");
+  ASSERT_NE(dev, nullptr);
+  dev->position = 42.0F;
+  dev->target = 42.0F;
+  dev->is_stopped = true;
+  dev->limited_by_rain = false;
+  const AutomationLock had_lock = dev->automation_lock;
+  const uint8_t had_result_code = dev->last_result_code;
+  radio.queue_rx(frame_to_packet(make_made_up_priority_level_reply(component.node_id_)));
+
+  ASSERT_TRUE(component.management_actions_.probe_device("ABC123", "priority_level", "7").success);
+
+  EXPECT_FLOAT_EQ(dev->position, 42.0F);
+  EXPECT_FLOAT_EQ(dev->target, 42.0F);
+  EXPECT_TRUE(dev->is_stopped);
+  EXPECT_FALSE(dev->limited_by_rain);
+  EXPECT_EQ(dev->automation_lock, had_lock);
+  EXPECT_EQ(dev->last_result_code, had_result_code);
 }

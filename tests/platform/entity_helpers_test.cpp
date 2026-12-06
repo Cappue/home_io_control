@@ -179,6 +179,60 @@ TEST(EntityHelpers, DescribeLimitationReplyReportsUnexpectedLength) {
             "limitation (assumed layout): unexpected length 3");
 }
 
+TEST(EntityHelpers, DescribeStoredPositionReplyRendersAStoredPosition) {
+  EXPECT_EQ(detail::describe_stored_position_reply(
+                test::make_payload_frame(CMD_PRIVATE2_RESP, {0x05, 0x48, 0x78, 0x00, 0x00})),
+            "result 0, state done, stored position 36.2 % (IO scale, 0 % = open)");
+}
+
+TEST(EntityHelpers, DescribeStoredPositionReplyRendersTheClearValueAsAClearedFavorite) {
+  // somfy_awning_probe_private2_short_favorite_after_clear_sx1262
+  EXPECT_EQ(detail::describe_stored_position_reply(
+                test::make_payload_frame(CMD_PRIVATE2_RESP, {0x05, 0xD1, 0x00, 0x00, 0x00})),
+            "result 0, state done, favorite position cleared");
+}
+
+TEST(EntityHelpers, FormatStoredPositionReplyShowsTheClearValueAsClearedOnACoversScaleToo) {
+  StoredPositionReply reply;
+  ASSERT_TRUE(
+      decode_stored_position_reply(test::make_payload_frame(CMD_PRIVATE2_RESP, {0x05, 0xD1, 0x00, 0x00, 0x00}), reply));
+  EXPECT_EQ(detail::format_stored_position_reply(reply, detail::CoverScale{.inverted = true}),
+            "result 0, state done, favorite position cleared");
+}
+
+TEST(EntityHelpers, DescribeStoredPositionReplyKeepsAnotherSelectorValueAsASelector) {
+  EXPECT_EQ(detail::describe_stored_position_reply(
+                test::make_payload_frame(CMD_PRIVATE2_RESP, {0x05, 0xD1, 0x01, 0x00, 0x00})),
+            "result 0, state done, stored position selector 0xD101");
+}
+
+TEST(EntityHelpers, DescribeStoredPositionReplyRendersNoValueWithTheResultCodeName) {
+  EXPECT_EQ(detail::describe_stored_position_reply(
+                test::make_payload_frame(CMD_PRIVATE2_RESP, {0x6D, 0xD4, 0x00, 0x00, 0x00})),
+            "result 13 ALIAS_INCOHERENCE, state done, no stored value");
+}
+
+TEST(EntityHelpers, DescribeStoredPositionReplyRendersTheLongFormsFunctionalParameter) {
+  EXPECT_EQ(detail::describe_stored_position_reply(
+                test::make_payload_frame(CMD_PRIVATE2_RESP, {0x05, 0xD4, 0x00, 0x80, 0xC8, 0x00, 0x00})),
+            "result 0, state done, no stored value, FP1 = 100.0 % (IO scale, 0 % = open)");
+}
+
+TEST(EntityHelpers, FormatStoredPositionReplyUsesTheCoversScaleWhenGiven) {
+  StoredPositionReply reply;
+  ASSERT_TRUE(
+      decode_stored_position_reply(test::make_payload_frame(CMD_PRIVATE2_RESP, {0x05, 0x66, 0x00, 0x00, 0x00}), reply));
+  EXPECT_EQ(detail::format_stored_position_reply(reply, detail::CoverScale{.inverted = false}),
+            "result 0, state done, stored position 49.0 %");
+  EXPECT_EQ(detail::format_stored_position_reply(reply, detail::CoverScale{.inverted = true}),
+            "result 0, state done, stored position 51.0 %");
+}
+
+TEST(EntityHelpers, DescribeStoredPositionReplyReportsAnUndecodableAnswer) {
+  EXPECT_EQ(detail::describe_stored_position_reply(test::make_payload_frame(CMD_PRIVATE2_RESP, {0x05, 0x48})),
+            "stored position answer: unexpected payload");
+}
+
 TEST(EntityHelpers, LimitationValueShowsSelectorsAndFractionsHonestly) {
   EXPECT_EQ(detail::format_limitation_value(0xD801), "selector (D8 01)")
       << "a selector must never read as a percentage";

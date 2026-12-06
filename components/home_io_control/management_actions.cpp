@@ -43,7 +43,7 @@ namespace {
 /// Highest `position` an action takes: Home Assistant's fully open.
 constexpr uint8_t ACTION_POSITION_MAX = 100;
 /// Until when the retired `heating_control` function names work (ADR 0109).
-constexpr const char *HEATING_DEPRECATION_END = "January 2027";
+constexpr const char *HEATING_DEPRECATION_END = "June 2027";
 constexpr size_t UNEXPECTED_RESPONSE_MESSAGE_BUFFER_SIZE = 64;
 constexpr size_t HEATING_RANGE_MESSAGE_BUFFER_SIZE = 64;
 
@@ -77,16 +77,16 @@ static std::string heating_refusal_message(DeviceRegister fn, ValueCodec codec) 
   const std::string label = heating_action_value_label(fn);
   if (codec == ValueCodec::BINARY)
     return label + " must be 'on' or 'off'";
-  if (codec == ValueCodec::FIRST_BYTE_OF_PAIR) {
+  if (codec == ValueCodec::BOUNDED_BYTE) {
+    // A byte with a range of its own is whole minutes (a towel dryer's duration); without one it is the mode.
     const std::optional<ValueRange> minutes = heating_write_range(fn);
+    if (!minutes)
+      return label + " must be one of " + heating_writable_mode_names();
     std::array<char, HEATING_RANGE_MESSAGE_BUFFER_SIZE> buffer{};
     std::snprintf(buffer.data(), buffer.size(), " must be a whole number of minutes from %.0f to %.0f",
-                  static_cast<double>(minutes ? minutes->min : 0.0F),
-                  static_cast<double>(minutes ? minutes->max : 0.0F));
+                  static_cast<double>(minutes->min), static_cast<double>(minutes->max));
     return label + buffer.data();
   }
-  if (codec == ValueCodec::BOUNDED_BYTE)
-    return label + " must be one of " + heating_writable_mode_names();
   const std::optional<ValueRange> range = heating_write_range(fn);
   if (!range)
     return label + " is not accepted";
@@ -106,8 +106,9 @@ static std::string heating_refusal_message(DeviceRegister fn, ValueCodec codec) 
 ///
 /// Every action argument is a string, so this
 /// turns the value text into the float encode_heating_payload() expects, by the register's codec: a number of
-/// degrees for the tenths registers, `on` / `off` for a flag, a mode word for the mode register (an enumerated
-/// byte: the only one the action offers). A function that takes no value (a read) ignores the text. The register's
+/// degrees for the tenths registers, `on` / `off` for a flag, a number of minutes for a bounded byte with a range of
+/// its own (a towel dryer's duration), and a mode word for the mode register (the only enumerated byte the action
+/// offers). A function that takes no value (a read) ignores the text. The register's
 /// rule (heating_write_accepts()) decides what is refused, so no bound or list lives here. On a malformed or refused
 /// value it fills `error` with a caller-facing message and returns false rather than coercing. Kept next to the
 /// action because the climate entity receives typed enums from Home Assistant and needs no string parsing.
@@ -133,15 +134,6 @@ static bool parse_heating_value(DeviceRegister fn, const std::string &value, flo
       }
       parsed = true;
       break;
-    case ValueCodec::FIRST_BYTE_OF_PAIR:
-      // A duration in whole minutes. The register is written with the limit the device reported, which only the hub
-      // knows when it sends (the device's record): here the value is judged by the row's own range, as for any limit.
-      if (!parse_heating_number(text, value_out)) {
-        error = std::string(heating_action_value_label(fn)) + " must be a number of minutes";
-        return false;
-      }
-      parsed = true;
-      break;
     case ValueCodec::BINARY: {
       const std::string word = normalize_lower_argument(text);
       parsed = word == "on" || word == "off";
@@ -149,7 +141,14 @@ static bool parse_heating_value(DeviceRegister fn, const std::string &value, flo
       break;
     }
     case ValueCodec::BOUNDED_BYTE:
-      if (const std::optional<HeatingMode> mode = heating_mode_from_name(normalize_lower_argument(text))) {
+      if (heating_write_range(fn)) {
+        // A duration in whole minutes: the row's range judges it below.
+        if (!parse_heating_number(text, value_out)) {
+          error = std::string(heating_action_value_label(fn)) + " must be a number of minutes";
+          return false;
+        }
+        parsed = true;
+      } else if (const std::optional<HeatingMode> mode = heating_mode_from_name(normalize_lower_argument(text))) {
         value_out = static_cast<float>(*mode);
         parsed = true;
       }
@@ -157,9 +156,8 @@ static bool parse_heating_value(DeviceRegister fn, const std::string &value, flo
     default:
       break;  // no other codec is a function of the action
   }
-  // A register with a limit of its own is judged against the highest limit a byte holds here; the device's own limit is
-  // judged when the write is sent.
-  if (parsed && heating_write_accepts(fn, value_out, VALUE_BYTE_MAX))
+  // The maximum a device reported for a duration is judged when the write is sent.
+  if (parsed && heating_write_accepts(fn, value_out))
     return true;
   error = heating_refusal_message(fn, codec);
   return false;
@@ -279,6 +277,10 @@ void ManagementActions::build_table_() {
        {"device_id", "position"},
        false,  // a real user feature, gated by documentation not by diagnostic_probes:
        [this](const ManagementArgs &a) { return this->set_favorite_position(a[0], a[1]); }},
+      {MANAGEMENT_ACTION_CLEAR_FAVORITE_POSITION,
+       {"device_id"},
+       false,  // a real user feature, gated by documentation not by diagnostic_probes:
+       [this](const ManagementArgs &a) { return this->clear_favorite_position(a[0]); }},
       {MANAGEMENT_ACTION_PROBE_DEVICE,
        {"device_id", "probe", "index"},
        true,
@@ -524,6 +526,21 @@ ManagementActionResult ManagementActions::set_favorite_position(const std::strin
   return result;
 }
 
+ManagementActionResult ManagementActions::clear_favorite_position(const std::string &device_id) {
+  ManagementActionResult result;
+  if (resolve_device_(MANAGEMENT_ACTION_CLEAR_FAVORITE_POSITION, device_id, result) == nullptr)
+    return result;
+
+  if (!hub_.queue_clear_favorite_position(result.device_id)) {
+    result.message = "device is not a cover with a favorite position";
+    return result;
+  }
+
+  result.success = true;
+  result.message = "favorite position clear queued";
+  return result;
+}
+
 ManagementActionResult ManagementActions::force_open_device(const std::string &device_id) {
   ManagementActionResult result;
   auto *dev = resolve_device_(MANAGEMENT_ACTION_FORCE_OPEN_DEVICE, device_id, result);
@@ -539,8 +556,7 @@ ManagementActionResult ManagementActions::force_open_device(const std::string &d
 
   result.success = true;
   result.message =
-      "force open queued (elevated-priority open; wind/rain lock bypass unconfirmed; movement result arrives via "
-      "cover state)";
+      "force open queued at elevated priority; the device's own protection may still hold it back, see the cover state";
   return result;
 }
 
@@ -564,7 +580,7 @@ ManagementActionResult ManagementActions::heating_control(const std::string &dev
   if (dev == nullptr)
     return result;
 
-  // The programme is not one register: its function has its own path (ADR 0145).
+  // The programme is not one register: its function has its own path (ADR 0153).
   if (normalize_lower_argument(function) == PROGRAMME_DAY_FUNCTION) {
     this->run_programme_day_(*dev, value, result);
     return result;
@@ -637,11 +653,21 @@ void ManagementActions::run_heating_function_(const IoDevice &dev, DeviceRegiste
   // paths share the hub's exchange helper, and a CMD_ERROR_RESP is recorded on the device record by it.
   float read_value = 0.0F;
   const bool read_with_value = device_register_action_shows_value(fn);
-  const bool acknowledged = this->call_hub_([&] {
-    return read_with_value ? hub_.read_heating_register(result.device_id, fn, &read_value, EXCHANGE_RETRY_COUNT)
-                           : hub_.write_heating_register(result.device_id, fn, encoded_value);
-  });
-  if (!acknowledged) {
+  // A write tells a command that was refused (nothing sent, and the controller has logged why) from one that went
+  // out and was not answered; a read has only the second.
+  HeaterWriteStepResult sent = HeaterWriteStepResult::ACCEPTED;
+  if (read_with_value) {
+    const bool answered = this->call_hub_(
+        [&] { return hub_.read_heating_register(result.device_id, fn, &read_value, EXCHANGE_RETRY_COUNT); });
+    sent = answered ? HeaterWriteStepResult::ACCEPTED : HeaterWriteStepResult::NOT_ACKNOWLEDGED;
+  } else {
+    sent = this->call_hub_([&] { return hub_.write_heating_register(result.device_id, fn, encoded_value); });
+  }
+  if (sent == HeaterWriteStepResult::NOT_SENT) {
+    result.message = std::string("heating ") + device_register_name(fn) + " command not sent; the log says why";
+    return;
+  }
+  if (sent == HeaterWriteStepResult::NOT_ACKNOWLEDGED) {
     result.message = std::string("device did not acknowledge the ") + device_register_name(fn) + " command";
     if (const auto *updated = registry_.get(result.device_id);
         updated != nullptr && updated->last_result_code != 0 &&

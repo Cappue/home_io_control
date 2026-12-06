@@ -28,9 +28,9 @@
 /// (0x0136), its temporary state (boost or drying, 0x013E), its working rate (0x0126), the temperature
 /// it holds right now (0x0137) and its eco setback (0x0104). They have been read on two units in every
 /// state (tests/corpus/captures/probe/atlantic_adelis_probe_*.yaml); writing 0x0136 and 0x013E is
-/// confirmed against the display, the others are read-only. The boost duration (0x013B) and the drying duration
-/// (0x013D) are written as the new duration then the maximum the dryer last reported; no dryer has been written them
-/// yet.
+/// confirmed against the display, the others are read-only. A boost or drying duration is written as one byte of
+/// minutes to the register the run counts down in (0x013A, 0x013C), bounded by the maximum the dryer reports with
+/// the duration of the last run (0x013B, 0x013D); what a dryer does with it is not confirmed yet.
 ///
 /// A Sauter Hekla heater adds a night light: on/off in register 0x0144 (`01` / `00`, read on a heater
 /// with the light on and off, and written as `0C 61 01 44 <value>` by the heater's own Cozytouch
@@ -85,7 +85,7 @@ enum class DeviceRegister : uint8_t {
                                ///< \todo Confirm on a second towel dryer (the reads so far are from one unit).
   ECO_SETBACK,                 ///< Register 0x0104, read/write: how far below the comfort setpoint an eco period heats,
                                ///< tenths of a kelvin (a towel dryer's, an Atlantic Divali's). Written and read back by
-                               ///< `set_eco_setback` (ADR 0145): 2.0 to 9.0 in steps of 0.5, the range and step a
+                               ///< `set_eco_setback` (ADR 0153): 2.0 to 9.0 in steps of 0.5, the range and step a
                                ///< Divali's display offers. Read on two Divali radiators as their displays showed it.
                                ///< \todo Confirm a write on hardware.
   NIGHT_LIGHT,                 ///< Register 0x0144, read/write: a heater's night light on (1) or off (0).
@@ -137,35 +137,40 @@ enum class DeviceRegister : uint8_t {
                            ///< Sauter Alutu towel dryer (issue #262).
                            ///< \todo Experimental except on the Sauter Tahual, Hekla and Alutu: compare with the
                            ///<       display on an EMOTION 3 H, an Adelis and a Symphonik.
-  BOOST_REMAINING,         ///< Register 0x013A, read-only: the minutes left of a running boost, rounded up; one
+  BOOST_REMAINING,         ///< Register 0x013A, read/write: the minutes left of a running boost, rounded up; one
                            ///< byte. Read on an Atlantic Adelis during a one-hour boost: `3C` (60) a moment
                            ///< after the start and `37` (55) five minutes later, matching the display's
                            ///< countdown (issue #202, corpus `atlantic_adelis_probe_boost_remaining`). A second
                            ///< unit read `1C` (28) during a boost, and `00` was read during a drying run; no
                            ///< read while nothing runs exists, so the hub reads it during a boost only.
                            ///< The time left of a boost is reported to count down on a Sauter Alutu (issue #262).
-  BOOST_DURATION,          ///< Register 0x013B, read/write: the boost duration set on the panel, minutes. Two
-                           ///< bytes, the duration then the panel's maximum: `3C 3C` (60, 60) with a one-hour
+                           ///< A write sends one byte of minutes: the hub sets a towel dryer's boost duration this
+                           ///< way, because a write to BOOST_DURATION is acknowledged and not kept (issue #202).
+                           ///< \todo Experimental: confirm on a dryer what a write while nothing runs does (sets
+                           ///<       the next boost, starts one or is ignored), what it does during a boost, and
+                           ///<       whether BOOST_DURATION follows.
+  BOOST_DURATION,          ///< Register 0x013B, read-only: the duration of the current or last boost, minutes.
+                           ///< Two bytes, the duration then the panel's maximum: `3C 3C` (60, 60) with a one-hour
                            ///< boost set, `0F 3C` (15) and `1E 3C` (30) after the panel was set to those, and
-                           ///< `23 3C` (35, 60) on a second unit; the value changed 1-3 minutes after the panel
-                           ///< did (issue #202). A read decodes the first byte; a write sends the new duration then
-                           ///< the maximum the dryer last reported (the second byte is never made up).
-                           ///< \todo Experimental: nobody has written it. That the dryer takes the two bytes in the
-                           ///<       shape it reports them, keeps the value outside a run and does not clamp or
-                           ///<       refuse it is an assumption from the shape of the read; confirm on a dryer.
-  DRYING_REMAINING,        ///< Register 0x013C, read-only: the minutes left of a running drying run; one byte,
+                           ///< `23 3C` (35, 60) on a second unit. It takes the duration of a boost when the boost
+                           ///< starts, `3C` for one started over the radio, which runs the maximum. Whether a
+                           ///< panel change shows while nothing runs is unclear: once 1-3 minutes later, in a
+                           ///< later check not at all; after a boost started over the radio was stopped, it read
+                           ///< the panel's setting again (issue #202). A read decodes the first byte, and the second
+                           ///< bounds a write of BOOST_REMAINING. An Atlantic Adelis acknowledged a write here
+                           ///< with the value sent and kept its old one (issue #202), so the hub never writes it.
+  DRYING_REMAINING,        ///< Register 0x013C, read/write: the minutes left of a running drying run; one byte,
                            ///< `1C` (28) with the display between 30 and 27 minutes left (issue #202, corpus
                            ///< `atlantic_adelis_probe_register_01_sweep_drying`), `00` while none runs.
                            ///< The time left of a drying run is reported to count down on a Sauter Alutu
-                           ///< (issue #262).
-  DRYING_DURATION,         ///< Register 0x013D, read/write: the duration of the last drying run that was
+                           ///< (issue #262). A write sends one byte of minutes, as for BOOST_REMAINING.
+                           ///< \todo Experimental: confirm on a dryer as for BOOST_REMAINING, with DRYING_DURATION.
+  DRYING_DURATION,         ///< Register 0x013D, read-only: the duration of the last drying run that was
                            ///< started, minutes. Two bytes, the duration then the panel's maximum: `1E 78`
                            ///< (30, 120) after a run of 30 minutes. A change on the panel alone does not show
                            ///< until the next run starts (checked twice, issue #202). A read decodes the first
-                           ///< byte; a write sends the new duration then the maximum the dryer last reported.
-                           ///< \todo Experimental: nobody has written it. The register showed the last run's
-                           ///<       duration, so a written value may show only after the next run; confirm on a
-                           ///<       dryer.
+                           ///< byte, and the second bounds a write of DRYING_REMAINING. Never written, as for
+                           ///< BOOST_DURATION.
   ROOM_OCCUPANCY,          ///< Register 0x013F, read-only: whether a towel dryer's presence sensor sees someone in
                            ///< the room. Two bytes, of which the first is the state (1 occupied, 0 not) and the
                            ///< second has only been seen as 0; the hub reads the first. A Thermor Symphonik answered
@@ -221,16 +226,18 @@ enum class DeviceRegister : uint8_t {
   /// `thermor_allure_exchange_weather_forecast_write_negative_minimum`). The bridge was seen sending 1, 4, 6 and 13;
   /// the hub sends the first code of a pair otherwise. A code above 20 is read as the value it is and has no icon
   /// (weather_condition_name()); it is never written.
-  /// \todo Experimental: seen on one Allure 3 G only. That another dryer has the display, what the second code of each
+  /// Confirmed on the Allure 3 G by the hub's own writes with the vendor bridge off (issue #285).
+  /// \todo Experimental on every other dryer. That another dryer has the display, what the second code of each
   ///       pair shows and what a code of 0 hides beyond the icon are unconfirmed.
   WEATHER_CONDITION,
   /// Register 0x0150, read/write: the forecast minimum of the weather display, whole degrees, one signed byte in two's
   /// complement (`FD` = -3, `FE` = -2; issue #285).
-  /// \todo Experimental: only -6 to 20 has been seen on a display; confirm on another dryer.
+  /// Confirmed on the Allure 3 G (issue #285).
+  /// \todo Only -6 to 20 has been seen on a display; confirm on another dryer.
   WEATHER_MIN_TEMPERATURE,
   /// Register 0x0151, read/write: the forecast maximum of the weather display, encoded as WEATHER_MIN_TEMPERATURE
   /// (`0E` = 14, `0A` = 10; issue #285).
-  /// \todo Experimental: as WEATHER_MIN_TEMPERATURE.
+  /// \todo As WEATHER_MIN_TEMPERATURE.
   WEATHER_MAX_TEMPERATURE,
   COUNT,  ///< Not a function: the number of registers, for a table or loop over all of them.
 };
@@ -443,13 +450,16 @@ struct DeviceRegisterRow {
   bool action_reads_back{false};
   // NOLINTBEGIN(readability-redundant-member-init): g++'s -Wmissing-field-initializers wants the member
   // initializer before a row may leave the field out.
-  /// Tenths registers and ValueCodec::FIRST_BYTE_OF_PAIR: the values a write may carry.
+  /// Tenths registers and the duration registers: the values a write may carry.
   std::optional<ValueRange> write_range{};
   HeatingValueRefusal refuses{nullptr};  ///< A value the register refuses although the codec holds it.
   /// The `heating_control` action offers this function (see heating_action_function_name()). The label names the value
   /// in the action's messages ("temperature", "mode"); "" for a function that takes no value (a read). nullptr: not a
   /// function of the action.
   const char *action_value_label{nullptr};
+  /// The stem of the action's function name when it is not `name` (a register that carries a duration written to it
+  /// under the name of the setting it sets); nullptr: `name`.
+  const char *action_name{nullptr};
   std::span<const ValueScaleKnot>
       scale{};  ///< SCALED_U16, SCALED_BYTE: the scale from the natural value to the register value.
   // NOLINTEND(readability-redundant-member-init)
@@ -562,9 +572,9 @@ uint8_t device_register_family(DeviceRegister fn);
 ///   - NIGHT_LIGHT: 0 or 1.
 ///   - DHW_MODE: a DhwMode value widened to float (0-2).
 ///   - DHW_BOOST_DURATION, DHW_AWAY_DURATION: a whole number 0-255.
-///   - BOOST_DURATION, DRYING_DURATION: a whole number of minutes from HEATING_RUN_DURATION_MIN_MIN to the register's
-///     maximum (HEATING_BOOST_DURATION_MAX_MIN, HEATING_DRYING_DURATION_MAX_MIN) and not above `limit`, sent as the
-///     value then `limit`; without a limit nothing is encoded.
+///   - BOOST_REMAINING, DRYING_REMAINING: a whole number of minutes from HEATING_RUN_DURATION_MIN_MIN to the
+///     register's maximum (HEATING_BOOST_DURATION_MAX_MIN, HEATING_DRYING_DURATION_MAX_MIN), sent as one byte. The
+///     maximum the device reported is judged by the caller (register_limit_refusal()).
 ///   - WEATHER_CONDITION: a whole number 0-HEATING_WEATHER_CONDITION_MAX.
 ///   - WEATHER_MIN_TEMPERATURE, WEATHER_MAX_TEMPERATURE: a whole number of degrees from
 ///     HEATING_WEATHER_TEMPERATURE_MIN_C to HEATING_WEATHER_TEMPERATURE_MAX_C, encoded as a signed byte.
@@ -576,11 +586,8 @@ uint8_t device_register_family(DeviceRegister fn);
 /// @param fn Register to write.
 /// @param value Register-specific value (see above).
 /// @param out Output buffer of PRIVATE_REGISTER_PAYLOAD_MAX_SIZE bytes.
-/// @param limit A register that carries a limit of its own after its value (ValueCodec::FIRST_BYTE_OF_PAIR): the limit
-///        the device last reported for it; ignored for every other register.
 /// @return Number of payload bytes written (5 or 6), or 0 on invalid input or a read-only register.
-size_t encode_heating_write(DeviceRegister fn, float value, uint8_t out[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE],
-                            std::optional<uint8_t> limit = std::nullopt);
+size_t encode_heating_write(DeviceRegister fn, float value, uint8_t out[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE]);
 
 /// @brief Does the register's write rule accept this value?
 /// @details The one judgement every caller asks before it sends or offers a value: the register is writable, its
@@ -588,9 +595,8 @@ size_t encode_heating_write(DeviceRegister fn, float value, uint8_t out[PRIVATE_
 ///          takes it inside the row's range, so it is exactly the values encode_heating_write() encodes.
 /// @param fn Register to write.
 /// @param value Register-specific value (see encode_heating_write()).
-/// @param limit As for encode_heating_write(): the limit a register with one is sent after its value.
 /// @return true when a write of `value` would be encoded.
-bool heating_write_accepts(DeviceRegister fn, float value, std::optional<uint8_t> limit = std::nullopt);
+bool heating_write_accepts(DeviceRegister fn, float value);
 
 /// @brief The values a write of a register may carry, where its row names a range.
 /// @param fn Register.
@@ -614,10 +620,8 @@ size_t encode_heating_read(DeviceRegister fn, uint8_t out[PRIVATE_REGISTER_PAYLO
 /// @param fn Function to encode.
 /// @param value Function-specific value (ignored for a read).
 /// @param out Output buffer of PRIVATE_REGISTER_PAYLOAD_MAX_SIZE bytes.
-/// @param limit As for encode_heating_write(): the limit a register with one is sent after its value.
 /// @return Number of payload bytes written (4, 5 or 6), or 0 on invalid input.
-size_t encode_heating_payload(DeviceRegister fn, float value, uint8_t out[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE],
-                              std::optional<uint8_t> limit = std::nullopt);
+size_t encode_heating_payload(DeviceRegister fn, float value, uint8_t out[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE]);
 
 /// @brief The value bytes of a reply that echoes a function's register.
 /// @details Accepts a CMD_WRITE_PRIVATE_ACK (0x21) whose data starts with `0C 60 <family> <reg>` (a read) or

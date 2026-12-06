@@ -28,6 +28,10 @@ constexpr uint16_t LOW_BYTE_MASK = 0xFF;
 /// The widest tenths value a 16-bit word holds, in units: 6553.5.
 constexpr float TENTHS_U16_MAX = 65535.0F / VALUE_TENTHS_PER_UNIT;
 
+/// The widest signed tenths value a 16-bit word holds, in units: 3276.7 (and -3276.7 at the other end, so a value
+/// stays symmetric and -3276.8 is never sent).
+constexpr float TENTHS_S16_MAX = 32767.0F / VALUE_TENTHS_PER_UNIT;
+
 /// @return The 16-bit little-endian word at the start of `bytes` (two bytes must be there).
 uint16_t little_endian_u16(std::span<const uint8_t> bytes) {
   return static_cast<uint16_t>(bytes[0] | (bytes[1] << BITS_PER_BYTE));
@@ -38,6 +42,13 @@ uint32_t big_endian_u32(std::span<const uint8_t> bytes) {
   return (static_cast<uint32_t>(bytes[0]) << (3U * BITS_PER_BYTE)) |
          (static_cast<uint32_t>(bytes[1]) << (2U * BITS_PER_BYTE)) |
          (static_cast<uint32_t>(bytes[2]) << BITS_PER_BYTE) | static_cast<uint32_t>(bytes[3]);
+}
+
+/// @return The whole number after the present marker, or no value under any other marker.
+std::optional<float> marked_byte(std::span<const uint8_t> bytes) {
+  if (bytes[0] != VALUE_MARKER_PRESENT)
+    return std::nullopt;
+  return static_cast<float>(bytes[1]);
 }
 
 /// Write `raw` little-endian into the first two bytes of `out`.
@@ -148,6 +159,8 @@ size_t value_codec_length(ValueCodec codec) {
       return 3;
     case ValueCodec::THOUSANDTHS_U32_BE:
       return 4;
+    case ValueCodec::MARKED_BYTE:
+      return 2;
     case ValueCodec::BINARY:
     case ValueCodec::BOUNDED_BYTE:
     case ValueCodec::SCALED_BYTE:
@@ -235,6 +248,9 @@ std::optional<float> decode_value(const ValueForm &form, std::span<const uint8_t
         return std::nullopt;
       return static_cast<float>(static_cast<int16_t>(read_u16_be(bytes.data() + 1))) / VALUE_TENTHS_PER_UNIT;
 
+    case ValueCodec::MARKED_BYTE:
+      return marked_byte(bytes);
+
     case ValueCodec::THOUSANDTHS_U32_BE:
       return static_cast<float>(big_endian_u32(bytes)) / VALUE_THOUSANDTHS_PER_UNIT;
 
@@ -248,24 +264,15 @@ std::optional<float> decode_value(const ValueForm &form, std::span<const uint8_t
   return std::nullopt;
 }
 
-size_t encode_value(const ValueForm &form, float value, std::span<uint8_t> out, std::optional<uint8_t> pair_limit) {
+size_t encode_value(const ValueForm &form, float value, std::span<uint8_t> out) {
   // NONE and the read-only forms carry no value a write may send.
   if (form.codec == ValueCodec::NONE || form.codec == ValueCodec::FLAG_FIRST_OF_PAIR ||
-      form.codec == ValueCodec::TENTHS_S16_BE || form.codec == ValueCodec::THOUSANDTHS_U32_BE ||
+      form.codec == ValueCodec::FIRST_BYTE_OF_PAIR || form.codec == ValueCodec::THOUSANDTHS_U32_BE ||
       form.codec == ValueCodec::ANY_NONZERO || form.codec == ValueCodec::MARKED_TENTHS_S16_BE ||
-      out.size() < value_codec_length(form.codec))
+      form.codec == ValueCodec::MARKED_BYTE || out.size() < value_codec_length(form.codec))
     return 0;
 
   switch (form.codec) {
-    case ValueCodec::FIRST_BYTE_OF_PAIR:
-      // The second byte is the limit the device reported, handed in; without one there is nothing to send it back as.
-      if (!pair_limit || !value_is_bounded_integer(value, *pair_limit) ||
-          (form.write_range && (value < form.write_range->min || value > form.write_range->max)))
-        return 0;
-      out[0] = static_cast<uint8_t>(value);
-      out[1] = *pair_limit;
-      return 2;
-
     case ValueCodec::TENTHS_U16_OR_ZERO:
       if (value == 0.0F) {
         put_little_endian_u16(0, out);
@@ -293,7 +300,8 @@ size_t encode_value(const ValueForm &form, float value, std::span<uint8_t> out, 
       return 1;
 
     case ValueCodec::BOUNDED_BYTE:
-      if (!value_is_bounded_integer(value, std::min(form.max_value, VALUE_BYTE_MAX)))
+      if (!value_is_bounded_integer(value, std::min(form.max_value, VALUE_BYTE_MAX)) ||
+          (form.write_range && (value < form.write_range->min || value > form.write_range->max)))
         return 0;
       out[0] = static_cast<uint8_t>(value);
       return 1;
@@ -318,6 +326,15 @@ size_t encode_value(const ValueForm &form, float value, std::span<uint8_t> out, 
       out[1] = static_cast<uint8_t>(static_cast<uint16_t>(value) & LOW_BYTE_MASK);
       return 2;
 
+    case ValueCodec::TENTHS_S16_BE: {
+      if (!within_write_range(form, value, {-TENTHS_S16_MAX, TENTHS_S16_MAX}))
+        return 0;
+      const auto raw = static_cast<uint16_t>(static_cast<int16_t>(std::round(value * VALUE_TENTHS_PER_UNIT)));
+      out[0] = static_cast<uint8_t>(raw >> BITS_PER_BYTE);
+      out[1] = static_cast<uint8_t>(raw & LOW_BYTE_MASK);
+      return 2;
+    }
+
     case ValueCodec::MARKED_U16_BE:
       if (!value_is_bounded_integer(value, UINT16_MAX))
         return 0;
@@ -327,11 +344,12 @@ size_t encode_value(const ValueForm &form, float value, std::span<uint8_t> out, 
       return 3;
 
     case ValueCodec::NONE:
+    case ValueCodec::FIRST_BYTE_OF_PAIR:
     case ValueCodec::FLAG_FIRST_OF_PAIR:
-    case ValueCodec::TENTHS_S16_BE:
     case ValueCodec::THOUSANDTHS_U32_BE:
     case ValueCodec::ANY_NONZERO:
     case ValueCodec::MARKED_TENTHS_S16_BE:
+    case ValueCodec::MARKED_BYTE:
       break;
   }
   return 0;

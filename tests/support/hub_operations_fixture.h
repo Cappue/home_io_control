@@ -25,6 +25,7 @@ class TestableComponent : public IOHomeControlComponent {
   using IOHomeControlComponent::set_device_position_;
   using IOHomeControlComponent::set_device_tilt_;
   using IOHomeControlComponent::set_favorite_position_;
+  using IOHomeControlComponent::clear_favorite_position_;
   using IOHomeControlComponent::set_lock_state_;
   using IOHomeControlComponent::set_fan_position_;
   using IOHomeControlComponent::begin_status_poll_tracking_;
@@ -160,7 +161,8 @@ inline size_t planned_settling_attempts(TestableComponent &comp) {
   EXPECT_TRUE(create_get_status(request, comp.node_id_, dev->node_id, dev->low_power));
   const ExchangeEngine &engine = comp.exchange_engine_;
   return decisions::attempt_plan(decisions::ReadKind::SETTLING, dev->low_power, comp.tuning_, engine.band(),
-                                 engine.tx_time_ms(request, FREQ_CH2, engine.request_preamble_for(request)))
+                                 engine.tx_time_ms(request, FREQ_CH2, engine.request_preamble_for(request)),
+                                 engine.attempt_cost())
       .max_attempts;
 }
 

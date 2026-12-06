@@ -11,6 +11,8 @@
 #include "corpus_test_helpers.h"
 #include "heating_profiles.h"
 #include "reading_store.h"
+#include "decisions_pairing.h"
+#include "decisions_registers.h"
 #include "decisions_status.h"
 #include "heater_controller.h"
 #include "proto_frame.h"
@@ -403,4 +405,43 @@ TEST(CorpusTowelDryer, AnAbsentRegisterIsAnEchoWithoutAValue) {
   EXPECT_EQ(empty.data_len, PRIVATE_REGISTER_VALUE_OFFSET);
   const IoFrame mode = corpus_test::frame_of(corpus::atlantic_adelis_probe_register_01_sweep_drying_frame54_bytes);
   EXPECT_GT(mode.data_len, PRIVATE_REGISTER_VALUE_OFFSET) << "0x0136 answers with a value on a towel dryer";
+}
+
+TEST(CorpusTowelDryer, TheDryersPushedReportsNameTheModeAndTheTemporaryStateRegisters) {
+  // `0C 61 <high> <low> 00`: the dryer writes each register of the heating table to its controller.
+  const auto register_of = [](const IoFrame &frame) {
+    EXPECT_EQ(frame.cmd, CMD_WRITE_PRIVATE);
+    EXPECT_GE(frame.data_len, PRIVATE_REGISTER_HEADER_SIZE);
+    return std::pair<uint8_t, uint8_t>(frame.data[2], frame.data[3]);
+  };
+  const auto table_register = [](DeviceRegister fn) {
+    uint8_t high = 0;
+    uint8_t low = 0;
+    EXPECT_TRUE(device_register_bytes(fn, high, low));
+    return std::pair<uint8_t, uint8_t>(high, low);
+  };
+  EXPECT_EQ(
+      register_of(corpus_test::frame_of(corpus::thermor_allure_exchange_device_pushed_register_report_frame0_bytes)),
+      table_register(DeviceRegister::TOWEL_MODE));
+  EXPECT_EQ(
+      register_of(corpus_test::frame_of(corpus::thermor_allure_exchange_device_pushed_register_report_frame2_bytes)),
+      table_register(DeviceRegister::TEMPORARY_STATE));
+}
+
+TEST(CorpusTowelDryer, TheDryersPushedReportsAreWritesToTheControllerFromTheNodeBelowTheDryer) {
+  const uint8_t controller[NODE_ID_SIZE] = {0x01, 0x51, 0xF5};
+  const uint8_t dryer[NODE_ID_SIZE] = {0x49, 0x5D, 0x02};
+  for (const IoFrame &frame :
+       {corpus_test::frame_of(corpus::thermor_allure_exchange_device_pushed_register_report_frame0_bytes),
+        corpus_test::frame_of(corpus::thermor_allure_exchange_device_pushed_register_report_frame2_bytes)}) {
+    ASSERT_TRUE(decisions::pushed_register_write(frame, controller).has_value());
+    const decisions::PushSourceCandidates candidates = decisions::push_source_candidates(frame.src);
+    ASSERT_EQ(candidates.count, 2u);
+    EXPECT_EQ(0, memcmp(candidates.nodes[1].data(), dryer, NODE_ID_SIZE)) << "the read goes to the dryer";
+  }
+  EXPECT_FALSE(
+      decisions::pushed_register_write(
+          corpus_test::frame_of(corpus::thermor_allure_exchange_device_pushed_register_report_frame1_bytes), controller)
+          .has_value())
+      << "the bridge's acknowledgement is not a push";
 }

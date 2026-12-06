@@ -172,10 +172,15 @@ so they are presets, and the mode underneath stays as it was.
 | BOOST | the mode underneath | `boost` | The comfort temperature |
 | Drying | the mode underneath | `Drying` | The comfort temperature |
 
-- Select `boost` or `Drying` to start a run, and `none` to end the one that runs. Both run for the
-  duration set on the dryer's display.
+- Select `boost` or `Drying` to start a run, and `none` to end the one that runs. On an Atlantic Adelis a run
+  started from the hub lasts the dryer's maximum, 60 or 120 minutes, not the duration set on its display
+  ([Boost and drying times](configuration/climate.md#boost-and-drying-times)).
 - A dryer in `off` ignores boost and drying, so set `heat` or `auto` first (Sauter Alutu, issue #262).
 - A boost started on the dryer itself shows as the `boost` preset and `heating` at the next poll.
+- A dryer that reports a change made on its panel, such as a new mode, is read by the hub at once, so the card follows
+  within seconds. A Thermor Allure 3 G does this; it is experimental
+  ([issue #285](https://github.com/laberning/home_io_control/issues/285), see
+  [Polling and read-back](configuration/climate.md#polling-and-read-back)).
 - The target runs from 7.0 °C to the dryer's own maximum (28.0 °C until it reports one) in steps of
   0.5 °C. While PROG runs with no boost or drying on top, the card shows the temperature the dryer
   heats to right now as the target.
@@ -244,8 +249,9 @@ of the device's own named setpoints.
 - Neither card has a room temperature or `heating` / `idle`: nothing the entity reads carries one.
 - There is no cooling.
 - The Atlantic heat pump and boiler subtypes (22/1, 22/2) use a different protocol and have no card.
-  The Atlantic heat pump's energy counters and outdoor temperature are read through a `sensor:` entry instead, see
-  [Atlantic Alfea heat pump](devices/atlantic-heat-pump.md); the boiler is not supported.
+  Both are read through a `sensor:` entry instead, the heat pump's energy counters and outdoor
+  temperature and the boiler's temperatures, see [Atlantic Alfea heat pump](devices/atlantic-heat-pump.md)
+  and [Atlantic Naia boiler](devices/atlantic-boiler.md).
 
 ## Heat-pump water heaters
 

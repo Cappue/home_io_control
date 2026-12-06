@@ -36,9 +36,7 @@ enum class ValueCodec : uint8_t {
                        ///< first (a counter of a data object, `80 0C BE` = 3262). Any other marker is the device's
                        ///< no-value pattern (`81 FF FF`), which decodes as no value.
   FIRST_BYTE_OF_PAIR,  ///< Two bytes, a value then a limit of its own; the first byte is the value (a duration in
-                       ///< minutes then the panel's maximum). A write sends the new value then the limit the device
-                       ///< last reported, which the caller hands in (encode_value()'s `pair_limit`): the codec never
-                       ///< makes the second byte up.
+                       ///< minutes then the panel's maximum). Read only: it is never encoded.
   FLAG_FIRST_OF_PAIR,  ///< Two bytes, a flag then a byte of its own; the first byte is the value, 0 or 1 (a presence
                        ///< sensor's state, then a byte that has only been seen as 0). Any other first byte is no
                        ///< value. Read only: it is never encoded.
@@ -51,7 +49,8 @@ enum class ValueCodec : uint8_t {
                        ///< knot, or above the row's `max_value`, is no value. A write that is no knot is a step the
                        ///< register does not have, which a write side's rounding policy judges (ValueRounding).
   TENTHS_S16_BE,       ///< Signed 16-bit tenths of a unit, most significant byte first (a water temperature in
-                       ///< degrees). Bytes after the two are ignored. Read only: it is never encoded.
+                       ///< degrees, a boiler's heating target). Bytes after the two are ignored. A write rounds to
+                       ///< the nearest tenth and stays inside the form's `write_range`.
   THOUSANDTHS_U32_BE,  ///< Unsigned 32-bit thousandths of a unit, most significant byte first: a counter in Wh
                        ///< shown in kWh. Read only: it is never encoded.
   ANY_NONZERO,         ///< A flag over the bytes handed in: 1 when any of them is non-zero, 0 when all are zero.
@@ -62,9 +61,12 @@ enum class ValueCodec : uint8_t {
   SIGNED_BYTE,           ///< One byte, two's complement, whole units from -128 to 127 (`FD` = -3, `FF` = -1). Every
                          ///< byte is a value, so no byte is "no value"; a write takes only a whole number inside the
                          ///< byte and the row's `write_range`, and never rounds.
+  MARKED_BYTE,           ///< Two bytes: a value marker, then one unsigned whole number (a hot-water target in degrees,
+                         ///< `80 41` = 65). Any other marker is the no-value pattern, as for MARKED_U16_BE. Read only:
+                         ///< it is never encoded.
 };
 
-/// @brief The leading byte of a MARKED_U16_BE or MARKED_TENTHS_S16_BE value that carries a number.
+/// @brief The leading byte of a MARKED_U16_BE, MARKED_TENTHS_S16_BE or MARKED_BYTE value that carries a number.
 constexpr uint8_t VALUE_MARKER_PRESENT = 0x80;
 
 /// @brief Scale of the tenths codecs: the wire value is round(unit * this).
@@ -119,8 +121,9 @@ constexpr bool value_scale_rises(std::span<const ValueScaleKnot> scale) {
 struct ValueForm {
   ValueCodec codec{ValueCodec::NONE};  ///< How the value maps onto the bytes.
   uint16_t max_value{0};               ///< BOUNDED_BYTE, BOUNDED_U16, SCALED_U16, SCALED_BYTE: highest value.
-  /// TENTHS_U16, TENTHS_U16_OR_ZERO, HUNDREDTHS_S16, SIGNED_BYTE: the values a write may carry, narrowing the span the
-  /// bytes hold (a range wider than the bytes never widens it); without it a write may carry any value the bytes hold.
+  /// TENTHS_U16, TENTHS_U16_OR_ZERO, HUNDREDTHS_S16, TENTHS_S16_BE, SIGNED_BYTE, BOUNDED_BYTE: the values a write may
+  /// carry, narrowing the span the bytes hold (a range wider than the bytes never widens it); without it a write may
+  /// carry any value the bytes hold.
   // NOLINTBEGIN(readability-redundant-member-init): g++'s -Wmissing-field-initializers wants the member
   // initializer before a designated form may leave the field out.
   std::optional<ValueRange> write_range{};
@@ -167,20 +170,16 @@ bool value_is_bounded_integer(float value, uint16_t max_value);
 ///          form's `write_range`, so -1 is the byte `FF` and no "no value"); TENTHS_U16_OR_ZERO also takes exactly 0,
 ///          the "no value" that cancels. SCALED_U16 and SCALED_BYTE take a value from the first to the last knot of the
 ///          scale and round the register value to the nearest whole one. HUNDREDTHS_S16 never encodes its sensor-fault
-///          pattern. FIRST_BYTE_OF_PAIR (a value with a limit of its own) is encoded only when the caller hands in the
-///          limit the device reported: a whole number from 0 to that limit and inside the form's `write_range`, sent
-///          as {value, limit}; without a limit nothing is encoded. NONE and the read-only forms FLAG_FIRST_OF_PAIR,
-///          TENTHS_S16_BE, THOUSANDTHS_U32_BE and ANY_NONZERO are not writable forms.
+///          pattern. BOUNDED_BYTE also stays inside the form's `write_range` where it has one. TENTHS_S16_BE takes a
+///          finite value inside the span of the word (-3276.7 to 3276.7) and the form's `write_range`. NONE and the
+///          read-only forms FIRST_BYTE_OF_PAIR, FLAG_FIRST_OF_PAIR, THOUSANDTHS_U32_BE and ANY_NONZERO and the marked
+///          forms of a tenths value or a byte are not writable forms.
 /// @param form Codec and the rule of the register.
 /// @param value The value in natural units.
 /// @param out Receives the value bytes, in the order the register reads them back in.
-/// @param pair_limit FIRST_BYTE_OF_PAIR only: the limit byte the device last reported for the register; ignored by
-/// every
-///        other codec.
 /// @return The number of bytes written (value_codec_length()), or 0 when the value is refused or `out` is
 ///         too short.
-size_t encode_value(const ValueForm &form, float value, std::span<uint8_t> out,
-                    std::optional<uint8_t> pair_limit = std::nullopt);
+size_t encode_value(const ValueForm &form, float value, std::span<uint8_t> out);
 
 }  // namespace home_io_control
 }  // namespace esphome

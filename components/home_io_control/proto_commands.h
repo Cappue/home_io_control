@@ -109,6 +109,17 @@ bool create_execute_command(IoFrame &f, const uint8_t *own, const uint8_t *dst, 
 /// @return true on success; false for a position above 100.
 bool create_set_stored_position(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool low_power, uint8_t position);
 
+/// @brief Build the stored-position write (0x0A) that clears the favorite position: the frame of
+/// create_set_stored_position() carrying STORED_POSITION_CLEARED (`D1 00`) in place of a position. No position
+/// value of create_set_stored_position() produces it.
+/// @param f IoFrame to populate.
+/// @param own Controller's 3-byte node ID (source address).
+/// @param dst Target device's 3-byte node ID (destination address).
+/// @param low_power True if target is battery/solar-powered (sets CTRL1_LOW_POWER).
+/// @return true on success.
+/// \todo Experimental on every device but the Somfy Sunea io awning of the capture named at STORED_POSITION_CLEARED.
+bool create_clear_stored_position(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool low_power);
+
 /// @brief Build a force-open execute frame (0x00): move to the device's wire-scale "fully open"
 /// position at elevated ACEI priority (level 0, protection_human) instead of the usual
 /// user_high level — see EXECUTE_ACEI_FORCE_OPEN in proto_commands.cpp for why priority
@@ -125,8 +136,8 @@ bool create_set_stored_position(IoFrame &f, const uint8_t *own, const uint8_t *d
 ///        to device state. Getting this wrong sends an ordinary, harmless-looking position
 ///        command to the device's already-resting position instead of moving it anywhere.
 /// @return true on success.
-/// @note The elevated-priority override has not yet been confirmed against a real *active*
-///       environmental lock.
+/// @note The elevated priority does not lift a VELUX window's rain protection (see
+///       EXECUTE_ACEI_FORCE_OPEN in proto_commands.cpp); a wind lock is untested.
 bool create_force_open(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool low_power, uint8_t open_position);
 
 /// @brief Build a position execute frame (0x00) that carries the main parameter only: the 6-byte
@@ -174,6 +185,22 @@ static constexpr uint8_t PRIORITY_PROBE_ACEI_LOW_BITS = 0x07;
 /// @param level ACEI priority level, PRIORITY_PROBE_MIN_LEVEL (2) to ACEI_LEVEL_AUTO_DEFAULT (7).
 /// @return true on success; false for a level outside that range.
 bool create_execute_stop_at_priority(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool low_power, uint8_t level);
+
+/// @brief Build a priority-level request (0x19) with one data byte, for the `priority_level` probe.
+///
+/// A real Somfy TaHoma Switch sends this to a Sunea io screen it owns, with the data byte 2 and then 4 (corpus
+/// `somfy_awning_exchange_priority_level_sx1276`, issue #27). A Somfy awning and a Somfy dimmer
+/// with no lock active answer it with `FE 05` at every level (corpus `somfy_awning_probe_priority_level_sx1262`,
+/// `somfy_izymo_dimmer_probe_priority_level_sx1262`); no CMD_PRIORITY_LEVEL_RESP has been captured, so what it carries
+/// is not known and nothing decodes it.
+/// Framed like the other addressed one-frame requests.
+/// @param f Output frame.
+/// @param own Controller's 3-byte node ID.
+/// @param dst Target device's 3-byte node ID.
+/// @param low_power True if the target is battery/solar-powered.
+/// @param level The data byte: a priority level, 0 to 7.
+/// @return true on success; false for a level above ACEI_LEVEL_AUTO_DEFAULT (7).
+bool create_priority_level_request(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool low_power, uint8_t level);
 
 /// @brief ACEI byte of a command sent at automation priority: level 7 (auto_default), low bits
 /// PRIORITY_PROBE_ACEI_LOW_BITS (`0xE7`). A motor whose wired A/M switch is on M refuses it with PRIORITY_LOCKED
@@ -728,8 +755,8 @@ bool create_unsubscribe_event(IoFrame &f, const uint8_t *own, const uint8_t *dst
 /// `<ORIGINATOR_SAAC> <class> 00 <id hi> <id lo> <offset hi> <offset lo> 00 00`, the form Somfy controllers use to
 /// read a whole object (offset 0); Somfy actuators answered it for class-0 objects (issue #156). Only a class, id and
 /// offset that a row of TRANSFER_RECIPES names are accepted (an object of one of its steps, an offset that the row
-/// allows), so this builder cannot name any other object or offset, and there is no builder for the write twin
-/// (0x48).
+/// allows), so this builder cannot name any other object or offset. The write twin (0x48) has its own builder,
+/// create_transfer_write_open(), over its own table.
 /// @param f IoFrame to populate.
 /// @param own Controller's 3-byte node ID.
 /// @param dst Target device's 3-byte node ID.
@@ -746,7 +773,8 @@ bool create_transfer_open(IoFrame &f, const uint8_t *own, const uint8_t *dst, co
 /// Build the request that reads one chunk of an opened transfer (CMD_UNKNOWN4A_REQ 0x4A):
 /// `<handle> <chunk hi> <chunk lo>`, nothing else. Chunk numbers count down from ceil(length/18) to 1;
 /// TRANSFER_CHUNK_CLOSE closes the transfer. The payload is fixed at these three bytes, so the write
-/// direction of the block (which carries data) cannot be built from here.
+/// direction of the block (which carries data) cannot be built from here; it has its own builder,
+/// create_transfer_write_block(). The close of a write is built here.
 /// @param f IoFrame to populate.
 /// @param own Controller's 3-byte node ID.
 /// @param dst Target device's 3-byte node ID.
@@ -756,6 +784,37 @@ bool create_transfer_open(IoFrame &f, const uint8_t *own, const uint8_t *dst, co
 /// @return true on success.
 bool create_transfer_read(IoFrame &f, const uint8_t *own, const uint8_t *dst, uint8_t handle, uint16_t chunk,
                           bool low_power);
+
+/// Build the request that opens a write of one entry of a device object (CMD_TRANSFER_WRITE_OPEN 0x48, ADR 0152). The
+/// payload is `<ORIGINATOR_USER_REMOTE> <class> 00 <id hi> <id lo> <offset hi> <offset lo> <length hi> <length lo>`,
+/// the form an Atlantic boiler took from the hub's own node ID (issue #281). Only an entry equal to a row of
+/// TRANSFER_WRITE_ENTRIES is accepted, so this builder cannot open any other object, offset or length.
+/// @param f IoFrame to populate.
+/// @param own Controller's 3-byte node ID.
+/// @param dst Target device's 3-byte node ID.
+/// @param entry The entry to open; must equal a row of @p allowlist (same_transfer_write_entry()).
+/// @param low_power True if the target is a low-power / duty-cycled device (sets CTRL1_LOW_POWER).
+/// @param allowlist The entries that may be written. Production code leaves the default, TRANSFER_WRITE_ENTRIES; a
+///        test passes its own table.
+/// @return true on success, false for an entry outside the allowlist.
+bool create_transfer_write_open(IoFrame &f, const uint8_t *own, const uint8_t *dst, const TransferWriteEntry &entry,
+                                bool low_power, std::span<const TransferWriteEntry> allowlist = TRANSFER_WRITE_ENTRIES);
+
+/// Build the data block of a write (CMD_UNKNOWN4A_REQ with data, ADR 0152): `<handle> 00 01 <value bytes>`. The value
+/// is encoded by the entry's form (encode_value()) and a value the form refuses builds nothing, so a request never
+/// carries a value outside the entry's range or of another length than the entry's.
+/// @param f IoFrame to populate.
+/// @param own Controller's 3-byte node ID.
+/// @param dst Target device's 3-byte node ID.
+/// @param handle Handle byte from the CMD_TRANSFER_WRITE_OPEN_RESP.
+/// @param entry The entry the open named; must equal a row of @p allowlist.
+/// @param value The value in the entry's natural units (degrees, a mode number).
+/// @param low_power True if the target is a low-power / duty-cycled device (sets CTRL1_LOW_POWER).
+/// @param allowlist As for create_transfer_write_open().
+/// @return true on success, false for an entry outside the allowlist or a value the entry's form refuses.
+bool create_transfer_write_block(IoFrame &f, const uint8_t *own, const uint8_t *dst, uint8_t handle,
+                                 const TransferWriteEntry &entry, float value, bool low_power,
+                                 std::span<const TransferWriteEntry> allowlist = TRANSFER_WRITE_ENTRIES);
 
 /// Build a tilt‑aware get‑status request (0x03 with extended payload) that returns
 /// the 16‑byte tilt block in the response.

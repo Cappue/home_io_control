@@ -76,8 +76,9 @@ enum class ExchangeOutcome : uint8_t {
                           ///< to a device that may confirm — see
                           ///< decisions::retry_after_unconfirmed_accept_is_safe().
   REFUSED,                ///< Not started: other radio work was running, nothing was sent. Only the hub produces it
-                          ///< (IOHomeControlComponent::send_and_receive_()), never the engine; callers treat it as
-                          ///< a failure that says nothing about the device.
+                          ///< (IOHomeControlComponent::send_and_receive_()), never the engine, and only through a
+                          ///< fault of the hub; IOHomeControlComponent::exchange_and_record_() ends it as a failure
+                          ///< that counts nothing against the device.
 };
 
 class ExchangeEngine {
@@ -152,6 +153,10 @@ class ExchangeEngine {
   /// The band the radio is on (RadioDriver::band()): the one description every rule that depends on
   /// the band reads.
   [[nodiscard]] const IoBand &band() const { return (*this->radio_ptr_)->band(); }
+
+  /// What an attempt of a request costs around its transmit on the radio in use
+  /// (RadioDriver::attempt_cost()): the one value the attempt plans and the budget guard add.
+  [[nodiscard]] AttemptCost attempt_cost() const { return (*this->radio_ptr_)->attempt_cost(); }
 
   /// The wait before each try after the first, from the band: the gap of the loops that run their
   /// own tries (pairing, the key pull) and of a gapped attempt plan.
@@ -681,14 +686,16 @@ class ExchangeEngine {
   // --- Transmission shape and the exchange budget ---------------------------
 
   /// What a challenged try adds to the budget guard once the target has challenged: the final-reply
-  /// window, the 0x3D answer's own air time and its overhead. Counted for every later try of the
-  /// exchange (a silent target never adds it).
+  /// window, the 0x3D answer's own air time and the setup around its transmit (RadioDriver::tx_setup_ms();
+  /// the answer gets no channel check, so that part of the attempt cost is not counted). Counted for every
+  /// later try of the exchange (a silent target never adds it).
   /// @param request The request being exchanged (stands in for the 0x3D's size).
   /// @param freq    RF channel (Hz).
   [[nodiscard]] uint32_t final_reply_tail_ms_(const IoFrame &request, uint32_t freq) const;
 
   /// The exchange budget rule: a try starts only if the whole try, up to the end of the last wait it
-  /// can make, ends inside the budget.
+  /// can make, ends inside the budget. The try's cost around its transmit is the radio's
+  /// (RadioDriver::attempt_cost()).
   /// @param elapsed_ms   Time since the exchange began.
   /// @param gap_ms       Wait before the try is sent.
   /// @param tx_ms        The try's transmit time (tx_time_ms()).

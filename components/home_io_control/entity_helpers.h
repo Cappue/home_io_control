@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string>
 
 namespace esphome {
@@ -238,6 +239,78 @@ inline std::string describe_limitation_reply(const IoFrame &frame) {
   if (!decode_limitation_status(frame, status))
     return "limitation (assumed layout): unexpected length " + std::to_string(frame.data_len);
   return format_limitation_status(status);
+}
+
+/// @brief The scale of a cover entity (100 % = open), named by the cover's inverted-position setting. A distinct type,
+/// not a bare bool, so a caller cannot ask for the cover scale by passing a flag that meant something else.
+struct CoverScale {
+  bool inverted = false;  ///< The cover's `inverted` setting (IoDevice::inverted).
+};
+
+/// @brief Render the value of a stored-position answer as a percent: on the cover's scale when `cover` is given
+/// (fraction_from_io(), the conversion the favorite position action's input uses, so 49 in reads 49 back), on the IO
+/// scale (0 % = open) when it is not.
+/// @return e.g. "36.2 %", "no stored value" when the answer holds none, or the raw word for a value above
+///         STATUS_POS_MAX (a selector, not a position).
+inline std::string format_stored_position_value(const std::optional<uint16_t> &value_raw,
+                                                std::optional<CoverScale> cover = std::nullopt) {
+  if (!value_raw)
+    return "no stored value";
+  std::array<char, LIMITATION_TEXT_BUFFER_SIZE> buffer{};
+  if (*value_raw > STATUS_POS_MAX) {
+    std::snprintf(buffer.data(), buffer.size(), "selector 0x%04X", static_cast<unsigned>(*value_raw));
+  } else {
+    const auto io_percent = static_cast<float>(*value_raw * 100.0 / STATUS_POS_MAX);
+    const float percent = cover ? fraction_from_io(io_percent, cover->inverted) * 100.0F : io_percent;
+    std::snprintf(buffer.data(), buffer.size(), "%.1f %%", percent);
+  }
+  return std::string(buffer.data());
+}
+
+/// @brief Render a decoded stored-position answer: result code with its name when not 0, execution state, the
+/// stored position, and every functional parameter value the answer holds.
+/// @param reply The decoded answer.
+/// @param cover The scale of the cover the answer belongs to, when the caller speaks in it
+///        (format_stored_position_value()); empty for the raw IO scale, which the text then names at its end, since a
+///        reader without the cover has no other way to tell.
+/// @return e.g. "result 0, state done, stored position 36.2 % (IO scale, 0 % = open)", "result 0, state done,
+///         favorite position cleared" for STORED_POSITION_CLEARED, "result 13 ALIAS_INCOHERENCE,
+///         state done, no stored value" or "result 0, state done, no stored value, FP1 = 100.0 % (IO scale, 0 % =
+///         open)".
+inline std::string format_stored_position_reply(const StoredPositionReply &reply,
+                                                std::optional<CoverScale> cover = std::nullopt) {
+  std::string text = "result " + std::to_string(reply.result_code);
+  if (reply.result_code != 0)
+    text += std::string(" ") + result_code_name(reply.result_code);
+  text += std::string(", state ") + execution_state_name(reply.state) + ", ";
+  bool shows_percent = false;
+  const auto render = [&](const std::optional<uint16_t> &value) {
+    shows_percent = shows_percent || (value && *value <= STATUS_POS_MAX);
+    return format_stored_position_value(value, cover);
+  };
+  if (reply.favorite_cleared()) {
+    text += "favorite position cleared";
+  } else {
+    text += reply.main_parameter ? "stored position " + render(reply.main_parameter) : render(std::nullopt);
+  }
+  for (uint8_t fp = 1; fp <= STORED_POSITION_REPLY_FP_COUNT; fp++) {
+    if (const auto value = reply.functional_parameter(fp))
+      text += ", FP" + std::to_string(fp) + " = " + render(value);
+  }
+  if (shows_percent && !cover)
+    text += " (IO scale, 0 % = open)";
+  return text;
+}
+
+/// @brief Render a CMD_PRIVATE2_RESP frame for a log line or probe report.
+/// @param frame A parsed CMD_PRIVATE2_RESP frame.
+/// @return format_stored_position_reply() of the decode, or "stored position answer: unexpected payload" when the
+///         frame does not decode.
+inline std::string describe_stored_position_reply(const IoFrame &frame) {
+  StoredPositionReply reply;
+  if (!decode_stored_position_reply(frame, reply))
+    return "stored position answer: unexpected payload";
+  return format_stored_position_reply(reply);
 }
 
 /// @brief Render a CMD_LIMITATION_STATUS_REQ frame for a log line.

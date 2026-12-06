@@ -68,16 +68,16 @@ The keys every entity platform shares (`name`, `io_device_id`, `io_device_type`,
   duration of the last drying run started, in minutes. Experimental. Accepted on the same kind. See the
   same section.
 - `boost_duration_setting`, `drying_duration_setting` (Optional): Numbers that set the boost and the drying
-  duration, in minutes. Experimental: nobody has written these registers yet. Accepted on the
+  duration, in minutes. Experimental: what a dryer does with a written duration is not confirmed. Accepted on the
   same kind. See the section "Setting the durations" below.
 - `weather_min_temperature`, `weather_max_temperature` (Optional): Numbers for the forecast minimum and maximum
-  a towel dryer's weather display shows, in whole degrees. Reported on a Thermor Allure 3 G, experimental on every
+  a towel dryer's weather display shows, in whole degrees. Confirmed on a Thermor Allure 3 G, experimental on every
   other towel dryer. Accepted on `io_model: towel_dryer` only. See the section "Weather display of a towel dryer"
   below.
 - `weather_condition` (Optional): A select for the icon of that display. Accepted on the same kind. See the same
   section.
 - `sync_clock` (Optional, default: `false`): Have the hub set the heater's clock from the time source named by
-  `time_id:` on `home_io_control:`. Experimental: no write by the hub has been confirmed on a heater. Accepted on a
+  `time_id:` on `home_io_control:`. Confirmed on a Thermor Allure 3 G, experimental on every other heater. Accepted on a
   radiator, `io_model: towel_dryer` and `io_model: heater_with_light`, and needs `time_id:` on the hub. See
   [Setting the clock of a heater](#setting-the-clock-of-a-heater).
 - `sub_node_id` (Optional): The 6-hex-digit radio address of the auxiliary sub-node of a radiator. The sub-node
@@ -172,6 +172,12 @@ at a later poll:
   seconds later, so `heating` / `idle` follows the change without waiting a whole poll interval.
 - After a level write to a plain heater, the next status read shows the level when the heater reports
   one.
+- A heater that reports a change made on the device itself (a Thermor Allure 3 G does, for its mode and its temporary
+  state) writes it to its controller's node id. The hub shares that id, so it reads the device at once and the
+  entities follow within seconds instead of at the next poll. The value in the report is never shown: only the read
+  decides. The hub sends no acknowledgement for it, because a vendor bridge on the same id would answer too. This is
+  experimental ([issue #285](https://github.com/laberning/home_io_control/issues/285),
+  [ADR 0151](../adr/0151-a-devices-unsolicited-write-to-the-hub-is-a-hint-for-a-read.md)).
 - A mode, preset or target you set goes out a moment later, when the radio is free, and the entity shows it
   once the heater has accepted the write; until then it shows the previous value. A target
   the hub does not write is logged as a warning that names the reason, and the entity stays as it was.
@@ -210,8 +216,8 @@ generated as for the other platforms.
 | Energy sensor | An entry with an `energy:` block | See the section "Energy sensor" below |
 | Remaining time, boost duration and drying duration sensors | An entry with a `remaining_time:`, `boost_duration:` or `drying_duration:` block | Experimental. See the section "Boost and drying times" below |
 | Boost duration and drying duration numbers | An entry with a `boost_duration_setting:` or `drying_duration_setting:` block | Experimental. See the section "Setting the durations" below |
-| (none: the clock is set in the background) | An entry with `sync_clock: true` | Experimental. The hub reads and, when it is off, sets the heater's clock. See [Setting the clock of a heater](#setting-the-clock-of-a-heater) |
-| Weather minimum and maximum numbers, weather icon select | An entry with a `weather_min_temperature:`, `weather_max_temperature:` or `weather_condition:` block | Experimental except on a Thermor Allure 3 G. See the section "Weather display of a towel dryer" below |
+| (none: the clock is set in the background) | An entry with `sync_clock: true` | Confirmed on a Thermor Allure 3 G, experimental on every other heater. The hub reads and, when it is off, sets the heater's clock. See [Setting the clock of a heater](#setting-the-clock-of-a-heater) |
+| Weather minimum and maximum numbers, weather icon select | An entry with a `weather_min_temperature:`, `weather_max_temperature:` or `weather_condition:` block | Confirmed on a Thermor Allure 3 G, experimental on every other towel dryer. See the section "Weather display of a towel dryer" below |
 
 A towel dryer has no window function, so it gets neither window entity. A heater declared without
 `io_device_type` gets none either, because nothing in the YAML says what it is.
@@ -269,6 +275,10 @@ The hub logs an applied push at INFO, `Device <id>: push <register>=<value> from
 push that is not applied is logged at DEBUG, `Device <id>: local panel push reg=0x01xx from <sub-node> (not
 applied); authenticated poll armed`, or `… authenticated poll already pending or over budget` when it arms no
 new read.
+
+A push from a declared `sub_node_id:` is handled as this section describes, before anything else looks at it. The
+read hint of [ADR 0151](../adr/0151-a-devices-unsolicited-write-to-the-hub-is-a-hint-for-a-read.md), an immediate
+read with no acknowledgement, applies to the other devices that write to the hub's node id.
 
 ## Heaters with a night light
 
@@ -528,9 +538,8 @@ climate:
 
 ## Boost and drying times
 
-A towel dryer runs a boost or a drying run for the time set on its panel (a boost of up to an hour, a drying run of
-up to two hours). Three optional sensors show the
-times, all in minutes.
+A boost or a drying run started on a towel dryer's panel lasts the time set there (a boost up to an hour, a drying
+run up to two hours). Three optional sensors show the times, all in minutes.
 
 ```yaml
 climate:
@@ -557,8 +566,10 @@ climate:
   it can look stuck, so set `status_poll_interval: 60s` on a towel dryer whose time left you watch.
   The shorter poll also helps a dryer with a weak signal: after a failed read, the next poll a minute
   later brings the value back.
-- **`boost_duration:`** shows the boost duration set on the panel. A change on the panel shows one to
-  three minutes later.
+- **`boost_duration:`** shows the duration of the current or last boost. The dryer updates it when a boost
+  starts. Whether a change on the panel shows while nothing runs is not clear: on one Atlantic Adelis it showed
+  one to three minutes later, and in a later check it did not show at all
+  ([issue #202](https://github.com/laberning/home_io_control/issues/202)).
 - **`drying_duration:`** shows the duration of the last drying run that was started. The dryer updates
   it when a run starts, so a change on the panel alone does not show until the next run.
 - Each key costs one register read per poll, except `remaining_time:`, which reads a register while a
@@ -566,8 +577,10 @@ climate:
   accepted on `io_model: towel_dryer` only, and rejected on every other device and on an entry without
   `io_device_type`. A dryer that answers a read without a value leaves that sensor without a state; the
   hub logs that once and stops asking for the register until the next boot.
-- The sensors only show the times. A boost or drying run started from the hub lasts as long as the
-  duration the dryer holds; the numbers in the next section set it.
+- The sensors only show the times. On an Atlantic Adelis a boost or drying run started from the hub lasted
+  the dryer's maximum, 60 or 120 minutes, while a run started on the panel lasted the panel's setting
+  ([issue #202](https://github.com/laberning/home_io_control/issues/202)). The numbers in the next section try
+  to set the duration (experimental).
 
 > [!NOTE]
 > Experimental. The registers were read on Atlantic Adelis units during a boost and a drying run, and the
@@ -580,12 +593,12 @@ climate:
 ## Setting the durations
 
 > [!NOTE]
-> Experimental, and a request for testers. Nobody has written the two duration registers over the radio yet. The
-> hub sends the new duration followed by the maximum the dryer last reported for that register, because that is
-> the shape the dryer reports them in. Whether the dryer takes that, keeps the value outside a run and leaves it
-> unclamped is not known. Please follow the test below and report the result in
-> [issue #202](https://github.com/laberning/home_io_control/issues/202) or
-> [issue #263](https://github.com/laberning/home_io_control/issues/263).
+> Experimental, and a request for testers. An Atlantic Adelis acknowledged an earlier write to the registers that
+> hold the duration of the last run and kept its old value
+> ([issue #202](https://github.com/laberning/home_io_control/issues/202)). The hub now writes the duration, as one
+> byte of minutes, to the register the dryer counts a run down in. What that does is not known: it may set the
+> next run, start one or be ignored while nothing runs, and the panel setting may or may not follow. Please follow
+> the test below and report the result in [issue #202](https://github.com/laberning/home_io_control/issues/202).
 
 Two optional numbers set the durations a boost and a drying run last, in whole minutes.
 
@@ -605,38 +618,42 @@ climate:
 
 - **`boost_duration_setting:`** sets the boost duration, from 1 to 60 minutes. **`drying_duration_setting:`**
   sets the drying duration, from 1 to 120 minutes. Both are limited further by the maximum the dryer reports
-  with the duration: the hub sends that byte back and refuses a value above it.
-- Each number shows the duration the dryer reports, the same value as the `boost_duration:` or `drying_duration:`
-  sensor, and has no state until the first read. It does not show a value the dryer has not confirmed: after a
-  write the hub reads the register back, and the number shows that answer. A write the dryer does not acknowledge
-  leaves the old value and is logged. A change made on the panel shows at the next poll.
+  with the duration: the hub refuses a value above it and never sends it.
+- Each number shows the same value as the `boost_duration:` or `drying_duration:` sensor, the duration of the
+  current or last run, and has no state until the first read. It does not show a value the dryer has not
+  confirmed: after a write the hub reads that duration back, and the number shows that answer, so it stays at the
+  old value when the dryer keeps it. A write the dryer does not acknowledge leaves the old value and is logged. A
+  dryer that acknowledges with another value than the one sent is logged as a warning ("the device kept its own").
 - The hub does not write before the dryer has reported the maximum for that register, which the first poll brings.
   Until then a write is refused and logged.
 - Each number costs the register read of its sensor, once per poll for both. Declare it next to the sensor or
   alone. The numbers take every [number](https://esphome.io/components/number/) option, are accepted on
   `io_model: towel_dryer` only, and are rejected on every other device and on an entry without `io_device_type`.
-- The drying register showed the duration of the last run started, not a change made on the panel. A written
-  drying duration may therefore show only after the next run starts.
+- The registers the numbers show hold the duration of the current or last run, not a change made on the panel. A
+  written duration may therefore show only after the next run starts, if at all.
 - The same writes are available as the [`heating_control`](#the-heating_control-action) functions
   `set_boost_duration` and `set_drying_duration`.
 
 To test a dryer, in this order:
 
 1. Note the value a number shows and what the panel shows for that duration.
-2. Set another value with the number and look at the log for the line that says the write was acknowledged,
-   and at the value the number shows afterwards.
-3. Check whether the panel shows the new duration, and start a boost or a drying run from the hub: does it
-   last as long as the value you set?
-4. Set the old value again.
+2. With nothing running, set another value with the number and look at the log for the line that says the
+   write was acknowledged (or the warning that the dryer kept its own value), and at the value the number shows
+   afterwards.
+3. Check whether the panel shows the new duration, then start a boost or a drying run from the hub: does it
+   last as long as the value you set, or as long as before?
+4. During a run, set another value: does the time left on the panel change?
+5. Set the old value again.
 
-Report the model, the value you set, what the log said and what the panel and the run did.
+Report the model, the value you set, what the log said and what the panel and the run did in each step.
 
 ## Weather display of a towel dryer
 
 > [!NOTE]
-> Reported on a Thermor Allure 3 G ([issue #285](https://github.com/laberning/home_io_control/issues/285)), where
-> the three registers below were written and read back and the display followed. Which other towel dryers have
-> the display is not known, so the entities are experimental on every other dryer. A dryer without the display
+> Confirmed on a Thermor Allure 3 G ([issue #285](https://github.com/laberning/home_io_control/issues/285)): with
+> the vendor bridge switched off, the hub's entities wrote the three registers below, read them back and the
+> display followed. Which other towel dryers have the display is not known, so the entities are experimental on
+> every other dryer. A dryer without the display
 > shows no state for them. Please report your dryer's model and what its display did.
 
 Some towel dryers show a small weather block on their display: the day's lowest and highest temperature and one
@@ -738,12 +755,13 @@ them where they suit your forecast. Choose `none` to hide the weather block.
 ## Setting the clock of a heater
 
 > [!NOTE]
-> Experimental. The clock register is read on Atlantic Adelis towel dryers and a Sauter Hekla
+> Confirmed on a Thermor Allure 3 G ([issue #285](https://github.com/laberning/home_io_control/issues/285)), with
+> the vendor bridge switched off: the clock was in step after a boot and the hub wrote nothing; after the clock was
+> set an hour ahead on the dryer's panel, the next hourly check wrote it back and it held for more than 13 hours.
+> The register is also read on Atlantic Adelis towel dryers and a Sauter Hekla
 > ([issue #202](https://github.com/laberning/home_io_control/issues/202),
-> [issue #222](https://github.com/laberning/home_io_control/issues/222)), and a vendor bridge's write of it is
-> reported on a Thermor Allure 3 G ([issue #285](https://github.com/laberning/home_io_control/issues/285)). No write
-> by the hub has been confirmed on a heater yet. Please report what the log says and whether the heater's display
-> followed.
+> [issue #222](https://github.com/laberning/home_io_control/issues/222)). Every other heater is experimental. Please
+> report what the log says and whether the heater's display followed.
 
 Atlantic-group heaters keep their own clock, and their weekly programme runs on it. The vendor's bridge sets that
 clock; a heater that is paired with the hub alone is never given the time, so its programme can switch at the wrong
@@ -798,7 +816,8 @@ has a valid time:
    the clock in step starts the count again.
 
 The write does not start the short poll that a setting write does. A vendor bridge that is still running sets the same
-register and may overwrite the hub's value; the hub's next hourly read finds that and sets it again. A bridge that
+register and may overwrite the hub's value; the hub's next hourly read finds that and sets it again. The vendor bridge
+writes local time too, as measured on the Allure 3 G, so a bridge and a hub with the same time zone agree. A bridge that
 sets another time before every hourly check ends the hub's writes after three sets (step 5), so give both the same
 time zone. There is no entity and no `heating_control` function for the clock, and a water heater's clock is not
 covered.
@@ -863,8 +882,8 @@ device log.
 | `set_operating_mode` | `auto` \| `manual` \| `prog` \| `off` | Operating mode. |
 | `set_presence` | `on` \| `off` | Presence / absence (register `0x0110`). The AGILIA IO acknowledges it; no visible effect observed. A Sauter Hekla reports detected presence in the same register, which the `occupancy:` sensor shows. |
 | `set_open_window_detection` | `on` \| `off` | Switches the heater's open-window detection on or off (register `0x0106`). |
-| `set_boost_duration` | whole minutes, `1`–`60` | Sets a towel dryer's boost duration (register `0x013B`), sent with the maximum the dryer last reported for it. Experimental: no dryer has been written this register. Refused until the dryer has reported its maximum, and for a value above it. See [Setting the durations](#setting-the-durations). |
-| `set_drying_duration` | whole minutes, `1`–`120` | Sets a towel dryer's drying duration (register `0x013D`) the same way. Experimental. |
+| `set_boost_duration` | whole minutes, `1`–`60` | Sets a towel dryer's boost duration by writing one byte of minutes to register `0x013A`, the one the dryer counts a boost down in. Experimental: what a dryer does with it is not confirmed. Refused until the dryer has reported its maximum, and for a value above it. See [Setting the durations](#setting-the-durations). |
+| `set_drying_duration` | whole minutes, `1`–`120` | Sets a towel dryer's drying duration the same way, through register `0x013C`. Experimental. |
 | `set_central_heating_mode` | `on` \| `off` | Switches a mixed towel dryer's central-heating mode on or off (register `0x0153`). Experimental: no dryer has been written this register. See [Central-heating mode sensor and switch](#central-heating-mode-sensor-and-switch). |
 | `set_eco_setback` | kelvin, `2.0`–`9.0` in steps of `0.5` | Sets the eco setback, how far below the comfort setpoint an eco period heats (register `0x0104`). Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
 | `set_programme_day` | a day and up to 3 comfort periods | Writes one day of an Atlantic Divali radiator's weekly programme (registers `0x0131` to `0x0134`). Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
@@ -963,12 +982,12 @@ data:
   value: "3.5"
 ```
 
-The evidence for both writes is in [ADR 0145](../adr/0145-a-divalis-programme-and-eco-setback-are-written-and-read-back.md).
+The evidence for both writes is in [ADR 0153](../adr/0153-a-divalis-programme-and-eco-setback-are-written-and-read-back.md).
 
 ### Old function names
 
 The old names still work and send the same frames. Each call that uses one logs a warning and ends
-the result event's `message` with the new name. The old names stop working after January 2027
+the result event's `message` with the new name. The old names stop working after June 2027
 ([ADR 0109](../adr/0109-an-action-function-is-retired-in-two-stages.md)); change your automations to
 the new ones before then.
 

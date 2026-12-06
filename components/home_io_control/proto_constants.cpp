@@ -73,6 +73,10 @@ const char *command_name(uint8_t cmd) {
       return "TRANSFER_OPEN";
     case CMD_TRANSFER_OPEN_RESP:
       return "TRANSFER_OPEN_RESP";
+    case CMD_TRANSFER_WRITE_OPEN:
+      return "TRANSFER_WRITE_OPEN";
+    case CMD_TRANSFER_WRITE_OPEN_RESP:
+      return "TRANSFER_WRITE_OPEN_RESP";
     case CMD_UNKNOWN4A_REQ:
       return "UNKNOWN4A_REQ";
     case CMD_UNKNOWN4A_RESP:
@@ -262,7 +266,7 @@ constexpr CommandResultInfo COMMAND_RESULTS[] = {
     {RESULT_NO_CONTACT, "NO_CONTACT", "no communication to node"},
     {RESULT_MANUALLY_OPERATED, "MANUALLY_OPERATED", "manually operated by a user"},
     {RESULT_BLOCKED, "BLOCKED", "node has been blocked by an object"},
-    {RESULT_WRONG_SYSTEMKEY, "WRONG_SYSTEMKEY", "node contains the wrong system key"},
+    {RESULT_CODE_0_STATE_DONE, "CODE_0_STATE_DONE", "result code 0, execution state done"},
     {RESULT_PRIORITY_LEVEL_LOCKED, "PRIORITY_LEVEL_LOCKED", "node is locked on this priority level"},
     {RESULT_REACHED_WRONG_POSITION, "REACHED_WRONG_POSITION", "node stopped in another position than expected"},
     {RESULT_NO_EXECUTION, "NO_EXECUTION", "no movement of the node parameter"},

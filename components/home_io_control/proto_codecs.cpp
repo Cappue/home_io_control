@@ -611,13 +611,26 @@ bool decode_status_update_event(const IoFrame &frame, StatusUpdateEvent &out) {
   return true;
 }
 
-bool decode_transfer_open_reply(const IoFrame &f, TransferOpenReply &out) {
-  if (f.cmd != CMD_TRANSFER_OPEN_RESP || f.data_len != TRANSFER_OPEN_RESP_DATA_SIZE)
+namespace {
+
+/// Decode the `<handle> <status> <length u16 BE>` payload that answers an open of a read or of a write.
+bool decode_open_answer(const IoFrame &f, uint8_t expected_cmd, TransferOpenReply &out) {
+  if (f.cmd != expected_cmd || f.data_len != TRANSFER_OPEN_RESP_DATA_SIZE)
     return false;
   out.handle = f.data[0];
   out.status = f.data[1];
   out.length = read_u16_be(f.data + 2);
   return true;
+}
+
+}  // namespace
+
+bool decode_transfer_open_reply(const IoFrame &f, TransferOpenReply &out) {
+  return decode_open_answer(f, CMD_TRANSFER_OPEN_RESP, out);
+}
+
+bool decode_transfer_write_open_reply(const IoFrame &f, TransferOpenReply &out) {
+  return decode_open_answer(f, CMD_TRANSFER_WRITE_OPEN_RESP, out);
 }
 
 uint16_t transfer_chunk_count(uint16_t length) {
@@ -716,6 +729,37 @@ bool decode_status_functional_parameter(const IoFrame &reply, uint8_t fp, uint16
   if (!found)
     return false;
   word = *found;
+  return true;
+}
+
+bool decode_stored_position_reply(const IoFrame &f, StoredPositionReply &out) {
+  if (f.cmd != CMD_PRIVATE2_RESP || f.data_len < STORED_POSITION_REPLY_MIN_SIZE)
+    return false;
+  // A value whose high byte is POS_UNKNOWN is "none"; the bitmap still counts its bytes.
+  const auto value_of = [](const uint8_t *bytes) -> std::optional<uint16_t> {
+    return bytes[0] == POS_UNKNOWN ? std::nullopt : std::optional<uint16_t>(read_u16_be(bytes));
+  };
+  StoredPositionReply reply;
+  reply.result_code = result_code_of(f.data[0]);
+  reply.state = execution_state_of(f.data[0]);
+  reply.main_parameter = value_of(f.data + STORED_POSITION_REPLY_MAIN_PARAMETER_OFFSET);
+
+  // One two-byte value per FPI1 bit, bit 7 (FP1) first; a value the bitmap announces and the answer does not hold
+  // fails the whole decode.
+  const uint8_t fpi1 = f.data[STORED_POSITION_REPLY_FPI1_OFFSET];
+  size_t offset = STORED_POSITION_REPLY_VALUES_OFFSET;
+  for (uint8_t fp = 1; fp <= STORED_POSITION_REPLY_FP_COUNT; fp++) {
+    if ((fpi1 & fp_bitmap_bit(fp)) == 0)
+      continue;
+    if (offset + STATUS_FP_VALUE_SIZE > f.data_len)
+      return false;
+    reply.functional_parameters[fp - 1U] = value_of(f.data + offset);
+    offset += STATUS_FP_VALUE_SIZE;
+  }
+  if (offset + 1 != f.data_len)
+    return false;
+  reply.fpi2 = f.data[offset];
+  out = reply;
   return true;
 }
 

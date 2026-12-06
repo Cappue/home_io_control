@@ -12,6 +12,8 @@
 /// in dedicated translation units so this file remains the place to understand how the
 /// component is brought up and driven over time.
 
+#include "hub_event_fields.h"
+#include "esphome/core/application.h"
 #include "hub_internal.h"
 #include "decisions_channel.h"
 #include "decisions_exchange.h"
@@ -416,6 +418,54 @@ bool IOHomeControlComponent::radio_work_running() const {
   return this->busy_ || this->management_actions_.operation_owns_radio();
 }
 
+#ifdef IOHOME_BRIDGE_FIRMWARE_UPDATE
+void IOHomeControlComponent::trigger_bridge_firmware_update() {
+  if (this->radio_work_running()) {
+    ESP_LOGW(detail::TAG, "Bridge firmware update: radio work is running, ignoring press");
+    return;
+  }
+  this->bridge_firmware_update_.press();
+}
+
+#endif
+
+#if defined(IOHOME_BRIDGE_FIRMWARE_UPDATE) || defined(IOHOME_LR1121_FIRMWARE_UPDATE)
+void IOHomeControlComponent::publish_firmware_update_result_(const char *action, bool success,
+                                                             const std::string &message) {
+  if (success) {
+    ESP_LOGI(detail::TAG, "%s: %s", action, message.c_str());
+  } else {
+    ESP_LOGE(detail::TAG, "%s failed: %s", action, message.c_str());
+  }
+  if (!this->hub_events_.wanted(HubEventKind::ACTION_RESULT))
+    return;
+  ManagementActionResult result;
+  result.action = action;
+  result.success = success;
+  result.message = message;
+  this->hub_events_.emit(HubEventKind::ACTION_RESULT, detail::build_action_result_data(result));
+}
+#endif
+
+#ifdef IOHOME_BRIDGE_FIRMWARE_UPDATE
+BridgeFirmwareUpdateHub IOHomeControlComponent::make_bridge_firmware_update_hub_() {
+  BridgeFirmwareUpdateHub hub;
+  hub.radio = [this]() { return this->radio_; };
+  hub.radio_work_running = [this]() { return this->radio_work_running(); };
+  hub.with_busy = [this](const std::function<void()> &work) { this->with_busy_(work); };
+  // The controller is the self key of the scheduler timeout (its own, apart from the hub's); the controller guards a
+  // stale expiry itself.
+  hub.arm_timeout = [this](uint32_t ms, std::function<void()> on_expiry) {
+    App.scheduler.set_timeout(static_cast<const void *>(&this->bridge_firmware_update_), ms, std::move(on_expiry));
+  };
+  hub.report = [this](bool success, const std::string &message) {
+    this->publish_firmware_update_result_(ACTION_UPDATE_BRIDGE_FIRMWARE, success, message);
+  };
+
+  return hub;
+}
+#endif
+
 #ifdef IOHOME_LR1121_FIRMWARE_UPDATE
 void IOHomeControlComponent::trigger_lr1121_firmware_update() {
   if (this->radio_work_running()) {
@@ -429,11 +479,20 @@ void IOHomeControlComponent::trigger_lr1121_firmware_update() {
 /// Delegate outbound exchange to ExchangeEngine, with busy_ held, and refuse it while other radio work runs.
 ExchangeOutcome IOHomeControlComponent::send_and_receive_(const IoFrame &request, IoFrame &response, uint32_t freq,
                                                           const decisions::AttemptRequest &attempts) {
-  // The one place every hub exchange starts from, so the one place the rule is enforced (ADR 0141): an ESPHome
-  // automation can run in the middle of radio work, and what it starts there must not open a second exchange inside
-  // the first. Nothing is sent and nothing is recorded: the device was never asked.
+  // The one place every hub exchange starts from, so the one place the rule is enforced (ADR 0141): an exchange never
+  // opens inside other radio work. Nothing is sent and nothing is recorded: the device was never asked.
+  //
+  // Nothing reaches this in normal operation, which is why a refusal is a fault of the hub and logged as one. An
+  // exchange starts in two ways only: the loop runs a queued operation or a due poll, or a scheduler timeout runs a
+  // transfer reader's step, each only while the hub is not busy (a hub action runs from start to end inside one call,
+  // so none is open when the loop or the scheduler runs); or a hub action calls into the hub, and
+  // ManagementActions::dispatch_() refuses an action while radio work or another action runs.
+  // An ESPHome automation that fires in the middle of an exchange can only queue a command or start an action, and
+  // the action is refused there. The hub's direct methods are not public (ADR 0143).
   if (this->radio_work_running()) {
-    ESP_LOGW(detail::TAG, "Exchange with device %s refused: other radio work is running, nothing was sent",
+    ESP_LOGE(detail::TAG,
+             "Exchange with device %s refused: other radio work is running, nothing was sent. This is a fault of the "
+             "hub, please report it",
              node_id_to_string(request.dst).c_str());
     return ExchangeOutcome::REFUSED;
   }
@@ -471,8 +530,6 @@ HeaterControllerHub IOHomeControlComponent::make_heater_controller_hub_() {
     switch (this->exchange_and_record_(device_id, request, response, {false, 0, max_tries})) {
       case RequestResult::REPLY:
         return HeaterExchangeResult::REPLY;
-      case RequestResult::REFUSED:
-        return HeaterExchangeResult::REFUSED;
       case RequestResult::FAILED:
       case RequestResult::ACCEPTED_NO_PAYLOAD:
       case RequestResult::UNCONFIRMED:
@@ -484,10 +541,10 @@ HeaterControllerHub IOHomeControlComponent::make_heater_controller_hub_() {
   hub.execute = [this](const std::string &device_id, const char *action, const HeaterExecuteAcceptsFn &accepts,
                        const char *rejection_profile, const HeaterExecuteBuildFn &build, HeaterExecuteKind kind) {
     const ExecuteRequestSpec spec{action, false};
-    return (kind == HeaterExecuteKind::WITH_ROLLBACK
-                ? this->run_execute_operation_(device_id, spec, accepts, rejection_profile, build)
-                : this->try_execute_operation_(device_id, spec, accepts, rejection_profile, build))
-        .accepted();
+    return decisions::heater_step_result_of(
+        kind == HeaterExecuteKind::WITH_ROLLBACK
+            ? this->run_execute_operation_(device_id, spec, accepts, rejection_profile, build)
+            : this->try_execute_operation_(device_id, spec, accepts, rejection_profile, build));
   };
   hub.status_read = [this](const std::string &device_id, const IoFrame &request, uint32_t retry_after_fail_ms,
                            uint8_t max_tries) {
@@ -495,10 +552,6 @@ HeaterControllerHub IOHomeControlComponent::make_heater_controller_hub_() {
   };
   // set_timeout() is protected on the real ESPHome Component, so the lambda defined here is the legitimate caller.
   hub.poll_backoff = [this](const std::string &device_id, bool auth_like) {
-    // A poll that ends while other radio work runs was refused (send_and_receive_()), never answered: the device was
-    // not silent, so the ladder is left alone. A poll the dispatcher starts runs with the hub idle.
-    if (this->radio_work_running())
-      return;
     this->schedule_background_poll_backoff_(device_id, auth_like);
   };
   hub.wall_clock = [this]() { return this->time_source_ ? this->time_source_() : std::optional<HeaterClock>{}; };
@@ -506,6 +559,16 @@ HeaterControllerHub IOHomeControlComponent::make_heater_controller_hub_() {
     this->set_timeout(id, delay_ms, std::move(callback));
   };
   hub.queue_status_request = [this](const std::string &device_id) { this->queue_request_device_status(device_id); };
+  // The write of a data-object entry runs its session through the same recorded exchange as a transfer read (ADR 0152).
+  hub.transfer_exchange = [this](const std::string &device_id, const IoFrame &request, IoFrame &response) {
+    return this->exchange_recorded_(device_id, request, response);
+  };
+  hub.transfer_device_in_use = [this](const std::string &device_id) {
+    return this->transfer_reader_.device_in_use(device_id);
+  };
+  hub.read_data_object = [this](const std::string &device_id, DeviceReading reading) {
+    return this->request_device_reading_(device_id, reading);
+  };
   return hub;
 }
 
@@ -541,6 +604,9 @@ ManagementActionsHub IOHomeControlComponent::make_management_actions_hub_() {
   };
   hub.queue_set_favorite_position = [this](const std::string &device_id, uint8_t position) {
     return this->queue_set_favorite_position(device_id, position);
+  };
+  hub.queue_clear_favorite_position = [this](const std::string &device_id) {
+    return this->queue_clear_favorite_position(device_id);
   };
   hub.queue_device_command = [this](const std::string &device_id, CoverCommand cmd) {
     return this->queue_device_command(device_id, cmd);
@@ -593,7 +659,6 @@ RecordedAnswer IOHomeControlComponent::exchange_recorded_(const std::string &dev
     case RequestResult::UNCONFIRMED:  // only a CMD_EXECUTE ends so; a read never does
       return RecordedAnswer::ACCEPTED_NO_REPLY;
     case RequestResult::FAILED:
-    case RequestResult::REFUSED:  // never reached from a loop pass, where the transfer reader and probes run
       break;
   }
   return RecordedAnswer::SILENT;
@@ -744,11 +809,7 @@ bool IOHomeControlComponent::log_wifi_coexistence_hint_() {
   return true;
 }
 
-void IOHomeControlComponent::loop() {
-  if (!this->initialized_)
-    return;
-  if (!this->wifi_hint_done_)
-    this->log_wifi_coexistence_hint_();
+void IOHomeControlComponent::report_radio_failure_change_() {
   // A driver that latches a failure after setup (a runtime BUSY timeout) short-circuits every later
   // command while the component keeps running. Say so once, when it happens: an error line, ESPHome's
   // warning status (which drives a configured status_led) and every device's Active Issue sensor,
@@ -756,12 +817,28 @@ void IOHomeControlComponent::loop() {
   if (!this->radio_failure_reported_ && this->radio_->is_failed()) {
     this->radio_failure_reported_ = true;
     const char *const reason = this->radio_->failure_reason();
-    ESP_LOGE(TAG, "Radio stopped responding: %s; reboot the board", reason != nullptr ? reason : "no recorded cause");
+    // A bridge that an update can bring back names that in its reason; any other failure needs a reboot.
+    const char *const hint = this->radio_->firmware_info().updatable ? "" : "; reboot the board";
+    ESP_LOGE(TAG, "Radio stopped responding: %s%s", reason != nullptr ? reason : "no recorded cause", hint);
     this->status_set_warning("radio stopped responding");
     // Every device's Active Issue sensor shows it: a dead radio breaks every device.
     for (const auto &entry : this->registry_)
       this->notify_device_update_(entry.first);
+  } else if (this->radio_failure_reported_ && !this->radio_->is_failed()) {
+    // A bridge that was updated is a radio again.
+    this->radio_failure_reported_ = false;
+    this->status_clear_warning();
+    for (const auto &entry : this->registry_)
+      this->notify_device_update_(entry.first);
   }
+}
+
+void IOHomeControlComponent::loop() {
+  if (!this->initialized_)
+    return;
+  if (!this->wifi_hint_done_)
+    this->log_wifi_coexistence_hint_();
+  this->report_radio_failure_change_();
   this->update_idle_loop_request_();
   if (this->radio_test_mode_)
     return;

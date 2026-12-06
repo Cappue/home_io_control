@@ -466,6 +466,7 @@ FEATURES = (
     "NO_STATUS_READ",
     "HEAT_PUMP_ENERGY",
     "HEAT_PUMP_OUTDOOR_TEMPERATURE",
+    "BOILER_TEMPERATURES",
     "HOT_WATER_TARGET_20_62",
     "HOT_WATER_BOOST_FP16",
     "HOT_WATER_AWAY_FP16",
@@ -499,9 +500,11 @@ FEATURES = (
 # reading that another entry names first) says which in "reading". A reading that can be written (a towel dryer's
 # durations, ADR 0110; its central-heating mode, a register of its own) can also name a "setting_key": the YAML key of
 # the entity that writes it, whose kind "setting_entity" names: a "number", with its range ("setting_min",
-# "setting_max"; whole units, so the step is 1) and the entry's "unit" and "device_class", a "switch" for a 0/1
+# "setting_max"; the optional "setting_step" is 1, whole units, unless the entry says another) and the entry's "unit"
+# and "device_class", a "switch" for a 0/1
 # register, or a "select" for a named reading, with its "setting_options" (the names the C++ row's value_name gives, each
-# one the row's value_for_name knows). A setting entity needs no "key": a reading that only the entity that writes it
+# one the row's value_for_name knows, except the names a "setting_read_only_options" lists: states the reading can show
+# that the entity never writes). A setting entity needs no "key": a reading that only the entity that writes it
 # shows has "key": None. A reading has a key or a companion, never both. A cover's reading
 # has an "opt_in_key" instead of a capability: the YAML key of the cover whose presence (and, for `battery`, a true
 # value) declares the reading and creates its companion; where the reading is read on a schedule ("event" or
@@ -579,6 +582,14 @@ DEVICE_READINGS = {
     "HEAT_PUMP_HEATING_ENERGY": {"feature": "HEAT_PUMP_ENERGY", "source": "data_object", "platform": "sensor", "registers": (), "key": "heating_energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing", "update_interval_ms": 3600000},
     "HEAT_PUMP_HOT_WATER_ENERGY": {"feature": "HEAT_PUMP_ENERGY", "source": "data_object", "platform": "sensor", "registers": (), "key": "hot_water_energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing", "update_interval_ms": 3600000},
     "HEAT_PUMP_OUTDOOR_TEMPERATURE": {"feature": "HEAT_PUMP_OUTDOOR_TEMPERATURE", "source": "data_object", "platform": "sensor", "registers": (), "key": "outdoor_temperature", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 600000},
+    "BOILER_ZONE_TEMPERATURE": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "zone_temperature", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 600000},
+    "BOILER_HEATING_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "heating_target", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 600000},
+    "BOILER_COMFORT_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "comfort_target", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 3600000, "setting_key": "comfort_target_setting", "setting_entity": "number", "setting_min": 5.0, "setting_max": 35.0, "setting_step": 0.5},
+    "BOILER_ECO_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "eco_target", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 3600000, "setting_key": "eco_target_setting", "setting_entity": "number", "setting_min": 5.0, "setting_max": 35.0, "setting_step": 0.5},
+    "BOILER_HOT_WATER_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "hot_water_target", "entity": "sensor", "unit": "°C", "accuracy": 0, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 3600000},
+    "BOILER_HEATING_MODE": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "update_interval_ms": 600000, "setting_key": "heating_mode", "setting_entity": "select", "setting_options": ("comfort", "eco", "scheduling", "stop", "other"), "setting_read_only_options": ("other",)},
+    "BOILER_HOT_WATER_COMFORT_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "unit": "°C", "device_class": "temperature", "update_interval_ms": 3600000, "setting_key": "hot_water_comfort_target", "setting_entity": "number", "setting_min": 30.0, "setting_max": 65.0, "setting_step": 1},
+    "BOILER_HOT_WATER_ECO_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "unit": "°C", "device_class": "temperature", "update_interval_ms": 3600000, "setting_key": "hot_water_eco_target", "setting_entity": "number", "setting_min": 30.0, "setting_max": 65.0, "setting_step": 1},
 }
 
 # What to declare when a key of DEVICE_READINGS is used on a kind without its capability, by capability.
@@ -595,6 +606,7 @@ READING_FEATURE_HINTS = {
     "REPORTS_HEATING_LEVEL": "an electrical heater: set io_device_type: electrical_heater and either io_subtype: 0 without io_model (a plain heater) or io_subtype: 1 with io_model: towel_dryer",
     "HEAT_PUMP_ENERGY": "an Atlantic heat pump: set io_device_type: heat_pump and io_subtype: 1",
     "HEAT_PUMP_OUTDOOR_TEMPERATURE": "an Atlantic heat pump: set io_device_type: heat_pump and io_subtype: 1",
+    "BOILER_TEMPERATURES": "an Atlantic boiler: set io_device_type: heat_pump and io_subtype: 2",
 }
 
 # What to do when a key of DEVICE_READINGS is used on a kind of a device type that has the capability on other kinds,
@@ -661,6 +673,7 @@ DEVICE_FEATURES = {
     "electrical_heater/1/heater_with_light": frozenset({"WINDOW_COMPANIONS", "NIGHT_LIGHT", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK"}),
     "electrical_heater/0/pilot_wire_interface": frozenset({"NO_STATUS_READ"}),
     "heat_pump/1": frozenset({"HEAT_PUMP_ENERGY", "HEAT_PUMP_OUTDOOR_TEMPERATURE", "NO_STATUS_READ"}),
+    "heat_pump/2": frozenset({"BOILER_TEMPERATURES", "NO_STATUS_READ"}),
 }
 
 # The kinds no capture or report has confirmed on a real device (device_type_flags::EXPERIMENTAL in
@@ -672,7 +685,6 @@ EXPERIMENTAL_KINDS = frozenset(
         "light/2",
         "lock/1",
         "lock/2",
-        "heat_pump/2",
         "swinging_shutter/58",
         "sliding_window/1",
     }
@@ -1158,6 +1170,7 @@ MANAGEMENT_ACTIONS = {
     "pull_key": (("controller_id",), False),
     "set_position_automatic": (("device_id", "position"), False),
     "set_favorite_position": (("device_id", "position"), False),
+    "clear_favorite_position": (("device_id",), False),
     "probe_device": (("device_id", "probe", "index"), True),
     "probe_sweep": (("device_id", "probe", "first_index", "last_index"), True),
 }

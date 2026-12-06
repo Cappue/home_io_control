@@ -340,7 +340,7 @@ Wall-clock ceiling on one whole exchange, including retries. `exchange_start_res
 may run, so a try only starts if it can finish inside the budget. The time already spent, the gap
 before the try, the try's own transmission (about 520 ms with the default 510 ms wake-up preamble,
 [ADR 0044](../adr/0044-chip-neutral-transmit-intent-wake-level-idle-scanning-and-air-time.md)), the
-window the try then listens (about 10 ms of channel check and hop around each transmit are counted too),
+window the try then listens (the radio's channel check and setup around each transmit are counted too: 14 to 27 ms, depending on the radio, [ADR 0149](../adr/0149-an-attempt-costs-the-channel-check-and-the-setup-of-the-radio-in-use.md)),
 and, when the device has already challenged in this exchange, the wait for its final reply and the
 answer to its challenge must together stay below it ([ADR 0073](../adr/0073-a-read-plans-its-attempts-and-an-attempt-must-fit-the-budget-with-its-windows.md),
 [ADR 0075](../adr/0075-commands-and-the-key-pull-take-the-attempt-plan-and-early-attempts-listen-short.md)).
@@ -593,7 +593,11 @@ can still say "moving" while the motor winds down), or when an exchange sent whi
 the device was believed moving (other than a `stop`) draws no frame at all; the next exchange then
 leads with the wake-up preamble. An exchange that draws no frame does not end the move while the
 remaining travel time the device last reported has not run out: a moving receiver that missed one
-frame is still moving, so the next poll leads short again. The read at the predicted end of travel
+frame is still moving, so the next poll leads short again. A `stop` the device received ends that
+wait, whoever sent it: the hub's own, another two-way controller's or a linked one-way remote's. The
+belief that the device was moving stays, and the next poll is a settling read (short, then wake-up,
+wake-up), so a silent short try then counts as rest and the stop shows within a few seconds
+([ADR 0145](../adr/0145-every-stop-a-device-receives-ends-its-remaining-time-hold.md)). The read at the predicted end of travel
 (described on the [cover page](cover.md)) leads with the wake-up
 preamble, since the cover has come to rest by its own count. Experimental: no low-power cover that
 reports a remaining time has confirmed this on hardware. A status poll that only looks at a cover that is probably still moving (most scheduled polls) makes
@@ -604,13 +608,15 @@ that confirms a cover that stopped short of its target, and a one-off or refresh
 itself never changes between tries. A mains-powered VELUX receiver that is always listening rejects the wake-up preamble, so declare it `low_power: false`.
 
 To see which preamble reaches a device how soon after it last answered, read the per-try log lines.
-Each carries `preamble=` (programmed bytes) and `age_ms=` (time since the device was last heard; `n/a` when it
-never was, or the switch is off):
+Each carries `preamble=` (programmed bytes) and `age_ms=` (time since the device was last heard, counted to the
+start of the try; `n/a` when it never was, or the switch is off). `wait_ms=` on the lines of an answered try and of a
+challenge is the time from the end of the request's transmission to the first reply, the time the reply windows
+measure, so it does not include the channel check, a back-off or the transmission itself:
 
 ```
 Try 1 ended: no first response for cmd=PRIVATE(0x03) within 400 ms preamble=32 age_ms=6712
-Try 3 answered: cmd=PRIVATE(0x03) wait_ms=231 preamble=1024 age_ms=8190
-Auth challenge try=1 wait_ms=26 req_cmd=0x00 req_len=6 preamble=32 age_ms=1034 answer_us=8650
+Try 3 answered: cmd=PRIVATE(0x03) wait_ms=44 preamble=1024 age_ms=8190
+Auth challenge try=1 wait_ms=4 req_cmd=0x00 req_len=6 preamble=32 age_ms=1034 answer_us=8650
 ```
 
 `answer_us=` on the challenge line is the time from receiving the device's challenge until the hub

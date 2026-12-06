@@ -8,9 +8,9 @@ and hubs that make good key sources, the wired bridges, and the products control
 
 | Device | Status |
 |---|---|
-| INTEGRA roof-window actuator | ✅ Confirmed — open, close, position, ventilation. A second installation of five type 4/1 windows (factory name "Window operator") answers keyed roll-calls and commands under a key copied from a KLR 100, reported with another controller. This component found all five in one Scan Paired Devices run, read their positions and moved one (issue #242) |
+| INTEGRA roof-window actuator | ✅ Confirmed — open, close, position, ventilation. A second installation of five type 4/1 windows (factory name "Window operator") answers keyed roll-calls and commands under a key copied from a KLR 100, reported with another controller. This component found all five in one Scan Paired Devices run, read their positions and moved one. They answer the sun level and battery level requests with "command unknown", reported with another controller (issue #242) |
 | INTEGRA roller shutter, mains-wired | 📣 Reported — a 230 V installation of two window actuators and their shutters, driven alongside two KLR 200s (issue #57) |
-| INTEGRA CVP flat roof window (060090), two-way | 📣 Reported (one reporter, Heltec V3, SX1262) — the key pulled from a KLR 200; open, close and set position, with position feedback, and the rain sensor read. A real rain event is not tested yet (issue #272) |
+| INTEGRA CVP flat roof window (060090), two-way | ✅ Confirmed (one reporter, Heltec V3, SX1262) — the key pulled from a KLR 200; open, close and set position, with position feedback, and the rain sensor read, which followed real rain in both directions (issue #272) |
 | INTEGRA CVP roof window (060090) behind a KLI 311 wall switch, 1W enrollment | 📣 Reported — the windows moved on Enroll (two windows, Heltec Wireless Paper V1.2, SX1262, issue #249); commands afterwards not reported yet. Discover & Pair got no answer (`rf_silent`) |
 | KLR 100 two-way control pad | 📣 Reported as a key-extraction source — with System settings, Copy system open, the pad answers an addressed key request and proves the key; reported with another controller. While Copy system runs (not when the entry is only highlighted), the pad answers this component's discovery as a remote controller; the key pull through the hub is untested (issue #242) |
 | KLR 200 two-way control pad | ✅ Confirmed as a key-extraction source |
@@ -24,9 +24,9 @@ and hubs that make good key sources, the wired bridges, and the products control
 | INTEGRA SOLAR blinds | 📣 Reported, no capture |
 | SML electric roller shutter, 1W enrollment + control | ✅ Confirmed — Gear on the KLI, wait for the ready sequence, then Enroll, `low_power: false`. A one-way cover with a `timed` slider is reported on shutters behind a KUX 110 (issue #74) |
 | SML electric roller shutter, two-way | 📣 Reported (one reporter) — Discover & Pair after Gear, with a short discovery preamble; open, close, stop mid-travel, set position and status |
-| Interior blinds behind a KLI 312, 1W enrollment + control | ✅ Confirmed — `enrollment_classes: [vertical_interior_blind, interior_venetian_blind]`, `low_power: true` |
-| DSL solar blackout blind (MK04), two-way | ✅ Confirmed (one reporter, four blinds, Heltec V4.3) — Discover & Pair after Gear on the KLI 312, `vertical_interior_blind`, `low_power: true`; position during the move and at its end, battery level. One paired only after a full reset and pairing it with its KLI 312 again (issue #57) |
-| SSS solar blackout awning, two-way | 📣 Reported (one reporter, SX1262) — Gear on the KLI 313, then Discover & Pair with `pairing_discovery_preamble_ms: 7`, no reset; it reports itself as `roller_shutter`. Open, close, set position, status and battery level; the KLI keeps working. `stop` mid-travel not reported (issue #74) |
+| Interior blinds behind a KLI 312, 1W enrollment + control | ✅ Confirmed — `enrollment_classes: [vertical_interior_blind, interior_venetian_blind]`, `low_power: true`; a DSL MK06 solar blackout blind starts from rest on the first press only with `low_power: true` (issue #279) |
+| DSL solar blackout blind (MK04), two-way | ✅ Confirmed (one reporter, four blinds, Heltec V4.3) — Discover & Pair after Gear on the KLI 312, `vertical_interior_blind`, `low_power: true`; position during the move and at its end, battery level; no sun level (it answers the request with "command unknown"). One paired only after a full reset and pairing it with its KLI 312 again (issue #57). A DSL MK06 paired the same way on an ESP32 with a hand-wired Wio-SX1262; set position, favourite position and stop mid-travel work (issue #279) |
+| SSS solar blackout awning, two-way | 📣 Reported (one reporter, SX1262) — Gear on the KLI 313, then Discover & Pair with `pairing_discovery_preamble_ms: 7`, no reset; it reports itself as `roller_shutter`. Open, close, stop mid-travel, set position, status and battery level; the KLI keeps working. Two SSS behind one KLI 313 pair one after the other: Gear and Discover & Pair once per awning (issue #74) |
 | SSS solar blackout awning, 1W enrollment + control | 📣 Reported (one reporter, SX1262) — `vertical_exterior_awning`, `manufacturer: velux`, `execute_broadcast: all`, `low_power: true`; open, close, stop, and a one-way cover follows the KLI 313 (issue #74) |
 | FSC solar pleated blind, 1W enrollment + control | 📣 Reported (one reporter) — reset, pair the KLI, Gear, wait for the ready sequence, then Enroll; `enrollment_classes: [vertical_interior_blind, interior_venetian_blind]`, `low_power: true`. Discover & Pair got no answer. A one-way cover with a `timed` slider showed 48 % for 50 % (issue #74) |
 
@@ -306,7 +306,9 @@ cover:
 ```
 
 This is hardware-validated on a VELUX INTEGRA roof-window actuator with a wired rain sensor (issue
-#98). The reading is as fresh as the interval and uses transmit time on a shared band, so pick the
+#98). On a CVP 060090 flat roof window the sensor followed real rain in both directions, the start
+and the end of the rain ([issue #272](https://github.com/laberning/home_io_control/issues/272)).
+The reading is as fresh as the interval and uses transmit time on a shared band, so pick the
 interval with [Polling for rain](../configuration/cover.md#polling-for-rain). VELUX KLF 200 API
 specification v3.18 (section 8.1) describes the same arrangement: a gateway learns of rain only by
 asking the window. Only a VELUX window is validated for this reading; on another manufacturer's device the
@@ -326,7 +328,9 @@ Other signs of a rain closure, without the poll:
 
 - **Last Command Source** shows `rain_sensor(0x02)` after a poll that follows a rain closure.
 - The cover stops at the ventilation position (about 93 % closed on the INTEGRA window that
-  reported this) instead of opening fully.
+  reported this, fully closed on a CVP 060090) instead of opening fully.
+- The action [`force_open_device`](../configuration/actions.md#force_open_device) does not lift
+  the rain protection: a CVP 060090 answered it with result code 9 and stayed closed.
 
 The same read is available once as the `limitation` [diagnostic probe](../diagnostic-probes.md),
 for checking what a window reports without enabling the sensor.

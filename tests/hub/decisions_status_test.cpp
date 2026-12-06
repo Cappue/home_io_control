@@ -526,3 +526,51 @@ TEST(DecisionsHeardSourceLog, OnlyARequestFromAForeignNodeNamesAController) {
   EXPECT_FALSE(decisions::names_foreign_controller(frame(own, true, false), own, false)) << "our own request";
   EXPECT_FALSE(decisions::names_foreign_controller(frame(foreign, true, false), own, true)) << "a registered device";
 }
+
+// ========================================================================================
+// Reading poll refusal (ADR 0146)
+// ========================================================================================
+
+namespace {
+IoFrame error_reply_with(std::initializer_list<uint8_t> payload) {
+  IoFrame frame{};
+  const std::vector<uint8_t> bytes(payload);
+  set_cmd(frame, CMD_ERROR_RESP, bytes.data(), static_cast<uint8_t>(bytes.size()));
+  return frame;
+}
+}  // namespace
+
+TEST(Decisions, OnlyCommandUnknownEndsAReadingPoll) {
+  EXPECT_TRUE(decisions::reading_refusal_ends_poll(error_reply_with({0x08})));  // FE 08
+  for (const uint8_t code : {0x28, 0x38, 0x70, 0x10, 0x00})
+    EXPECT_FALSE(decisions::reading_refusal_ends_poll(error_reply_with({code}))) << "code byte " << int(code);
+}
+
+TEST(Decisions, AnEmptyErrorReplyOrAnotherCommandDoesNotEndAReadingPoll) {
+  EXPECT_FALSE(decisions::reading_refusal_ends_poll(error_reply_with({})));
+  IoFrame other{};
+  const uint8_t payload[1] = {RESULT_COMMAND_UNKNOWN};
+  set_cmd(other, CMD_PRIVATE_RESP, payload, sizeof(payload));
+  EXPECT_FALSE(decisions::reading_refusal_ends_poll(other));
+}
+
+// === A changed limitation reading reads the status ===
+
+TEST(Decisions, AChangeBetweenTwoKnownValuesOfALimitationReadsTheStatusInBothDirections) {
+  EXPECT_TRUE(decisions::reading_change_reads_status(true, 0.0F, 1.0F)) << "rain on: the window closes";
+  EXPECT_TRUE(decisions::reading_change_reads_status(true, 1.0F, 0.0F)) << "rain off or an override";
+}
+
+TEST(Decisions, TheFirstValueAfterBootAndADropToUnknownReadNoStatus) {
+  EXPECT_FALSE(decisions::reading_change_reads_status(true, std::nullopt, 1.0F));
+  EXPECT_FALSE(decisions::reading_change_reads_status(true, 1.0F, std::nullopt));
+  EXPECT_FALSE(decisions::reading_change_reads_status(true, std::nullopt, std::nullopt));
+}
+
+TEST(Decisions, AnUnchangedLimitationReadsNoStatus) {
+  EXPECT_FALSE(decisions::reading_change_reads_status(true, 1.0F, 1.0F));
+}
+
+TEST(Decisions, AChangeOfAReadingThatCannotMoveTheDeviceReadsNoStatus) {
+  EXPECT_FALSE(decisions::reading_change_reads_status(false, 20.0F, 30.0F));
+}

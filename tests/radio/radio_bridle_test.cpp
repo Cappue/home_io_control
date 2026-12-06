@@ -176,8 +176,10 @@ TEST(RadioBridle, ThisProtocolRefusesTheMinorBeforeAndTheMinorAfter) {
     FakeCoprocessor::Config cfg;
     cfg.proto_minor = static_cast<uint8_t>(PROTO_MINOR + delta);
     Rig rig(cfg);
-    EXPECT_FALSE(rig.radio.init()) << "minor " << int(cfg.proto_minor);
-    EXPECT_STREQ(rig.radio.failure_reason(), "protocol version mismatch");
+    // The driver is kept with the radio down, so the update through the loader stays possible (spec §10.3).
+    EXPECT_TRUE(rig.radio.init()) << "minor " << int(cfg.proto_minor);
+    EXPECT_FALSE(rig.radio.link_running());
+    EXPECT_TRUE(rig.radio.firmware_info().version_refused);
   }
 }
 
@@ -213,13 +215,13 @@ TEST(RadioBridle, TheVersionOfTheCoprocessorIsKeptForTheGate) {
   EXPECT_FALSE(rig.radio.coproc_supports(PROTO_MINOR + 1));
 }
 
-TEST(RadioBridle, AVersionMismatchFailsAndIsNotConfigured) {
+TEST(RadioBridle, AVersionMismatchLeavesTheRadioDownAndIsNotConfigured) {
   FakeCoprocessor::Config cfg;
   cfg.proto_minor = PROTO_MINOR + 1;
   Rig rig(cfg);
-  EXPECT_FALSE(rig.radio.init());
-  EXPECT_TRUE(rig.radio.is_failed());
-  EXPECT_STREQ(rig.radio.failure_reason(), "protocol version mismatch");
+  EXPECT_TRUE(rig.radio.init());
+  EXPECT_FALSE(rig.radio.link_running());
+  EXPECT_TRUE(rig.radio.firmware_info().version_refused);
   EXPECT_TRUE(rig.commands_of<SetParams>(MsgType::SET_PARAMS).empty());
 }
 
@@ -1531,6 +1533,8 @@ TEST(RadioBridle, WhatTheHubAsksOfTheDriverComesFromThePhy) {
   Rig rig;
   TuningConfig tuning;
   EXPECT_EQ(rig.radio.hop_dwell_ms(tuning), 2);
+  EXPECT_EQ(rig.radio.channel_check_ms(), io2g4_phy().channel_check_ms());
+  EXPECT_EQ(rig.radio.tx_setup_ms(), io2g4_phy().tx_setup_ms());
   EXPECT_EQ(rig.radio.cca_settle_us(), 0u) << "the co-processor holds the reply until it has read";
   EXPECT_EQ(rig.radio.preamble_bits_per_byte(), io2g4_phy().preamble_bits_per_byte());
   EXPECT_EQ(rig.radio.band().air_hz, IO_2G4_BAND.air_hz);

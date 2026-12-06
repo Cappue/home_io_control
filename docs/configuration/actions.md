@@ -14,7 +14,7 @@ same actions as `home_io_control.<action>`, with or without `api:`: see
 | [`rename_device`](#rename_device) | Renames a paired actuator and reads the name back to confirm the write. | Yes |
 | [`identify_device`](#identify_device) | Makes a device physically identify itself (jog/flash) for its own default time so you can tell which physical motor a device ID belongs to. | No — no readback exists for a jog |
 | [`identify_device_for`](#identify_device_for) ⚠️ *experimental* | Identifies for a number of seconds you choose, or stops a running identify with `0` (the stop is confirmed on a VELUX roof-window actuator). | No — no readback exists for a jog |
-| [`force_open_device`](#force_open_device) ⚠️ *experimental* | Requests a fully-open move at elevated protocol priority, intended to override wind/rain soft locks. | No — the outcome is asynchronous |
+| [`force_open_device`](#force_open_device) ⚠️ *experimental* | Requests a fully-open move at elevated protocol priority. A VELUX INTEGRA window under its rain protection keeps to its rain limit and stays closed. | No — the outcome is asynchronous |
 | [`set_position_automatic`](#set_position_automatic) | Moves a cover at automation priority, which a locked motor (behind a wired A/M switch on M, for example) refuses. | No — the outcome is asynchronous |
 | [`scan_paired_devices`](#scan_paired_devices-roll-call) | Broadcasts a roll-call and reports every already-paired device that answers — no target `device_id`, no arguments at all. Also reachable as a one-tap button via `scan_paired_devices_button: true`. | No — nothing here is read back either |
 | [`oneway_set_position`](#oneway_set_position) | Sends a numeric position as a configured 1W controller identity. Takes `controller_id` and `position`, not a `device_id` — 1W addresses a device class. | No — 1W has no reply at all |
@@ -24,6 +24,7 @@ same actions as `home_io_control.<action>`, with or without `api:`: see
 | [`pair_device`](#pair_device) | Pairs one device your YAML already declares, addressed by its ID, with no discovery broadcast. Takes `device_id`. | No — the `0x33` confirm is the device's own, and nothing reads a key back out of a device |
 | [`pull_key`](#pull_key) | Asks a controller you name by its node ID for its system key and proves it, with no discovery broadcast. Takes `controller_id`. | Yes, for a key the controller or the devices under it proved |
 | [`set_favorite_position`](#set_favorite_position) | Stores a position as a cover's favorite position, which its Favorite Position button recalls. Takes `device_id` and `position`. | No — the write is queued, and the device acknowledges the position it was given rather than the one it stored |
+| [`clear_favorite_position`](#clear_favorite_position) ⚠️ *experimental* | Clears a cover's favorite position, so that its Favorite Position button moves nothing. Takes `device_id`. | No — the write is queued, and the device acknowledges the value it was given; only a `private2_short` read shows what it holds |
 
 The actions [`probe_device`](#probe_device) and [`probe_sweep`](#probe_sweep) exist behind a
 separate opt-in (`diagnostic_probes: true`) for sending opcodes this project hasn't fully decoded
@@ -139,6 +140,12 @@ home_io_control:
 
 New fields of the event appear in `data` without any change to the variables.
 
+The two firmware-update buttons report their result here too, as an action result, though neither is an action you can
+call: `update_bridge_firmware` for the [bridge update](../bridge-firmware-update.md#updating) and
+`update_lr1121_firmware` for the [LR1121 update](../lr1121-firmware.md). `success` says whether it worked and `message`
+says in a sentence what happened. The hub restarts right after an LR1121 update, so that event is sent just before the
+restart.
+
 ### Starting an action from a trigger
 
 `on_action_result:` and `on_sender_event:` can start an action, for example to identify a device
@@ -242,8 +249,12 @@ data:
 Fields: `device_id` (required).
 
 > [!NOTE]
-> This action is experimental. It is confirmed to move the device correctly, but whether it
-> actually overrides an active wind or rain lock is not confirmed. If you can test that safely,
+> This action is experimental. It moves a device that nothing locks, but it does not get past the
+> rain protection of a VELUX window: an INTEGRA CVP 060090 flat roof window with rain sensor
+> authenticated six tries in rain and answered each with result code 9 (parameter limitation
+> adjustment), so it took the command, kept to its rain limit and stayed closed
+> ([issue #272](https://github.com/laberning/home_io_control/issues/272)). Whether the action
+> overrides a wind lock, or a lock of another make, is not confirmed. If you can test that safely,
 > the result is worth an issue.
 
 Queued through the same dispatch path as the cover entity and its buttons (capability gating, poll tracking, settle handling, backoff) rather than sent directly, so a non-cover device is rejected the same way any other cover command would be. The result event only confirms the command was **queued** — the actual movement shows up later through the device's normal cover-state/polling pipeline, the same as any other cover command.
@@ -289,13 +300,19 @@ Fields: `device_id` (required), `position` (required, a whole number from `0` = 
 
 Stores `position` as the cover's favorite position, the "My" position of a Somfy motor. Its
 **Favorite Position** button, the `FAVORITE` command and the motor's own remote all recall it.
-Confirmed on mains Somfy RS100 IO motors; every other cover whose kind has a Favorite Position
-button is untested. A device whose kind has no favorite position is refused before anything is
+Confirmed on mains Somfy RS100 IO motors and on a Somfy Sunea io awning (a write of 40 % read back as 40 %,
+`tests/corpus/captures/exchange/somfy_awning_exchange_set_favorite_position_sx1262.yaml`); every other cover whose kind
+has a Favorite Position button is untested. A device whose kind has no favorite position is refused before anything is
 sent.
 
-The write replaces the stored position without reading the old one back. Only the
-`private2_short` probe reports what a motor currently holds, with `diagnostic_probes: true` (see
-[Diagnostic probes](../diagnostic-probes.md)).
+The write replaces the stored position without reading the old one back. The motor's answer to
+the write is logged at INFO with the position it acknowledged, on the scale `position` takes: a
+`position` of `49` logs
+`favorite position acknowledged, result 0, state done, stored position 49.0 %`. A result code
+other than 0 is logged as a warning with its name. The write
+still counts as delivered either way, and the position in the answer is the one the request carried,
+so it does not say what the motor kept. Only the `private2_short` probe reports what a motor currently
+holds, with `diagnostic_probes: true` (see [Diagnostic probes](../diagnostic-probes.md)).
 
 A whole percent is coarser than the position a device stores, and a device may round what it is
 given. On a mains RS100 IO a request for 49 % open read back as 48.96 % open. A favorite set from a
@@ -310,6 +327,37 @@ action: esphome.hioc_heltec_v2_set_favorite_position
 data:
   device_id: "FEEB1E"
   position: "40"
+```
+
+## `clear_favorite_position`
+
+⚠️ *Experimental: confirmed on a Somfy Sunea io awning, untested on every other device.*
+
+Fields: `device_id` (required).
+
+Clears the cover's favorite position, the "My" position of a Somfy motor. Its **Favorite Position**
+button then moves nothing, also while the cover stands somewhere else. A Sunea awning that held 40 %
+acknowledged the clear and kept the value it was given: a `private2_short` read answered `05 D1 00 00 00`,
+where an index the awning holds nothing for answers `D4 00`. The button's command was taken and the awning stayed put,
+retracted and at 10 % (`tests/corpus/captures/exchange/somfy_awning_exchange_clear_favorite_position_sx1262.yaml`,
+`tests/corpus/captures/probe/somfy_awning_probe_private2_short_favorite_after_clear_sx1262.yaml`,
+`tests/corpus/captures/exchange/somfy_awning_exchange_favorite_cleared_at_10_percent_sx1262.yaml`). A device whose kind
+has no favorite position is refused before anything is sent.
+
+The motor's answer is logged at INFO as `favorite position acknowledged, result 0, state done, favorite position
+cleared`. The result event confirms the write was **queued**, and the answer repeats the value of the request, so only a
+`private2_short` read shows what the motor holds, with `diagnostic_probes: true` (see
+[Diagnostic probes](../diagnostic-probes.md)).
+
+To set a favorite again, call [`set_favorite_position`](#set_favorite_position) with a position. On the Sunea a write of
+36 % after a clear read back as 36 %, and the button then moved the awning to it
+(`tests/corpus/captures/exchange/somfy_awning_exchange_restore_favorite_position_sx1262.yaml`,
+`tests/corpus/captures/exchange/somfy_awning_exchange_favorite_restored_moves_to_36_percent_sx1262.yaml`).
+
+```yaml
+action: esphome.hioc_heltec_v2_clear_favorite_position
+data:
+  device_id: "30E1F2"
 ```
 
 ## `scan_paired_devices` roll-call
@@ -408,6 +456,10 @@ mixed towel dryer's central-heating mode is the experimental function `set_centr
 A function for a part the kind of heater lacks is refused and nothing is sent: the durations and the
 central-heating mode on any heater but a towel dryer, presence, open-window detection and the window
 sensor on a towel dryer ([The `heating_control` action](climate.md#the-heating_control-action)).
+A command the hub refuses after it accepted the arguments (for example a duration before the device has reported its
+maximum) answers `success: false` with the message `heating <register> command not sent; the log says why`; a command
+that went out and got no acknowledgement answers `success: false` with
+`device did not acknowledge the <register> command`.
 
 The experimental functions `set_eco_setback` and `set_programme_day` write an Atlantic Divali's eco setback
 and one day of its weekly programme. Each reads the register back and answers `verified` with the result.
