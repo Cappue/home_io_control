@@ -93,6 +93,12 @@ static std::string heating_refusal_message(DeviceRegister fn, ValueCodec codec) 
   std::array<char, HEATING_RANGE_MESSAGE_BUFFER_SIZE> buffer{};
   std::snprintf(buffer.data(), buffer.size(), " must be between %.1f and %.1f", static_cast<double>(range->min),
                 static_cast<double>(range->max));
+  // The setback's rule also refuses a value between two steps, which the range alone does not say.
+  if (fn == DeviceRegister::ECO_SETBACK) {
+    std::array<char, HEATING_RANGE_MESSAGE_BUFFER_SIZE> step{};
+    std::snprintf(step.data(), step.size(), " in steps of %.1f", static_cast<double>(ECO_SETBACK_STEP_K));
+    return label + buffer.data() + step.data();
+  }
   return label + buffer.data();
 }
 
@@ -538,12 +544,31 @@ ManagementActionResult ManagementActions::force_open_device(const std::string &d
   return result;
 }
 
+/// @brief Report a verified write's outcome (HeaterController::write_programme_day(),
+/// HeaterController::write_heating_register_verified()) in an action result.
+static void apply_verified_write(const VerifiedWriteResult &write, ManagementActionResult &result) {
+  result.success = write.outcome == VerifiedWriteOutcome::VERIFIED;
+  result.verified = result.success;
+  result.message = write.message;
+  // A write that was sent more than once says so, so a radio link that needed retries shows in the result.
+  if (write.writes > 1) {
+    const std::string writes = std::to_string(write.writes);
+    result.message += result.success ? " after " + writes + " writes" : " (" + writes + " writes)";
+  }
+}
+
 ManagementActionResult ManagementActions::heating_control(const std::string &device_id, const std::string &function,
                                                           const std::string &value) {
   ManagementActionResult result;
   auto *dev = resolve_device_(MANAGEMENT_ACTION_HEATING_CONTROL, device_id, result);
   if (dev == nullptr)
     return result;
+
+  // The programme is not one register: its function has its own path (ADR 0145).
+  if (normalize_lower_argument(function) == PROGRAMME_DAY_FUNCTION) {
+    this->run_programme_day_(*dev, value, result);
+    return result;
+  }
 
   DeviceRegister fn{};
   const char *replaced_name = nullptr;
@@ -594,6 +619,14 @@ void ManagementActions::run_heating_function_(const IoDevice &dev, DeviceRegiste
     return;
   }
 
+  // A register the action reads back (the eco setback) is written until the read-back shows the value.
+  if (device_register_action_reads_back(fn)) {
+    const VerifiedWriteResult write =
+        this->call_hub_([&] { return hub_.write_heating_register_verified(result.device_id, fn, encoded_value); });
+    apply_verified_write(write, result);
+    return;
+  }
+
   // Snapshot any pre-existing CMD_ERROR_RESP code so a stale one (e.g. an old wind lockout from a
   // different command) is not misattributed to this send.
   const uint8_t prior_result_code = dev.last_result_code;
@@ -630,6 +663,30 @@ void ManagementActions::run_heating_function_(const IoDevice &dev, DeviceRegiste
   } else {
     result.message = std::string("heating ") + device_register_name(fn) + " acknowledged by device";
   }
+}
+
+void ManagementActions::run_programme_day_(const IoDevice &dev, const std::string &value,
+                                           ManagementActionResult &result) {
+  std::string parse_error;
+  const std::optional<ProgrammeDay> day = parse_programme_day(value, parse_error);
+  if (!day) {
+    result.message = parse_error;
+    return;
+  }
+  if (!device_supports_climate_control(dev.type, dev.subtype)) {
+    result.message = "device is not a climate device";
+    return;
+  }
+  if (!device_uses_heating_registers(dev.type, dev.subtype)) {
+    result.message = "device is commanded with heating levels, not private registers";
+    return;
+  }
+  if (dev.model == DeviceModel::TOWEL_DRYER) {
+    result.message = "a towel dryer keeps its programme in another layout; nothing was written";
+    return;
+  }
+  const VerifiedWriteResult write = this->call_hub_([&] { return hub_.write_programme_day(result.device_id, *day); });
+  apply_verified_write(write, result);
 }
 
 ManagementActionResult ManagementActions::oneway_set_position(const std::string &controller_id,

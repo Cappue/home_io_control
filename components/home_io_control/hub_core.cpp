@@ -528,6 +528,12 @@ ManagementActionsHub IOHomeControlComponent::make_management_actions_hub_() {
                                      uint8_t max_tries) {
     return this->heater_controller_.read_heating_register(device_id, fn, value_out, max_tries);
   };
+  hub.write_heating_register_verified = [this](const std::string &device_id, DeviceRegister fn, float value) {
+    return this->heater_controller_.write_heating_register_verified(device_id, fn, value);
+  };
+  hub.write_programme_day = [this](const std::string &device_id, const ProgrammeDay &day) {
+    return this->heater_controller_.write_programme_day(device_id, day);
+  };
   hub.pair_declared_device = [this](const std::string &device_id) { return this->pair_declared_device_(device_id); };
   hub.pull_key_from = [this](const uint8_t *controller) { return this->pull_key_from_(controller); };
   hub.queue_set_device_position_automatic = [this](const std::string &device_id, uint8_t position) {

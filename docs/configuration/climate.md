@@ -846,9 +846,10 @@ refused on a kind of heater without that part, and nothing is sent: the duration
 central-heating mode exist on `io_model: towel_dryer` only, and presence, open-window detection and
 the window sensor on every other heater with a setpoint, not on a towel dryer. These are the kinds
 that accept the matching YAML keys. A bare `set_comfort_setpoint` takes effect without a prior mode
-write (confirmed on an AGILIA IO). `verified` is always `false`: an
-acknowledged write means the heater took the frame, and the climate entity reads the register back to
-show the result.
+write (confirmed on an AGILIA IO). `verified` is `false` for every function except `set_eco_setback`
+and `set_programme_day`: an acknowledged write means the heater took the frame, and the climate entity
+reads the register back to show the result. Those two functions read back what they write and set
+`verified` from the result; see [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback).
 
 A function is named after the register it runs: `set_` plus the register's name for a register the
 action writes, `read_` plus the name for one it reads. The name is also the register's label in the
@@ -865,6 +866,8 @@ device log.
 | `set_boost_duration` | whole minutes, `1`–`60` | Sets a towel dryer's boost duration (register `0x013B`), sent with the maximum the dryer last reported for it. Experimental: no dryer has been written this register. Refused until the dryer has reported its maximum, and for a value above it. See [Setting the durations](#setting-the-durations). |
 | `set_drying_duration` | whole minutes, `1`–`120` | Sets a towel dryer's drying duration (register `0x013D`) the same way. Experimental. |
 | `set_central_heating_mode` | `on` \| `off` | Switches a mixed towel dryer's central-heating mode on or off (register `0x0153`). Experimental: no dryer has been written this register. See [Central-heating mode sensor and switch](#central-heating-mode-sensor-and-switch). |
+| `set_eco_setback` | kelvin, `2.0`–`9.0` in steps of `0.5` | Sets the eco setback, how far below the comfort setpoint an eco period heats (register `0x0104`). Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
+| `set_programme_day` | a day and up to 3 comfort periods | Writes one day of an Atlantic Divali radiator's weekly programme (registers `0x0131` to `0x0134`). Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
 | `read_window_open` | *(ignored)* | Reads the heater's window sensor (register `0x010E`) and reports `window open` or `window closed` in the result `message`. |
 | `read_setpoint_block` | *(ignored)* | Reads register `0x0130` (the comfort/eco/auto setpoint block). The payload is a `0x60` **read**; the device's clock register is `0x010F`, which the hub writes only for a heater with `sync_clock: true` (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)). Provided for protocol exploration; the ACK payload is logged at DEBUG. |
 
@@ -882,6 +885,85 @@ its decoded result code in `result_code` / `result_code_name`. For `read_paired_
 `read_setpoint_block` the `0x21` ACK payload is written to the DEBUG log; a `read_setpoint_block`
 read returns the ~17-byte setpoint block, which can help settle the 25.5-vs-28 °C question on real
 hardware.
+
+### Writing an Atlantic Divali's programme and eco setback
+
+Both functions are experimental: neither write has been confirmed on hardware yet. Each one writes,
+reads the register back and reports the result in `verified`.
+
+`set_eco_setback` sets how far below the comfort setpoint an eco period heats (register `0x0104`). It is
+the "Abaissement T° ECO" of an Atlantic Divali's display, shown there as −2.0 to −9.0. Give the amount as a
+positive number of kelvin, from `2.0` to `9.0` in steps of `0.5`. It is offered on every heater that uses
+the private register protocol; the range and the step are the Divali's.
+
+`set_programme_day` writes one day of an Atlantic Divali radiator's weekly programme (registers `0x0131`
+to `0x0134`). The value is a day, then 0 to 3 comfort periods:
+
+- The day is `mon`, `tue`, `wed`, `thu`, `fri`, `sat` or `sun`, in any case.
+- A period reads `HH:MM-HH:MM`. Separate periods with spaces or commas. A day with no period (`sat`
+  alone) leaves that day without a comfort period.
+- Times are on the hour or the half hour, from `00:00` to `24:00`. `24:00` is allowed as an end only.
+- A period must end after it starts. Periods may come in any order.
+- Periods must not overlap or touch. Write `07:00-09:00`, not `07:00-08:00 08:00-09:00`.
+
+Before writing, the hub reads the heater's model name (register `0x0119`) and writes only to a model whose
+name starts with `Divali`. It then reads the register that holds the day. Each register holds two days, and
+Monday's holds a header. The register must have the Divali layout.
+
+The hub changes only that day and writes the register back, with every other byte as it was read. Writing a
+day does not change the operating mode: the radiator follows the programme in its PROG mode
+(`set_operating_mode` with `prog`). A week takes seven calls, one per day.
+
+After the write, the hub reads the register again. `success` and `verified` are `true` only when the
+read-back shows what was written. A write that is not acknowledged, or whose read-back is silent or shows
+something else, is sent again, three writes at most. A success after a retry says so (`after 2 writes`).
+
+The result `message` reads, for example:
+
+- `heating eco_setback 2.5 written and read back`
+- `programme thu 07:00-08:00 written and read back: [03 0E 10 00 00 00 00 04 00 00 00 00 00 00]`, the bytes
+  the radiator holds
+- `the read-back shows 2.0 instead of 2.5 (3 writes)`
+- `device did not acknowledge the programme write (3 writes)`
+
+A failure gives the last reason and the number of writes.
+
+Refused before anything is sent:
+
+- `setback must be between 2.0 and 9.0 in steps of 0.5`
+- `setback must be a number in degrees Celsius`
+- `the value must start with a day: mon, tue, wed, thu, fri, sat or sun`
+- `a comfort period must read HH:MM-HH:MM`
+- `a time must be on the hour or the half hour, from 00:00 to 24:00`
+- `a comfort period must end after it starts`
+- `a day holds at most 3 comfort periods`
+- `comfort periods must not overlap or touch; write touching periods as one`
+- `a towel dryer keeps its programme in another layout; nothing was written`
+- `device is commanded with heating levels, not private registers`
+
+Refused after the reads of the model name and the day's register, with nothing written:
+
+- `the programme layout is known on an Atlantic Divali only, and the device reports model "<name>"; nothing was written`
+- `the programme register holds N bytes instead of M: not the Divali layout; nothing was written`
+- `the programme register does not hold <day> where the Divali layout has it; nothing was written`
+
+```yaml
+action: esphome.hioc_heltec_v2_heating_control
+data:
+  device_id: "FEEB22"
+  function: set_programme_day
+  value: "thu 06:30-08:00 17:00-22:30"
+```
+
+```yaml
+action: esphome.hioc_heltec_v2_heating_control
+data:
+  device_id: "FEEB22"
+  function: set_eco_setback
+  value: "3.5"
+```
+
+The evidence for both writes is in [ADR 0145](../adr/0145-a-divalis-programme-and-eco-setback-are-written-and-read-back.md).
 
 ### Old function names
 

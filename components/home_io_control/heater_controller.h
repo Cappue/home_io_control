@@ -30,6 +30,7 @@
 #include "proto_heater_clock.h"
 #include "proto_heating.h"
 #include "proto_heating_profiles.h"
+#include "proto_heating_programme.h"
 #include "proto_private_registers.h"
 #include "status_poll_policy.h"
 
@@ -353,6 +354,30 @@ class HeaterController {
   /// @param delay_ms Delay in milliseconds before the poll is queued.
   void schedule_poll(const std::string &device_id, uint32_t delay_ms);
 
+  /// @brief Write one day of an Atlantic Divali's weekly programme and read it back (ADR 0145).
+  /// @details Sends nothing to a device that is not a register heater, or is a towel dryer. Otherwise reads the model
+  ///          name (register 0x0119) and writes nothing to a heater that is not a Divali, then reads the day's register
+  ///          and writes nothing when its value does not have the Divali layout (splice_programme_day()). The register
+  ///          is written whole, with only the day's record changed and every other byte as read, then read again. A
+  ///          write that is not acknowledged, or whose read-back is silent or differs, is sent again:
+  ///          VERIFIED_WRITE_ATTEMPTS writes at most. Not send_heating_command(): the post-write poll of a setting has
+  ///          nothing to show for a programme.
+  /// @param device_id Target device ID.
+  /// @param day The day and its comfort periods (parse_programme_day()).
+  /// @return VERIFIED only when a read-back equals what was written.
+  VerifiedWriteResult write_programme_day(const std::string &device_id, const ProgrammeDay &day);
+
+  /// @brief Write a register through send_heating_command() and read it back until the read-back shows the value
+  /// (the eco setback, ADR 0145).
+  /// @details A write that is not acknowledged, or whose read-back is silent or shows another value, is sent again:
+  ///          VERIFIED_WRITE_ATTEMPTS writes at most. The value must pass the register's rule
+  ///          (heating_write_accepts()); the caller judges it first.
+  /// @param device_id Target device ID.
+  /// @param fn A writable register with a readable value of one number.
+  /// @param value The value, in the register's natural units.
+  /// @return VERIFIED only when a read-back equals the value.
+  VerifiedWriteResult write_heating_register_verified(const std::string &device_id, DeviceRegister fn, float value);
+
   // === Queued writes ===
 
   /// @brief Run a heater entity's write request: the steps in order, then the read-backs, reporting as it goes
@@ -473,6 +498,17 @@ class HeaterController {
     std::vector<RegisterReply> proven;  ///< Registers shown to answer with their own value, the latest bytes each; the
                                         ///< most recently proven last.
   };
+
+  /// @brief Read a heater register raw, for a verified write (the programme, a register the action reads back).
+  /// @details Only the echo of a read counts: a late copy of the write's acknowledgement carries the written bytes
+  ///          without showing that the radiator kept them.
+  /// @param device_id Target device ID.
+  /// @param register_low Low byte of the register, in the heater family.
+  /// @param label Name for the logs.
+  /// @param[out] value Its value bytes, when true is returned.
+  /// @return true when the device answered a read of this register with value bytes.
+  bool read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
+                           std::vector<uint8_t> &value);
 
   /// @brief Remember an answered register read as the device's last reply.
   /// @details The reply before it becomes the one the judge compares with; a proven register's latest bytes are kept

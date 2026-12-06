@@ -83,8 +83,11 @@ enum class DeviceRegister : uint8_t {
   TOWEL_TEMPERATURE_IN_FORCE,  ///< Register 0x0137, read-only: the temperature a towel dryer holds right now, tenths of
                                ///< a degree. Only a temperature while no boost or drying runs (it reads 1 and 2 there).
                                ///< \todo Confirm on a second towel dryer (the reads so far are from one unit).
-  ECO_SETBACK,                 ///< Register 0x0104, read-only: how far below the comfort setpoint a towel dryer's eco
-                               ///< period heats, tenths of a kelvin.
+  ECO_SETBACK,                 ///< Register 0x0104, read/write: how far below the comfort setpoint an eco period heats,
+                               ///< tenths of a kelvin (a towel dryer's, an Atlantic Divali's). Written and read back by
+                               ///< `set_eco_setback` (ADR 0145): 2.0 to 9.0 in steps of 0.5, the range and step a
+                               ///< Divali's display offers. Read on two Divali radiators as their displays showed it.
+                               ///< \todo Confirm a write on hardware.
   NIGHT_LIGHT,                 ///< Register 0x0144, read/write: a heater's night light on (1) or off (0).
   NIGHT_LIGHT_BRIGHTNESS,  ///< Register 0x0142, read/write: the night light's brightness, 16-bit, 0-10000 on the wire.
                            ///< Written and read as a percentage on HEATING_NIGHT_LIGHT_SCALE. A write dims the
@@ -305,6 +308,13 @@ constexpr float HEATING_TEMP_MIN_C = 7.0F;
 /// No setpoint above 25.5 °C (a non-zero high byte) has been written on hardware yet.
 constexpr float HEATING_TEMP_MAX_C = 28.0F;
 
+/// @brief Smallest eco setback a write may carry, in kelvin: the low end an Atlantic Divali's display offers (-2.0).
+constexpr float ECO_SETBACK_MIN_K = 2.0F;
+/// @brief Largest eco setback a write may carry, in kelvin: the high end an Atlantic Divali's display offers (-9.0).
+constexpr float ECO_SETBACK_MAX_K = 9.0F;
+/// @brief The step of the eco setback, in kelvin: the display's step. A write between two steps is refused.
+constexpr float ECO_SETBACK_STEP_K = 0.5F;
+
 /// @brief Payload byte at index 2: the high byte of the 16-bit register number of a heater, `0x01`.
 constexpr uint8_t HEATING_REGISTER_HIGH_BYTE = 0x01;
 
@@ -428,6 +438,9 @@ struct DeviceRegisterRow {
   /// The action's read of this function shows the decoded value in its message, not only that the device
   /// answered (the window sensor).
   bool action_shows_value{false};
+  /// The `heating_control` action reads the register back after each write and answers `verified`; a write that is
+  /// not acknowledged or not read back as written is sent again (HeaterController::write_heating_register_verified()).
+  bool action_reads_back{false};
   // NOLINTBEGIN(readability-redundant-member-init): g++'s -Wmissing-field-initializers wants the member
   // initializer before a row may leave the field out.
   /// Tenths registers and ValueCodec::FIRST_BYTE_OF_PAIR: the values a write may carry.
@@ -511,6 +524,12 @@ std::optional<ValueForm> device_register_form(DeviceRegister fn);
 /// @param fn Function.
 /// @return true for a register whose read the action answers with its value (the window sensor).
 bool device_register_action_shows_value(DeviceRegister fn);
+
+/// @brief Whether the `heating_control` action reads a register back after writing it
+/// (DeviceRegisterRow::action_reads_back).
+/// @param fn Function.
+/// @return true for a writable register the action reads back after each write (the eco setback).
+bool device_register_action_reads_back(DeviceRegister fn);
 
 /// @brief How the value of a register maps onto the bytes of its reply.
 /// @param fn Function.

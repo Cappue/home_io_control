@@ -1251,6 +1251,158 @@ void HeaterController::set_heater_clock_(const std::string &device_id, ClockSync
   state.sets_in_a_row++;
 }
 
+namespace {
+
+/// The value bytes as spaced hex, for a result message.
+std::string hex_of(std::span<const uint8_t> bytes) {
+  char text[FRAME_LOG_HEX_BUFFER_SIZE];
+  bytes_to_hex(bytes.data(), static_cast<uint8_t>(bytes.size()), text, sizeof(text));
+  std::string hex(text);
+  // bytes_to_hex() ends every byte with a space, the last one too.
+  if (!hex.empty() && hex.back() == ' ')
+    hex.pop_back();
+  return hex;
+}
+
+/// A refusal: nothing was written.
+VerifiedWriteResult refused_write(std::string message) {
+  return VerifiedWriteResult{.outcome = VerifiedWriteOutcome::REFUSED, .writes = 0, .message = std::move(message)};
+}
+
+}  // namespace
+
+bool HeaterController::read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
+                                           std::vector<uint8_t> &value) {
+  IoFrame reply;
+  if (!this->read_private_register(device_id, HEATING_REGISTER_HIGH_BYTE, register_low, label, reply,
+                                   EXCHANGE_RETRY_COUNT))
+    return false;
+  if (reply.data_len <= PRIVATE_REGISTER_VALUE_OFFSET || reply.data[1] != PRIVATE_REGISTER_DIRECTION_GET)
+    return false;
+  value.assign(reply.data + PRIVATE_REGISTER_VALUE_OFFSET, reply.data + reply.data_len);
+  return true;
+}
+
+VerifiedWriteResult HeaterController::write_programme_day(const std::string &device_id, const ProgrammeDay &day) {
+  const IoDevice *dev = this->registry_.get(device_id);
+  if (dev == nullptr || !*this->initialized_)
+    return refused_write("device is not known to the hub");
+  if (!device_uses_heating_registers(dev->type, dev->subtype))
+    return refused_write("device is commanded with heating levels, not private registers");
+  if (dev->model == DeviceModel::TOWEL_DRYER)
+    return refused_write("a towel dryer keeps its programme in another layout; nothing was written");
+  const std::optional<ProgrammeDayLayout> layout = programme_day_layout(day.day);
+  if (!layout)
+    return refused_write("no such day of the week");
+
+  // The layout is the Divali's: any other heater is read, never written.
+  IoFrame name_reply;
+  if (!this->read_private_register(device_id, HEATING_REGISTER_HIGH_BYTE, HEATING_REGISTER_MODEL_NAME, "model_name",
+                                   name_reply, EXCHANGE_RETRY_COUNT))
+    return refused_write("device did not answer the read of its model name; nothing was written");
+  const std::string model =
+      name_reply.data_len > PRIVATE_REGISTER_VALUE_OFFSET
+          ? decisions::format_heater_model_name(name_reply.data + PRIVATE_REGISTER_VALUE_OFFSET,
+                                                name_reply.data_len - PRIVATE_REGISTER_VALUE_OFFSET)
+          : std::string();
+  if (!is_divali_model_name(model)) {
+    return refused_write("the programme layout is known on an Atlantic Divali only, and the device reports model \"" +
+                         model + "\"; nothing was written");
+  }
+
+  std::vector<uint8_t> current;
+  if (!this->read_register_back_(device_id, layout->register_low, "programme", current))
+    return refused_write("device did not answer the read of the programme register; nothing was written");
+  std::string splice_error;
+  const std::optional<std::vector<uint8_t>> wanted = splice_programme_day(current, day, splice_error);
+  if (!wanted)
+    return refused_write(splice_error + "; nothing was written");
+  const std::vector<uint8_t> payload = encode_programme_register_write(layout->register_low, *wanted);
+  // The reads block and the registry may have been touched by a callback meanwhile, so the record is looked up again.
+  dev = this->registry_.get(device_id);
+  IoFrame request;
+  if (dev == nullptr || payload.empty() ||
+      !create_write_private(request, this->node_id_, dev->node_id, dev->low_power, payload.data(), payload.size()))
+    return refused_write("the programme write could not be built; nothing was written");
+
+  const std::string day_text = format_programme_day(day);
+  VerifiedWriteResult result;
+  for (uint8_t attempt = 1; attempt <= VERIFIED_WRITE_ATTEMPTS; attempt++) {
+    result.writes = attempt;
+    IoFrame response;
+    if (!this->exchange_heating_(device_id, "programme", request, response, EXCHANGE_RETRY_COUNT)) {
+      result.outcome = VerifiedWriteOutcome::NOT_ACKNOWLEDGED;
+      result.message = "device did not acknowledge the programme write";
+      continue;
+    }
+    std::vector<uint8_t> read_back;
+    if (!this->read_register_back_(device_id, layout->register_low, "programme", read_back)) {
+      result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
+      result.message = "the programme write was acknowledged but its read-back got no answer";
+      continue;
+    }
+    if (read_back != *wanted) {
+      result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
+      result.message = "the read-back shows [" + hex_of(read_back) + "] instead of [" + hex_of(*wanted) + "]";
+      continue;
+    }
+    result.outcome = VerifiedWriteOutcome::VERIFIED;
+    result.message = "programme " + day_text + " written and read back: [" + hex_of(read_back) + "]";
+    ESP_LOGI(detail::TAG, "Device %s: %s", device_id.c_str(), result.message.c_str());
+    return result;
+  }
+  ESP_LOGW(detail::TAG, "Device %s: programme %s not written after %u writes: %s", device_id.c_str(), day_text.c_str(),
+           static_cast<unsigned>(result.writes), result.message.c_str());
+  return result;
+}
+
+VerifiedWriteResult HeaterController::write_heating_register_verified(const std::string &device_id, DeviceRegister fn,
+                                                                      float value) {
+  // Half the smallest step a tenths register holds: a read-back within it is the value written.
+  constexpr float read_back_tolerance = 0.05F;
+  uint8_t register_high = 0;
+  uint8_t register_low = 0;
+  if (!device_register_bytes(fn, register_high, register_low) || register_high != HEATING_REGISTER_HIGH_BYTE ||
+      !device_register_is_readable(fn))
+    return refused_write(std::string(device_register_name(fn)) + " cannot be read back; nothing was written");
+  VerifiedWriteResult result;
+  for (uint8_t attempt = 1; attempt <= VERIFIED_WRITE_ATTEMPTS; attempt++) {
+    result.writes = attempt;
+    if (!this->send_heating_command(device_id, fn, value)) {
+      result.outcome = VerifiedWriteOutcome::NOT_ACKNOWLEDGED;
+      result.message = std::string("device did not acknowledge the ") + device_register_name(fn) + " write";
+      continue;
+    }
+    std::vector<uint8_t> bytes;
+    const std::optional<float> decoded =
+        this->read_register_back_(device_id, register_low, device_register_name(fn), bytes)
+            ? decode_register_value(fn, bytes)
+            : std::nullopt;
+    if (!decoded) {
+      result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
+      result.message = std::string("the ") + device_register_name(fn) + " write was acknowledged but its read-back " +
+                       "got no value";
+      continue;
+    }
+    const float read_back = *decoded;
+    char text[sizeof("heating eco_setback: read back -1234.5 instead of -1234.5")] = {};
+    if (std::fabs(read_back - value) > read_back_tolerance) {
+      snprintf(text, sizeof(text), "the read-back shows %.1f instead of %.1f", static_cast<double>(read_back),
+               static_cast<double>(value));
+      result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
+      result.message = text;
+      continue;
+    }
+    snprintf(text, sizeof(text), "%.1f", static_cast<double>(read_back));
+    result.outcome = VerifiedWriteOutcome::VERIFIED;
+    result.message = std::string("heating ") + device_register_name(fn) + " " + text + " written and read back";
+    return result;
+  }
+  ESP_LOGW(detail::TAG, "Device %s: %s not written after %u writes: %s", device_id.c_str(), device_register_name(fn),
+           static_cast<unsigned>(result.writes), result.message.c_str());
+  return result;
+}
+
 void HeaterController::poll_temperature_in_force_(const std::string &device_id, const HeatingProfile &profile,
                                                   uint8_t max_tries, InForceEmptyAnswer empty_answer) {
   const IoDevice *dev = this->registry_.get(device_id);
