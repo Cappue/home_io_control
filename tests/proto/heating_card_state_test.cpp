@@ -557,8 +557,8 @@ TEST(HeatingCard, ARadiatorInProgShowsTheTemperatureInForceAndInAutoOrHeatTheCom
     EXPECT_FLOAT_EQ(card.target_c, 16.5F);
   }
   {
-    // Hardware vector (Atlantic Divali/Irisium 9FFD21 in AUTO): screen shows COMFORT_SETPOINT 23.0 C while 0x012A
-    // modulates internally at 21.0 C (-2.0 C autonomous setback). The card must show 23.0 C, matching the radiator.
+    // Hardware vector (Atlantic Divali/Irisium in AUTO): screen shows COMFORT_SETPOINT 23.0 C while 0x012A modulates
+    // internally at 21.0 C (-2.0 C autonomous setback). The card must show 23.0 C, matching the radiator.
     IoDevice auto_mode;
     test::store_reading(auto_mode, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::AUTO));
     test::store_reading(auto_mode, DeviceReading::SETPOINT, 23.0F);
