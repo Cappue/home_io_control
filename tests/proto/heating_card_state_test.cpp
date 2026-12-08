@@ -137,6 +137,13 @@ TEST(HeatingCardReduce, AnOffHeaterIsNotIdleAndTheActionFollowsTheRegulator) {
   test::store_reading(r, DeviceReading::REGULATOR_STATE, static_cast<int16_t>(HeatingRegulatorState::STANDBY));
   EXPECT_EQ(reduced(test::radiator_profile(), r).action, HeatingAction::IDLE);
 
+  test::store_reading(r, DeviceReading::REGULATOR_STATE, static_cast<int16_t>(HeatingRegulatorState::HEATING));
+  EXPECT_EQ(reduced(test::radiator_profile(), r).action, HeatingAction::HEATING);
+
+  test::store_reading(r, DeviceReading::REGULATOR_STATE, static_cast<int16_t>(HeatingRegulatorState::NONE));
+  EXPECT_EQ(reduced(test::radiator_profile(), r).action, HeatingAction::OFF)
+      << "a regulator that regulates nothing (state 0) is inactive, not idle";
+
   test::store_reading(r, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::OFF));
   test::store_reading(r, DeviceReading::REGULATOR_STATE, static_cast<int16_t>(HeatingRegulatorState::HEATING));
   EXPECT_EQ(reduced(test::radiator_profile(), r).action, HeatingAction::OFF);

@@ -1054,8 +1054,15 @@ void reduce_action(const HeatingProfile &profile, const IoDevice &dev, bool mode
     card.action = HeatingAction::OFF;
   } else if (profile.action_source == HeatingActionSource::REGULATOR && regulator >= 0) {
     seen = true;
-    card.action =
-        regulator == static_cast<int>(HeatingRegulatorState::HEATING) ? HeatingAction::HEATING : HeatingAction::IDLE;
+    // A regulator that regulates nothing (state 0) is not holding a temperature: the card shows it inactive,
+    // as an off heater.
+    if (regulator == static_cast<int>(HeatingRegulatorState::HEATING)) {
+      card.action = HeatingAction::HEATING;
+    } else if (regulator == static_cast<int>(HeatingRegulatorState::STANDBY)) {
+      card.action = HeatingAction::IDLE;
+    } else {
+      card.action = HeatingAction::OFF;
+    }
   } else if (profile.action_source == HeatingActionSource::WORKING_RATE && working_rate >= 0) {
     seen = true;
     card.action = working_rate > 0 ? HeatingAction::HEATING : HeatingAction::IDLE;

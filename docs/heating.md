@@ -64,7 +64,8 @@ program, is a separate sensor (section "The level a heater applies" below).
   next poll. The poll interval is the entry's
   [`status_poll_interval`](configuration/climate.md#polling-and-read-back).
 - **`heating`, `idle` and `off`** under the mode are the heater's own report: `heating` while its
-  regulator or element runs, `idle` while it does not, `off` while the mode is off. A room-temperature
+  regulator or element runs, `idle` while it does not, `off` while the mode is off or a radiator's
+  regulator regulates nothing. A room-temperature
   sensor fault leaves the room temperature empty.
 - **A heater that reports nothing** shows the mode or preset last sent from the hub, and `off`
   after a restart until the first command. A change made at the heater or in the vendor's app does
@@ -133,7 +134,10 @@ The display words below are the AGILIA IO's, from its
   writes the override (`0x011D`). The radiator's own screen shows `0x0103` while it modulates `0x012A`
   internally (for example a −2 °C setback on Atlantic Divali/Irisium), and it ignores writes to `0x011D`.
   The program counts as running only in PROG (`0x02`).
-- `heating` and `idle` come from the radiator's regulator.
+- `heating`, `idle` and `off` come from the radiator's regulator: state 2 heats (`heating`), state 1
+  holds the temperature without heating (`idle`) and state 0 regulates nothing (`off`). An Atlantic
+  Divali's screen reads "Montée en température" while `heating` and "Maintien en température" while
+  `idle`.
 - The entry also gets a `Window` sensor and an `Open Window Detection` switch, and a Sauter Hekla a
   night light; see [Companion entities](configuration/climate.md#companion-entities-of-a-heater). An
   optional switch and sensor show the heater's
