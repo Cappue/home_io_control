@@ -1,5 +1,5 @@
 /// @file proto_heating_programme.cpp
-/// @brief The weekly programme of an Atlantic Divali radiator: layout, the action's text, and the write of one day.
+/// @brief The weekly programme of an Atlantic Divali radiator: the action's text, a day's record and its write.
 /// @ingroup hioc_protocol
 
 #include "proto_heating_programme.h"
@@ -25,18 +25,6 @@ constexpr size_t TIME_DIGITS_MAX = 2;
 
 /// The day names the action takes, in day order (Monday = 0).
 constexpr std::array<const char *, PROGRAMME_DAY_COUNT> DAY_NAMES = {"mon", "tue", "wed", "thu", "fri", "sat", "sun"};
-
-/// Where each day lives, in day order. Monday follows the six bytes that open 0x0131; 0x0134 ends with two bytes
-/// that follow the programme source (00 00 for the internal programme, 00 01 for an external pilot).
-constexpr std::array<ProgrammeDayLayout, PROGRAMME_DAY_COUNT> DIVALI_LAYOUT = {{
-    {0x31, 13, 6},  // Monday
-    {0x32, 14, 0},  // Tuesday
-    {0x32, 14, 7},  // Wednesday
-    {0x33, 14, 0},  // Thursday
-    {0x33, 14, 7},  // Friday
-    {0x34, 16, 0},  // Saturday
-    {0x34, 16, 7},  // Sunday
-}};
 
 constexpr const char *DAY_ERROR = "the value must start with a day: mon, tue, wed, thu, fri, sat or sun";
 constexpr const char *PERIOD_FORMAT_ERROR = "a comfort period must read HH:MM-HH:MM";
@@ -112,12 +100,6 @@ bool is_used(const ProgrammePeriod &period) { return period.end != 0; }
 
 }  // namespace
 
-std::optional<ProgrammeDayLayout> programme_day_layout(uint8_t day) {
-  if (day >= PROGRAMME_DAY_COUNT)
-    return std::nullopt;
-  return DIVALI_LAYOUT[day];
-}
-
 std::optional<ProgrammeDay> parse_programme_day(std::string_view text, std::string &error) {
   const std::vector<std::string_view> tokens = split_tokens(text);
   if (tokens.empty()) {
@@ -189,28 +171,23 @@ std::array<uint8_t, PROGRAMME_RECORD_SIZE> encode_programme_day(const ProgrammeD
 
 std::optional<std::array<uint8_t, PROGRAMME_RECORD_SIZE>> programme_day_record(std::span<const uint8_t> value,
                                                                                uint8_t day, std::string &error) {
-  const std::optional<ProgrammeDayLayout> layout = programme_day_layout(day);
-  if (!layout) {
+  if (day >= PROGRAMME_DAY_COUNT) {
     error = DAY_ERROR;
     return std::nullopt;
   }
-  if (value.size() != layout->value_size) {
-    error = "the programme register holds " + std::to_string(value.size()) + " bytes instead of " +
-            std::to_string(layout->value_size) + ": not the Divali layout";
+  const std::string day_name = DAY_NAMES[day];
+  if (value.size() != PROGRAMME_RECORD_SIZE) {
+    error = "the programme read for " + day_name + " holds " + std::to_string(value.size()) + " bytes instead of " +
+            std::to_string(PROGRAMME_RECORD_SIZE) + ": not the Divali layout";
     return std::nullopt;
   }
-  // Every record of the register must start with its own day, so a register that holds something else is never
-  // taken for the programme.
-  for (uint8_t other = 0; other < PROGRAMME_DAY_COUNT; other++) {
-    const ProgrammeDayLayout &other_layout = DIVALI_LAYOUT[other];
-    if (other_layout.register_low == layout->register_low && value[other_layout.record_offset] != other) {
-      error =
-          "the programme register does not hold " + std::string(DAY_NAMES[other]) + " where the Divali layout has it";
-      return std::nullopt;
-    }
+  // A record that names another day is never taken for this one.
+  if (value[0] != day) {
+    error = "the programme read for " + day_name + " answers another day's record: not the Divali layout";
+    return std::nullopt;
   }
   std::array<uint8_t, PROGRAMME_RECORD_SIZE> record{};
-  std::copy_n(value.begin() + layout->record_offset, PROGRAMME_RECORD_SIZE, record.begin());
+  std::copy_n(value.begin(), PROGRAMME_RECORD_SIZE, record.begin());
   return record;
 }
 

@@ -934,21 +934,21 @@ to `0x0134`). The value is a day, then 0 to 3 comfort periods:
 - Periods must not overlap or touch. Write `07:00-09:00`, not `07:00-08:00 08:00-09:00`.
 
 Before writing, the hub reads the heater's model name (register `0x0119`) and writes only to a model whose
-name starts with `Divali`. It then reads the register that holds the day. Each register holds two days, and
-Monday's holds a header. The register must have the Divali layout.
+name starts with `Divali`. It then reads the day through register `0x011E`, with the day as a one-byte
+parameter: `0C 60 01 1E <day>`, where `<day>` is `00` for Monday to `06` for Sunday. The radiator answers with
+that day's 7-byte record. The answer must be exactly 7 bytes and must start with the day asked; otherwise
+nothing is written. The action does not read registers `0x0131` to `0x0134`.
 
 The hub sends the day's 7-byte record, `<day> <start1> <end1> <start2> <end2> <start3> <end3>`, to register
-`0x011E`. No other byte is written: not the header of `0x0131`, not the other day of the register, and not the
-trailing bytes of `0x0134`. The radiator keeps the record in the day's own register, by the day byte it starts
-with. Writing a day does not change the operating mode: the radiator follows the programme in its PROG mode
-(`set_operating_mode` with `prog`). A week takes seven calls, one per day.
+`0x011E` (`0C 61 01 1E` and the record). No other byte is written: not the header of `0x0131`, not the other day
+of the register, and not the trailing bytes of `0x0134`. The radiator keeps the record in the day's own register,
+by the day byte it starts with. Writing a day does not change the operating mode: the radiator follows the
+programme in its PROG mode (`set_operating_mode` with `prog`). A week takes seven calls, one per day.
 
-After the write, the hub reads the day's own register, not `0x011E`, because a read of `0x011E` returns
-Monday's record whatever day was written. `success` and `verified` are `true` only when the day's 7 bytes
-there equal the record written. The other bytes are not compared: one header byte of `0x0131` changes on its
-own between reads. A write that is not acknowledged, or whose read-back is silent or does not hold the record,
-is sent again, three writes at most. A write the radiator refuses with an error reply is not sent again; the
-message names the result code. A success after a retry says so (`after 2 writes`).
+After the write, the hub reads the day again through `0x011E` with the same `0C 60 01 1E <day>` read. `success`
+and `verified` are `true` only when that answer equals the record written. A write that is not acknowledged, or
+whose read-back is silent or does not hold the record, is sent again, three writes at most. A write the radiator
+refuses with an error reply is not sent again; the message names the result code. A success after a retry says so (`after 2 writes`).
 
 The result `message` reads, for example:
 
@@ -956,10 +956,15 @@ The result `message` reads, for example:
 - `programme thu 07:00-08:00 written and read back: [03 0E 10 00 00 00 00 04 00 00 00 00 00 00]`, the whole
   register as the radiator reads it back
 - `the read-back shows 2.0 instead of 2.5 (3 writes)`
-- `the read-back of 0x0133 shows [03 00 00 00 00 00 00 04 00 00 00 00 00 00] without the record [03 0E 10 00 00 00 00] (3 writes)`
+- `the read-back of 0x011E shows [03 00 00 00 00 00 00] instead of the record [03 0E 10 00 00 00 00] (3 writes)`
 - `the programme write was acknowledged but its read-back got no answer`
 - `device did not acknowledge the programme write (3 writes)`
 - `the device refused the programme write (result 0x80 COMMAND_REJECTED)`
+
+The read before the write fails without writing anything, with one of these messages, for example for `thu`:
+
+- `the programme read for thu holds 6 bytes instead of 7: not the Divali layout; nothing was written`
+- `the programme read for thu answers another day's record: not the Divali layout; nothing was written`
 
 A failure gives the last reason and the number of writes.
 
@@ -999,7 +1004,7 @@ data:
 ```
 
 The evidence for both writes is in
-[ADR 0153](../adr/0153-a-divalis-programme-and-eco-setback-are-written-and-read-back.md) and [ADR 0154](../adr/0154-a-divalis-programme-day-is-written-through-register-0x011e.md).
+[ADR 0153](../adr/0153-a-divalis-programme-and-eco-setback-are-written-and-read-back.md), [ADR 0154](../adr/0154-a-divalis-programme-day-is-written-through-register-0x011e.md) and [ADR 0155](../adr/0155-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md).
 
 ### Old function names
 

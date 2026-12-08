@@ -1,7 +1,6 @@
 /// @file heating_programme_test.cpp
-/// @brief The weekly programme of an Atlantic Divali (proto_heating_programme.h): where each day lives, the text of
-/// `set_programme_day` and its refusals, a day's record, the record read out of a register read on a Divali, and the
-/// write payload.
+/// @brief The weekly programme of an Atlantic Divali (proto_heating_programme.h): the text of `set_programme_day` and
+/// its refusals, a day's record, the record in the answer to a read of 0x011E, and the write payload.
 
 #include "proto_heating_programme.h"
 
@@ -19,12 +18,11 @@ namespace {
 
 using Bytes = std::vector<uint8_t>;
 
-/// Registers 0x0131-0x0134 of a Divali H in its internal programme: Monday 05:30-06:00, Sunday 09:00-10:00, every
-/// other day empty, as its display showed them.
-const Bytes DIVALI_H_0131 = {0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x0B, 0x0C, 0x00, 0x00, 0x00, 0x00};
-const Bytes DIVALI_H_0133 = {0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-const Bytes DIVALI_H_0134 = {0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06,
-                             0x12, 0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+/// Answers of the Bureau's Divali H to reads of 0x011E on 2026-12-08, after the four header bytes: Monday
+/// 04:00-06:00, an empty Saturday and Sunday 09:00-10:00.
+const Bytes MONDAY_READ = {0x00, 0x08, 0x0C, 0x00, 0x00, 0x00, 0x00};
+const Bytes SATURDAY_READ = {0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+const Bytes SUNDAY_READ = {0x06, 0x12, 0x14, 0x00, 0x00, 0x00, 0x00};
 
 ProgrammeDay parsed(const std::string &text) {
   std::string error;
@@ -49,22 +47,6 @@ Record record_of(const Bytes &value, uint8_t day) {
 }
 
 }  // namespace
-
-// === Layout ===
-
-TEST(HeatingProgrammeLayout, EachDayHasItsRegisterItsSizeAndItsOffset) {
-  const std::vector<std::array<uint8_t, 3>> expected = {
-      {0x31, 13, 6}, {0x32, 14, 0}, {0x32, 14, 7}, {0x33, 14, 0}, {0x33, 14, 7}, {0x34, 16, 0}, {0x34, 16, 7},
-  };
-  for (uint8_t day = 0; day < PROGRAMME_DAY_COUNT; day++) {
-    const auto layout = programme_day_layout(day);
-    ASSERT_TRUE(layout.has_value()) << static_cast<int>(day);
-    EXPECT_EQ(layout->register_low, expected[day][0]) << static_cast<int>(day);
-    EXPECT_EQ(layout->value_size, expected[day][1]) << static_cast<int>(day);
-    EXPECT_EQ(layout->record_offset, expected[day][2]) << static_cast<int>(day);
-  }
-  EXPECT_FALSE(programme_day_layout(PROGRAMME_DAY_COUNT).has_value());
-}
 
 // === The action's text ===
 
@@ -122,7 +104,7 @@ TEST(HeatingProgrammeParse, EveryRefusalSaysWhy) {
             "comfort periods must not overlap or touch; write touching periods as one");
 }
 
-// === A day's record, and the record a register holds ===
+// === A day's record, and the record a read of the day answers ===
 
 TEST(HeatingProgrammeRecord, ARecordIsTheDayThenAStartAndAnEndPerPeriod) {
   EXPECT_EQ(encode_programme_day(parsed("tue 10:30-11:30 13:00-16:00")),
@@ -130,39 +112,27 @@ TEST(HeatingProgrammeRecord, ARecordIsTheDayThenAStartAndAnEndPerPeriod) {
       << "the Tuesday a Divali H showed as 10:30-11:30 and 13:00-16:00";
 }
 
-TEST(HeatingProgrammeRecordIn, EachDayIsReadWhereTheLayoutHasIt) {
-  EXPECT_EQ(record_of(DIVALI_H_0131, 0), (Record{0x00, 0x0B, 0x0C, 0x00, 0x00, 0x00, 0x00})) << "after six bytes";
-  EXPECT_EQ(record_of(DIVALI_H_0133, 3), (Record{0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}));
-  EXPECT_EQ(record_of(DIVALI_H_0133, 4), (Record{0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}));
-  EXPECT_EQ(record_of(DIVALI_H_0134, 5), (Record{0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}));
-  EXPECT_EQ(record_of(DIVALI_H_0134, 6), (Record{0x06, 0x12, 0x14, 0x00, 0x00, 0x00, 0x00}));
+TEST(HeatingProgrammeRecordIn, TheAnswerToAReadOfTheDayIsItsRecord) {
+  EXPECT_EQ(record_of(MONDAY_READ, 0), (Record{0x00, 0x08, 0x0C, 0x00, 0x00, 0x00, 0x00}));
+  EXPECT_EQ(record_of(SATURDAY_READ, 5), (Record{0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}));
+  EXPECT_EQ(record_of(SUNDAY_READ, 6), (Record{0x06, 0x12, 0x14, 0x00, 0x00, 0x00, 0x00}));
 }
 
-TEST(HeatingProgrammeRecordIn, TheBytesAroundTheRecordsAreNotLookedAt) {
-  // The fourth byte of 0x0131 reads 00 or 01 from one read to the next on the same radiator.
-  Bytes header_moved = DIVALI_H_0131;
-  header_moved[3] = 0x00;
-  EXPECT_EQ(record_of(header_moved, 0), record_of(DIVALI_H_0131, 0));
-
-  // 0x0134 ends with 00 01 while the programme source is the external pilot.
-  Bytes external = DIVALI_H_0134;
-  external[15] = 0x01;
-  EXPECT_EQ(record_of(external, 6), record_of(DIVALI_H_0134, 6));
-}
-
-TEST(HeatingProgrammeRecordIn, ARegisterWithoutTheDivaliLayoutIsNeverTakenForTheProgramme) {
+TEST(HeatingProgrammeRecordIn, AnAnswerThatIsNotTheDaysRecordIsNeverTakenForIt) {
   std::string error;
-  const Bytes too_short(DIVALI_H_0133.begin(), DIVALI_H_0133.end() - 1);
-  EXPECT_FALSE(programme_day_record(too_short, 3, error).has_value());
-  EXPECT_EQ(error, "the programme register holds 13 bytes instead of 14: not the Divali layout");
+  const Bytes too_short(MONDAY_READ.begin(), MONDAY_READ.end() - 1);
+  EXPECT_FALSE(programme_day_record(too_short, 0, error).has_value());
+  EXPECT_EQ(error, "the programme read for mon holds 6 bytes instead of 7: not the Divali layout");
 
-  Bytes other_day = DIVALI_H_0133;
-  other_day[7] = 0x05;
-  EXPECT_FALSE(programme_day_record(other_day, 3, error).has_value()) << "the partner record is checked";
-  EXPECT_EQ(error, "the programme register does not hold fri where the Divali layout has it");
+  Bytes too_long = MONDAY_READ;
+  too_long.push_back(0x00);
+  EXPECT_FALSE(programme_day_record(too_long, 0, error).has_value()) << "a register value, not a record";
 
-  EXPECT_FALSE(programme_day_record(Bytes{}, 3, error).has_value()) << "an empty answer";
-  EXPECT_FALSE(programme_day_record(DIVALI_H_0133, PROGRAMME_DAY_COUNT, error).has_value()) << "no eighth day";
+  EXPECT_FALSE(programme_day_record(SUNDAY_READ, 5, error).has_value()) << "Sunday's record for Saturday";
+  EXPECT_EQ(error, "the programme read for sat answers another day's record: not the Divali layout");
+
+  EXPECT_FALSE(programme_day_record(Bytes{}, 0, error).has_value()) << "an empty answer";
+  EXPECT_FALSE(programme_day_record(MONDAY_READ, PROGRAMME_DAY_COUNT, error).has_value()) << "no eighth day";
 }
 
 // === The write payload ===

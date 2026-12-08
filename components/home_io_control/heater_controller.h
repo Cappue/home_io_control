@@ -358,7 +358,7 @@ class HeaterController {
   /// reply echoes the register.
   ///
   /// The one place a register read is framed and sent; read_heating_register() decodes on top of it, and
-  /// the reads no DeviceRegister describes (a model name in ASCII, "is there a value at all") use it
+  /// the reads no DeviceRegister describes (a model name in ASCII, "is there a value at all", a programme day) use it
   /// directly. Gated by device_accepts_register_probe(); the request is built by
   /// encode_private_register_read(), which cannot produce a write.
   /// @param device_id Target device ID.
@@ -372,9 +372,12 @@ class HeaterController {
   /// @param notify Who notifies the entities of an acknowledged reply that echoes the register: this read
   ///        (AckNotify::NOW), or the caller once it has stored what the reply holds (AckNotify::BY_CALLER), so one read
   ///        notifies once. Every other reply is notified here either way.
+  /// @param parameter A byte sent after the register number, for a register read by parameter (the day of a
+  ///        programme read of 0x011E); none for every other read.
   /// @return true when the device answered with the register's echo.
   bool read_private_register(const std::string &device_id, uint8_t reg_hi, uint8_t reg_lo, const char *label,
-                             IoFrame &response, uint8_t max_tries, AckNotify notify = AckNotify::NOW);
+                             IoFrame &response, uint8_t max_tries, AckNotify notify = AckNotify::NOW,
+                             std::optional<uint8_t> parameter = std::nullopt);
 
   /// @brief Arm the heater's regular-cadence poll timer (run by poll() and moved by an acknowledged write).
   ///
@@ -384,19 +387,18 @@ class HeaterController {
   /// @param delay_ms Delay in milliseconds before the poll is queued.
   void schedule_poll(const std::string &device_id, uint32_t delay_ms);
 
-  /// @brief Write one day of an Atlantic Divali's weekly programme and read it back (ADR 0153, ADR 0154).
+  /// @brief Write one day of an Atlantic Divali's weekly programme and read it back (ADR 0153, ADR 0154, ADR 0155).
   /// @details Sends nothing to a device that is not a register heater, or is a towel dryer. Otherwise reads the model
-  ///          name (register 0x0119) and writes nothing to a heater that is not a Divali, then reads the day's register
-  ///          and writes nothing when its value does not have the Divali layout (programme_day_record()). The day's
-  ///          record is written to register 0x011E, where the radiator takes it into the day's register, and the day's
-  ///          register is read again. Only the day's record is compared: the bytes around it change without any
-  ///          write. A write that is not acknowledged, or whose read-back is silent or lacks the record, is sent again:
+  ///          name (register 0x0119) and writes nothing to a heater that is not a Divali, then reads the day from
+  ///          register 0x011E (`0C 60 01 1E <day>`) and writes nothing when the answer is not the day's record
+  ///          (programme_day_record()). The day's record is written to register 0x011E and the day is read there
+  ///          again. A write that is not acknowledged, or whose read-back is silent or another record, is sent again:
   ///          VERIFIED_WRITE_ATTEMPTS writes at most. A write the device refuses with an error reply is not sent
   ///          again, and the result names its result code. Not send_heating_command(): the post-write poll of a
   ///          setting has nothing to show for a programme.
   /// @param device_id Target device ID.
   /// @param day The day and its comfort periods (parse_programme_day()).
-  /// @return VERIFIED only when a read-back of the day's register holds the record written.
+  /// @return VERIFIED only when a read-back of the day is the record written.
   VerifiedWriteResult write_programme_day(const std::string &device_id, const ProgrammeDay &day);
 
   /// @brief Write a register through send_heating_command() and read it back until the read-back shows the value
@@ -542,11 +544,12 @@ class HeaterController {
   /// @param register_low Low byte of the register, in the heater family.
   /// @param label Name for the logs.
   /// @param[out] value Its value bytes, when true is returned.
+  /// @param parameter The read's parameter byte, for a register read by parameter (see read_private_register()).
   /// @return true when the device answered a read of this register with value bytes.
   bool read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
-                           std::vector<uint8_t> &value);
+                           std::vector<uint8_t> &value, std::optional<uint8_t> parameter = std::nullopt);
 
-  /// @brief The gates a programme write passes before any programme register is read (ADR 0153): a device of the hub
+  /// @brief The gates a programme write passes before the programme is read (ADR 0153): a device of the hub
   /// that is a register heater and not a towel dryer, and that reports a Divali model name (register 0x0119, read
   /// here).
   /// @param device_id Target device ID.

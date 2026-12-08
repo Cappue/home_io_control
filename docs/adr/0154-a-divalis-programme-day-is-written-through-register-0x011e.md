@@ -2,7 +2,7 @@
 
 <!-- doxygen-label: adr0154 -->
 
-**Status:** Accepted, amends [ADR 0153](0153-a-divalis-programme-and-eco-setback-are-written-and-read-back.md) · **Recorded:** 2026-12
+**Status:** Accepted, amends [ADR 0153](0153-a-divalis-programme-and-eco-setback-are-written-and-read-back.md); amended by [ADR 0155](0155-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md) · **Recorded:** 2026-12
 
 ## Context
 
@@ -30,7 +30,9 @@ The facts below all come from one Atlantic Divali H, whose model register `0x011
   acknowledged, and read back in `0x0131`.
 - **What `0x011E` reads.** On 2026-12-08, `0x011E` was read four times: while the display showed Wednesday, then
   Friday, then Wednesday being edited, then no menu. Each read returned Monday's record `00 08 0C 00 00 00 00`. A read
-  of `0x011E` does not show the day last written, nor the day on the display.
+  of `0x011E` does not show the day last written, nor the day on the display. These four reads sent no parameter:
+  a read without a parameter answers a day the hub does not choose. [ADR 0155](0155-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md)
+  shows that a read takes the day as a parameter and answers that day's record.
 - **A header byte of `0x0131` changes on its own.** ADR 0153 says that the 6 header bytes `00 00 00 01 00 00` were
   never seen to change. The fourth byte reads `00` or `01` from one read to the next on the same radiator, with no
   write. It seems to follow the presence register `0x0110`, with a delay: 10 of 13 reads that have both agree, and the
@@ -74,6 +76,10 @@ The facts below all come from one Atlantic Divali H, whose model register `0x011
      message;
    - silent read-back: `the programme write was acknowledged but its read-back got no answer`;
    - refusal: `the device refused the programme write (result 0x80 COMMAND_REJECTED)`, unchanged.
+
+   [ADR 0155](0155-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md) replaces this read-back. The
+   read-back becomes a read of `0x011E` by its day (`0C 60 01 1E <day>`), which answers that day's 7-byte record.
+   The messages above are those of this ADR; ADR 0155 gives the ones in use from then on.
 4. **The diagnostic `probe_programme_record` is removed.** `diagnostic_probes: true` enables no `heating_control`
    function any more. The name now gets the answer `unknown heating function 'probe_programme_record'`, as any
    unknown function does. In code, `HeaterController::probe_programme_record()`, `parse_programme_record_probe()` and
@@ -90,7 +96,8 @@ The facts below all come from one Atlantic Divali H, whose model register `0x011
   tell the two apart.
 - The bytes around the record are not checked after the write, so a write that changed them would go unseen. The
   success message shows the whole register as read back, so a reader can see them.
-- The action never reads `0x011E`, because that register reads as Monday's record whatever was written there.
+- The read-back of this ADR reads the day's own register, not `0x011E`. [ADR 0155](0155-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md)
+  replaces it with a read of `0x011E` by the day, which the action now makes before and after the write.
 - The cause of the empty Monday is not known. `set_programme_day` stays experimental until the field trial above
   settles it.
 - The radio cost is the same as in ADR 0153: a model read, a register read, then up to 3 writes, each with a read.

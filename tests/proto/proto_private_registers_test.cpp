@@ -1,5 +1,5 @@
 /// @file proto_private_registers_test.cpp
-/// @brief Byte-exact tests for the private register transport: header, read request, echo check.
+/// @brief Byte-exact tests for the private register transport: header, read requests, echo check.
 
 #include "payload_frame.h"
 #include "proto_private_registers.h"
@@ -40,6 +40,22 @@ TEST(ProtoPrivateRegisters, NoRegisterNumberEverProducesTheWriteDirection) {
       ASSERT_EQ(out[2], reg_hi);
       ASSERT_EQ(out[3], reg_lo);
     }
+  }
+}
+
+TEST(ProtoPrivateRegisters, AReadByParameterSendsTheByteAfterTheRegister) {
+  // A vendor bridge reads a Divali's Thursday this way (ADR 0155).
+  uint8_t out[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE] = {0};
+  ASSERT_EQ(encode_private_register_read(0x01, 0x1E, 0x03, out), 5U);
+  EXPECT_EQ(std::vector<uint8_t>(out, out + 5), (std::vector<uint8_t>{0x0C, 0x60, 0x01, 0x1E, 0x03}));
+}
+
+TEST(ProtoPrivateRegisters, NoParameterEverProducesTheWriteDirection) {
+  for (unsigned parameter = 0; parameter <= 0xFF; parameter++) {
+    uint8_t out[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE] = {0};
+    ASSERT_EQ(encode_private_register_read(0x01, 0x1E, static_cast<uint8_t>(parameter), out), 5U);
+    ASSERT_EQ(out[1], PRIVATE_REGISTER_DIRECTION_GET);
+    ASSERT_EQ(out[4], parameter);
   }
 }
 

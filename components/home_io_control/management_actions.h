@@ -436,8 +436,8 @@ class ManagementActions {
   /// for `set_eco_setback`, ignored for the reads. A malformed value is reported, never coerced.
   ///
   /// `set_programme_day` is the one function named after the programme rather than a register: its value is a day and
-  /// its comfort periods (`thu 07:00-08:00`), and it writes the day's record through register 0x011E into whichever
-  /// of registers 0x0131-0x0134 holds the day, on an Atlantic Divali only (run_programme_day_(), ADR 0153, ADR 0154).
+  /// its comfort periods (`thu 07:00-08:00`), and it writes the day's record to register 0x011E and reads the day
+  /// back there, on an Atlantic Divali only (run_programme_day_(), ADR 0153, ADR 0154, ADR 0155).
   ///
   /// The retired names `power_on`, `set_temperature`, `set_mode`, `set_derogation`, `midnight_sync` and
   /// `window_open` still work until June 2027 (ADR 0109); a call that uses one logs a warning and ends its

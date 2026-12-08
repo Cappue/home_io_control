@@ -465,8 +465,8 @@ HeaterWriteStepResult HeaterController::send_heating_command(const std::string &
 }
 
 bool HeaterController::read_private_register(const std::string &device_id, uint8_t reg_hi, uint8_t reg_lo,
-                                             const char *label, IoFrame &response, uint8_t max_tries,
-                                             AckNotify notify) {
+                                             const char *label, IoFrame &response, uint8_t max_tries, AckNotify notify,
+                                             std::optional<uint8_t> parameter) {
   const IoDevice *dev = this->registry_.get(device_id);
   if (dev == nullptr || !*this->initialized_)
     return false;
@@ -478,7 +478,8 @@ bool HeaterController::read_private_register(const std::string &device_id, uint8
   }
 
   uint8_t payload[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE];
-  const size_t payload_len = encode_private_register_read(reg_hi, reg_lo, payload);
+  const size_t payload_len = parameter.has_value() ? encode_private_register_read(reg_hi, reg_lo, *parameter, payload)
+                                                   : encode_private_register_read(reg_hi, reg_lo, payload);
   IoFrame request;
   if (!create_write_private(request, this->node_id_, dev->node_id, dev->low_power, payload, payload_len)) {
     ESP_LOGW(detail::TAG, "Heating read %s for device %s: failed to build frame", label, device_id.c_str());
@@ -1367,7 +1368,7 @@ VerifiedWriteResult refused_write(std::string message) {
   return VerifiedWriteResult{.outcome = VerifiedWriteOutcome::REFUSED, .writes = 0, .message = std::move(message)};
 }
 
-/// "0x0133": a register of the heater family, as the result messages name it.
+/// "0x011E": a register of the heater family, as the result messages name it.
 std::string register_text(uint8_t register_low) {
   const std::array<uint8_t, 2> bytes = {HEATING_REGISTER_HIGH_BYTE, register_low};
   std::string hex = hex_of(bytes);
@@ -1386,10 +1387,10 @@ std::string rejection_text(const IoFrame &response) {
 }  // namespace
 
 bool HeaterController::read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
-                                           std::vector<uint8_t> &value) {
+                                           std::vector<uint8_t> &value, std::optional<uint8_t> parameter) {
   IoFrame reply;
   if (!this->read_private_register(device_id, HEATING_REGISTER_HIGH_BYTE, register_low, label, reply,
-                                   EXCHANGE_RETRY_COUNT))
+                                   EXCHANGE_RETRY_COUNT, AckNotify::NOW, parameter))
     return false;
   if (reply.data_len <= PRIVATE_REGISTER_VALUE_OFFSET || reply.data[1] != PRIVATE_REGISTER_DIRECTION_GET)
     return false;
@@ -1424,20 +1425,20 @@ std::optional<std::string> HeaterController::programme_write_refusal_(const std:
 }
 
 VerifiedWriteResult HeaterController::write_programme_day(const std::string &device_id, const ProgrammeDay &day) {
-  const std::optional<ProgrammeDayLayout> layout = programme_day_layout(day.day);
-  if (!layout)
+  if (day.day >= PROGRAMME_DAY_COUNT)
     return refused_write("no such day of the week");
   if (std::optional<std::string> refusal = this->programme_write_refusal_(device_id))
     return refused_write(std::move(*refusal));
 
-  // The day's register is read first: a value without the Divali layout means the programme is kept elsewhere.
+  // The day is read first, as a vendor bridge reads it (ADR 0155): an answer that is not the day's record means the
+  // programme is kept elsewhere.
   std::vector<uint8_t> current;
-  if (!this->read_register_back_(device_id, layout->register_low, "programme", current))
-    return refused_write("device did not answer the read of the programme register; nothing was written");
+  if (!this->read_register_back_(device_id, PROGRAMME_RECORD_REGISTER, "programme", current, day.day))
+    return refused_write("device did not answer the read of the programme; nothing was written");
   std::string layout_error;
   if (!programme_day_record(current, day.day, layout_error))
     return refused_write(layout_error + "; nothing was written");
-  // The radiator refuses a write of the day's register; it takes the record alone through 0x011E (ADR 0154).
+  // The radiator refuses a write of 0x0131-0x0134; it takes the record alone through 0x011E (ADR 0154).
   const std::array<uint8_t, PROGRAMME_RECORD_SIZE> record = encode_programme_day(day);
   const std::vector<uint8_t> payload = encode_programme_day_write(day);
   // The reads block and the registry may have been touched by a callback meanwhile, so the record is looked up after.
@@ -1466,7 +1467,7 @@ VerifiedWriteResult HeaterController::write_programme_day(const std::string &dev
       continue;
     }
     std::vector<uint8_t> read_back;
-    if (!this->read_register_back_(device_id, layout->register_low, "programme", read_back)) {
+    if (!this->read_register_back_(device_id, PROGRAMME_RECORD_REGISTER, "programme", read_back, day.day)) {
       result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
       result.message = "the programme write was acknowledged but its read-back got no answer";
       continue;
@@ -1476,8 +1477,8 @@ VerifiedWriteResult HeaterController::write_programme_day(const std::string &dev
         programme_day_record(read_back, day.day, read_back_error);
     if (!held || *held != record) {
       result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
-      result.message = "the read-back of " + register_text(layout->register_low) + " shows [" + hex_of(read_back) +
-                       "] without the record [" + hex_of(record) + "]";
+      result.message = "the read-back of " + register_text(PROGRAMME_RECORD_REGISTER) + " shows [" + hex_of(read_back) +
+                       "] instead of the record [" + hex_of(record) + "]";
       continue;
     }
     result.outcome = VerifiedWriteOutcome::VERIFIED;
