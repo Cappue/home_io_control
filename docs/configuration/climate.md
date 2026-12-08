@@ -914,9 +914,9 @@ register: a Divali H refuses a write of a whole programme register (`0x0133`, 14
 `0x80 COMMAND_REJECTED` in its PROG, BASIC and external pilot modes, and refuses a day's record written alone to its own register in the same way. It
 accepts a day's 7-byte record written to `0x011E`, and keeps it in the day's own register. Field checks of
 this write on one Divali H showed Thursday, Friday and Monday each written and read back. `set_programme_day`
-in this form has not yet run on hardware. One caution stays open: on that radiator, Monday's record was once
-found empty with no known cause, and a field trial is checking whether a write through `0x011E` can affect
-another day.
+in this form then wrote and read back Thursday on that radiator. One caution stays open: on that radiator,
+Monday's record was once found empty with no known cause, and a field trial is checking whether a write through
+`0x011E` can affect another day.
 
 `set_eco_setback` sets how far below the comfort setpoint an eco period heats (register `0x0104`). It is
 the "Abaissement T° ECO" of an Atlantic Divali's display, shown there as −2.0 to −9.0. Give the amount as a
@@ -953,8 +953,8 @@ refuses with an error reply is not sent again; the message names the result code
 The result `message` reads, for example:
 
 - `heating eco_setback 2.5 written and read back`
-- `programme thu 07:00-08:00 written and read back: [03 0E 10 00 00 00 00 04 00 00 00 00 00 00]`, the whole
-  register as the radiator reads it back
+- `programme thu 07:00-08:00 written and read back: [03 0E 10 00 00 00 00]`, the day's record as the radiator
+  reads it back
 - `the read-back shows 2.0 instead of 2.5 (3 writes)`
 - `the read-back of 0x011E shows [03 00 00 00 00 00 00] instead of the record [03 0E 10 00 00 00 00] (3 writes)`
 - `the programme write was acknowledged but its read-back got no answer`
@@ -981,11 +981,9 @@ Refused before anything is sent:
 - `a towel dryer keeps its programme in another layout; nothing was written`
 - `device is commanded with heating levels, not private registers`
 
-Refused after the reads of the model name and the day's register, with nothing written:
+Refused after the read of the model name, with nothing written:
 
 - `the programme layout is known on an Atlantic Divali only, and the device reports model "<name>"; nothing was written`
-- `the programme register holds N bytes instead of M: not the Divali layout; nothing was written`
-- `the programme register does not hold <day> where the Divali layout has it; nothing was written`
 
 ```yaml
 action: esphome.hioc_heltec_v2_heating_control
