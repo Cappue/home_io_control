@@ -561,6 +561,7 @@ ManagementActionResult ManagementActions::force_open_device(const std::string &d
 }
 
 /// @brief Why a device's programme cannot be written or read, before anything is sent; empty when it may be.
+/// @param dev The resolved target device.
 /// @param consequence What the refusal means, ending the message that needs it: "nothing was written" or "nothing was
 ///                    read".
 static std::string programme_device_refusal(const IoDevice &dev, const char *consequence) {
