@@ -384,37 +384,20 @@ class HeaterController {
   /// @param delay_ms Delay in milliseconds before the poll is queued.
   void schedule_poll(const std::string &device_id, uint32_t delay_ms);
 
-  /// @brief Write one day of an Atlantic Divali's weekly programme and read it back (ADR 0153).
+  /// @brief Write one day of an Atlantic Divali's weekly programme and read it back (ADR 0153, ADR 0154).
   /// @details Sends nothing to a device that is not a register heater, or is a towel dryer. Otherwise reads the model
   ///          name (register 0x0119) and writes nothing to a heater that is not a Divali, then reads the day's register
-  ///          and writes nothing when its value does not have the Divali layout (splice_programme_day()). The register
-  ///          is written whole, with only the day's record changed and every other byte as read, then read again. A
-  ///          write that is not acknowledged, or whose read-back is silent or differs, is sent again:
+  ///          and writes nothing when its value does not have the Divali layout (programme_day_record()). The day's
+  ///          record is written to register 0x011E, where the radiator takes it into the day's register, and the day's
+  ///          register is read again. Only the day's record is compared: the bytes around it change without any
+  ///          write. A write that is not acknowledged, or whose read-back is silent or lacks the record, is sent again:
   ///          VERIFIED_WRITE_ATTEMPTS writes at most. A write the device refuses with an error reply is not sent
   ///          again, and the result names its result code. Not send_heating_command(): the post-write poll of a
   ///          setting has nothing to show for a programme.
   /// @param device_id Target device ID.
   /// @param day The day and its comfort periods (parse_programme_day()).
-  /// @return VERIFIED only when a read-back equals what was written.
+  /// @return VERIFIED only when a read-back of the day's register holds the record written.
   VerifiedWriteResult write_programme_day(const std::string &device_id, const ProgrammeDay &day);
-
-  /// @brief Write one day's record alone to a Divali register, once, and report what the radiator then holds: the
-  /// diagnostic `probe_programme_record`, which the action runs only with `diagnostic_probes: true`.
-  /// @details A Divali H refuses a write of a whole programme register (CMD_ERROR_RESP 0x80, COMMAND_REJECTED); this
-  ///          tries the day's seven bytes alone, to a register parse_programme_record_probe() allows. The gates of
-  ///          write_programme_day() come first. Then the register written is read, and the day's own register as well
-  ///          when it is another; nothing is written when 0x011E does not hold a record or the day's register does
-  ///          not have the Divali layout. One write, never sent again; then both registers are read again, whatever
-  ///          the ending: a refusal shows that nothing changed, a lost acknowledgement what did.
-  /// @param device_id Target device ID.
-  /// @param register_low Low byte of the register to write: 0x1E, or the day's own register when the day opens it.
-  /// @param day The day and its comfort periods.
-  /// @return VERIFIED when the write was acknowledged and the day's register then holds what a write of the whole
-  ///         register would have left in it; NOT_READ_BACK when acknowledged but it does not; REJECTED (the message
-  ///         names the result code) or NOT_ACKNOWLEDGED for a write that went out; REFUSED when nothing was sent. The
-  ///         message carries every value read.
-  VerifiedWriteResult probe_programme_record(const std::string &device_id, uint8_t register_low,
-                                             const ProgrammeDay &day);
 
   /// @brief Write a register through send_heating_command() and read it back until the read-back shows the value
   /// (the eco setback, ADR 0153).

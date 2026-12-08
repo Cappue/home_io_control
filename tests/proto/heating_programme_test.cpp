@@ -1,7 +1,7 @@
 /// @file heating_programme_test.cpp
 /// @brief The weekly programme of an Atlantic Divali (proto_heating_programme.h): where each day lives, the text of
-/// `set_programme_day` and its refusals, a day's record, the splice into a register read on a Divali, and the write
-/// payload.
+/// `set_programme_day` and its refusals, a day's record, the record read out of a register read on a Divali, and the
+/// write payload.
 
 #include "proto_heating_programme.h"
 
@@ -39,11 +39,13 @@ std::string refusal(const std::string &text) {
   return error;
 }
 
-Bytes spliced(const Bytes &current, const std::string &text) {
+using Record = std::array<uint8_t, PROGRAMME_RECORD_SIZE>;
+
+Record record_of(const Bytes &value, uint8_t day) {
   std::string error;
-  const auto value = splice_programme_day(current, parsed(text), error);
-  EXPECT_TRUE(value.has_value()) << text << ": " << error;
-  return value.value_or(Bytes{});
+  const std::optional<Record> record = programme_day_record(value, day, error);
+  EXPECT_TRUE(record.has_value()) << static_cast<int>(day) << ": " << error;
+  return record.value_or(Record{});
 }
 
 }  // namespace
@@ -120,66 +122,58 @@ TEST(HeatingProgrammeParse, EveryRefusalSaysWhy) {
             "comfort periods must not overlap or touch; write touching periods as one");
 }
 
-// === A day's record and the splice ===
+// === A day's record, and the record a register holds ===
 
 TEST(HeatingProgrammeRecord, ARecordIsTheDayThenAStartAndAnEndPerPeriod) {
   EXPECT_EQ(encode_programme_day(parsed("tue 10:30-11:30 13:00-16:00")),
-            (std::array<uint8_t, PROGRAMME_RECORD_SIZE>{0x01, 0x15, 0x17, 0x1A, 0x20, 0x00, 0x00}))
+            (Record{0x01, 0x15, 0x17, 0x1A, 0x20, 0x00, 0x00}))
       << "the Tuesday a Divali H showed as 10:30-11:30 and 13:00-16:00";
 }
 
-TEST(HeatingProgrammeSplice, ARewriteOfWhatTheRegisterHoldsGivesTheSameBytes) {
-  EXPECT_EQ(spliced(DIVALI_H_0133, "thu"), DIVALI_H_0133);
-  EXPECT_EQ(spliced(DIVALI_H_0133, "fri"), DIVALI_H_0133);
+TEST(HeatingProgrammeRecordIn, EachDayIsReadWhereTheLayoutHasIt) {
+  EXPECT_EQ(record_of(DIVALI_H_0131, 0), (Record{0x00, 0x0B, 0x0C, 0x00, 0x00, 0x00, 0x00})) << "after six bytes";
+  EXPECT_EQ(record_of(DIVALI_H_0133, 3), (Record{0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}));
+  EXPECT_EQ(record_of(DIVALI_H_0133, 4), (Record{0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}));
+  EXPECT_EQ(record_of(DIVALI_H_0134, 5), (Record{0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}));
+  EXPECT_EQ(record_of(DIVALI_H_0134, 6), (Record{0x06, 0x12, 0x14, 0x00, 0x00, 0x00, 0x00}));
 }
 
-TEST(HeatingProgrammeSplice, OnlyTheDaysRecordChanges) {
-  Bytes expected = DIVALI_H_0133;
-  expected[1] = 0x0E;
-  expected[2] = 0x10;
-  EXPECT_EQ(spliced(DIVALI_H_0133, "thu 07:00-08:00"), expected);
-}
+TEST(HeatingProgrammeRecordIn, TheBytesAroundTheRecordsAreNotLookedAt) {
+  // The fourth byte of 0x0131 reads 00 or 01 from one read to the next on the same radiator.
+  Bytes header_moved = DIVALI_H_0131;
+  header_moved[3] = 0x00;
+  EXPECT_EQ(record_of(header_moved, 0), record_of(DIVALI_H_0131, 0));
 
-TEST(HeatingProgrammeSplice, MondayKeepsTheSixBytesBeforeItAndSundayTheTwoAfterIt) {
-  Bytes monday = DIVALI_H_0131;
-  monday[7] = 0x08;
-  EXPECT_EQ(spliced(DIVALI_H_0131, "mon 04:00-06:00"), monday);
-
+  // 0x0134 ends with 00 01 while the programme source is the external pilot.
   Bytes external = DIVALI_H_0134;
-  external[15] = 0x01;  // what the register ends with while the programme source is the external pilot
-  Bytes sunday = external;
-  sunday[8] = 0x00;
-  sunday[9] = 0x00;
-  EXPECT_EQ(spliced(external, "sun"), sunday);
+  external[15] = 0x01;
+  EXPECT_EQ(record_of(external, 6), record_of(DIVALI_H_0134, 6));
 }
 
-TEST(HeatingProgrammeSplice, ARegisterWithoutTheDivaliLayoutIsNeverWrittenOver) {
+TEST(HeatingProgrammeRecordIn, ARegisterWithoutTheDivaliLayoutIsNeverTakenForTheProgramme) {
   std::string error;
   const Bytes too_short(DIVALI_H_0133.begin(), DIVALI_H_0133.end() - 1);
-  EXPECT_FALSE(splice_programme_day(too_short, parsed("thu"), error).has_value());
+  EXPECT_FALSE(programme_day_record(too_short, 3, error).has_value());
   EXPECT_EQ(error, "the programme register holds 13 bytes instead of 14: not the Divali layout");
 
   Bytes other_day = DIVALI_H_0133;
   other_day[7] = 0x05;
-  EXPECT_FALSE(splice_programme_day(other_day, parsed("thu"), error).has_value()) << "the partner record is checked";
+  EXPECT_FALSE(programme_day_record(other_day, 3, error).has_value()) << "the partner record is checked";
   EXPECT_EQ(error, "the programme register does not hold fri where the Divali layout has it");
 
-  EXPECT_FALSE(splice_programme_day(Bytes{}, parsed("thu"), error).has_value()) << "an empty answer";
+  EXPECT_FALSE(programme_day_record(Bytes{}, 3, error).has_value()) << "an empty answer";
+  EXPECT_FALSE(programme_day_record(DIVALI_H_0133, PROGRAMME_DAY_COUNT, error).has_value()) << "no eighth day";
 }
 
 // === The write payload ===
 
-TEST(HeatingProgrammeWrite, ThePayloadIsTheWriteHeaderThenTheWholeValue) {
-  const Bytes payload = encode_programme_register_write(0x33, DIVALI_H_0133);
-  Bytes expected = {0x0C, 0x61, 0x01, 0x33};
-  expected.insert(expected.end(), DIVALI_H_0133.begin(), DIVALI_H_0133.end());
-  EXPECT_EQ(payload, expected);
-  EXPECT_EQ(encode_programme_register_write(0x34, DIVALI_H_0134).size(), 20U) << "the longest write fits in a frame";
-}
-
-TEST(HeatingProgrammeWrite, AValueThatDoesNotFitOneFrameBuildsNothing) {
-  EXPECT_TRUE(encode_programme_register_write(0x33, Bytes(20, 0x00)).empty());
-  EXPECT_TRUE(encode_programme_register_write(0x33, Bytes{}).empty());
+TEST(HeatingProgrammeWrite, ADayIsWrittenAsItsRecordTo011E) {
+  // The write that put the Bureau's Monday back on 2026-12-07, acknowledged and read back in 0x0131.
+  EXPECT_EQ(encode_programme_day_write(parsed("mon 04:00-06:00")),
+            (Bytes{0x0C, 0x61, 0x01, 0x1E, 0x00, 0x08, 0x0C, 0x00, 0x00, 0x00, 0x00}));
+  EXPECT_EQ(encode_programme_day_write(parsed("fri")),
+            (Bytes{0x0C, 0x61, 0x01, 0x1E, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}))
+      << "a day with no comfort period";
 }
 
 // === Messages and the model ===
@@ -197,57 +191,4 @@ TEST(HeatingProgrammeModel, OnlyADivaliHasThisLayout) {
   EXPECT_FALSE(is_divali_model_name("ADELIS 2 DIGIT"));
   EXPECT_FALSE(is_divali_model_name("Divo"));
   EXPECT_FALSE(is_divali_model_name(""));
-}
-
-// === The value of the diagnostic probe_programme_record ===
-
-namespace {
-
-/// The register and day a probe value names; the register is 0 and the day nullopt when the value is refused.
-struct ProbeTarget {
-  uint8_t register_low{0};
-  std::optional<ProgrammeDay> day;
-  std::string error;
-};
-
-ProbeTarget probe_target(const std::string &text) {
-  ProbeTarget target;
-  target.day = parse_programme_record_probe(text, target.register_low, target.error);
-  return target;
-}
-
-constexpr const char *RECORD_REGISTER_ERROR =
-    "the value must start with the register to write: 0x1E, or the day's own register for tue (0x32), thu (0x33) or "
-    "sat (0x34)";
-
-}  // namespace
-
-TEST(HeatingProgrammeRecordProbe, TheRegisterComesFirstAsItsOwnByteOrInFull) {
-  for (const char *text : {"0x33 thu 07:00-08:00", "0X0133 THU 07:00-08:00", "0x133, thu 07:00-08:00"}) {
-    const ProbeTarget target = probe_target(text);
-    ASSERT_TRUE(target.day.has_value()) << text << ": " << target.error;
-    EXPECT_EQ(target.register_low, 0x33) << text;
-    EXPECT_EQ(*target.day, parsed("thu 07:00-08:00")) << text;
-  }
-}
-
-TEST(HeatingProgrammeRecordProbe, ARecordGoesTo011EOrToItsOwnRegisterOnlyWhereItOpensIt) {
-  for (const char *text : {"0x1E mon", "0x011e sun 09:00-10:00", "0x32 tue", "0x33 thu", "0x34 sat 22:00-24:00"}) {
-    const ProbeTarget target = probe_target(text);
-    EXPECT_TRUE(target.day.has_value()) << text << ": " << target.error;
-  }
-  // Monday follows six bytes in 0x0131, and Wednesday, Friday and Sunday follow another day's record.
-  for (const char *text : {"0x31 mon", "0x32 wed", "0x33 fri", "0x34 sun", "0x34 thu", "0x19 thu", "0x0033 thu",
-                           "0x10133 thu", "33 thu", "0x thu", "0xZZ thu", "0x-1 thu", "thu", ""}) {
-    const ProbeTarget target = probe_target(text);
-    EXPECT_FALSE(target.day.has_value()) << text;
-    EXPECT_EQ(target.error, RECORD_REGISTER_ERROR) << text;
-  }
-}
-
-TEST(HeatingProgrammeRecordProbe, TheDayIsReadAsSetProgrammeDayReadsIt) {
-  EXPECT_EQ(probe_target("0x33").error, refusal(""));
-  EXPECT_EQ(probe_target("0x33 thu 07:15-08:00").error, refusal("thu 07:15-08:00"));
-  EXPECT_EQ(probe_target("0x33 thu 06:00-07:00 08:00-09:00 10:00-11:00 12:00-13:00").error,
-            refusal("thu 06:00-07:00 08:00-09:00 10:00-11:00 12:00-13:00"));
 }

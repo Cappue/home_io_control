@@ -358,7 +358,8 @@ TEST(HeatingControlPin, AnUnknownFunctionIsNamedAsTypedAndSendsNothing) {
                            "read_comfort_setpoint",
                            "set_window_open",
                            "set_paired_devices",
-                           "read_room_temperature"}) {
+                           "read_room_temperature",
+                           "probe_programme_record"}) {
     const ActionRun run = run_action(name, "1");
     EXPECT_FALSE(run.result.success) << name;
     EXPECT_EQ(run.result.message, std::string("unknown heating function '") + name + "'") << name;
@@ -450,14 +451,12 @@ HeaterAnswer acknowledged(const std::vector<uint8_t> &reply) { return {CMD_WRITE
 /// A refusal of the request, with its result code.
 HeaterAnswer refused_with(uint8_t result_code) { return {CMD_ERROR_RESP, {result_code}}; }
 
-/// Run the action on a rig, with or without `diagnostic_probes`; the heater answers the requests with `answers`, one
-/// each, in order, then falls silent.
+/// Run the action on a rig; the heater answers the requests with `answers`, one each, in order, then falls silent.
 VerifiedRun run_with_answers(const std::string &function, const std::string &value,
-                             const std::vector<HeaterAnswer> &answers, Rig rig = Rig::RADIATOR, bool probes = false) {
+                             const std::vector<HeaterAnswer> &answers, Rig rig = Rig::RADIATOR) {
   TestableManagementComponent component;
   MockRadio radio;
   setup_component(component, radio);
-  component.set_diagnostic_probes_enabled(probes);
   IoDevice *dev = component.get_device("ABC123");
   EXPECT_NE(dev, nullptr);
   switch (rig) {
@@ -516,13 +515,19 @@ const std::vector<uint8_t> THU_FRI_MORNING = {0x03, 0x0E, 0x10, 0x00, 0x00, 0x00
 /// Thursday 07:00-08:00 alone: the seven bytes of the day's record.
 const std::vector<uint8_t> THU_MORNING_RECORD = {0x03, 0x0E, 0x10, 0x00, 0x00, 0x00, 0x00};
 
-/// The register that holds one day's record, and what it held on the Bureau's Divali H: Monday 04:00-06:00.
+/// The register a day's record is written to (ADR 0154).
 constexpr uint8_t RECORD_REGISTER = 0x1E;
-const std::vector<uint8_t> MONDAY_RECORD = {0x00, 0x08, 0x0C, 0x00, 0x00, 0x00, 0x00};
 
-constexpr const char *RECORD_REGISTER_MESSAGE =
-    "the value must start with the register to write: 0x1E, or the day's own register for tue (0x32), thu (0x33) or "
-    "sat (0x34)";
+/// Monday's register on the Bureau's Divali H: six bytes, then Monday's record, empty here.
+constexpr uint8_t MONDAY_REGISTER = 0x31;
+const std::vector<uint8_t> MONDAY_EMPTY = {0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+                                           0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+/// Monday 04:00-06:00 (half hours 8 to 12) alone, as written on 2026-12-07.
+const std::vector<uint8_t> MONDAY_EARLY_RECORD = {0x00, 0x08, 0x0C, 0x00, 0x00, 0x00, 0x00};
+/// The register read back after that write had the fourth byte moved with presence in between: Monday's record and
+/// a fourth byte of 00.
+const std::vector<uint8_t> MONDAY_EARLY = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                           0x08, 0x0C, 0x00, 0x00, 0x00, 0x00};
 
 }  // namespace
 
@@ -585,42 +590,59 @@ TEST(HeatingControlPin, AnEcoSetbackOffTheHalfStepsOrOutsideTwoToNineIsRefusedAn
   EXPECT_TRUE(words.payloads.empty());
 }
 
-TEST(HeatingControlPin, AProgrammeDayIsSplicedIntoItsRegisterWrittenAndReadBack) {
+TEST(HeatingControlPin, AProgrammeDayIsWrittenAsItsRecordTo011EAndReadBackInItsOwnRegister) {
   const VerifiedRun run = run_with_replies(
       "set_programme_day", "thu 07:00-08:00",
       {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H), register_reply(GET, THU_FRI_REGISTER, THU_FRI_EMPTY),
-       register_reply(SET, THU_FRI_REGISTER, THU_FRI_MORNING), register_reply(GET, THU_FRI_REGISTER, THU_FRI_MORNING)});
+       register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD),
+       register_reply(GET, THU_FRI_REGISTER, THU_FRI_MORNING)});
   EXPECT_TRUE(run.result.success) << run.result.message;
   EXPECT_TRUE(run.result.verified);
   EXPECT_EQ(run.result.message,
             "programme thu 07:00-08:00 written and read back: [03 0E 10 00 00 00 00 04 00 00 00 00 00 00]");
   ASSERT_EQ(run.payloads.size(), 4u);
   EXPECT_EQ(run.payloads[0], register_reply(GET, MODEL_NAME_REGISTER)) << "the model is read first";
-  EXPECT_EQ(run.payloads[1], register_reply(GET, THU_FRI_REGISTER)) << "then the register the day shares";
-  EXPECT_EQ(run.payloads[2], register_reply(SET, THU_FRI_REGISTER, THU_FRI_MORNING)) << "Friday kept as read";
-  EXPECT_EQ(run.payloads[3], register_reply(GET, THU_FRI_REGISTER));
+  EXPECT_EQ(run.payloads[1], register_reply(GET, THU_FRI_REGISTER)) << "then the register that keeps the day";
+  EXPECT_EQ(run.payloads[2], register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD)) << "the record alone";
+  EXPECT_EQ(run.payloads[3], register_reply(GET, THU_FRI_REGISTER)) << "read back where the radiator keeps it";
 }
 
 TEST(HeatingControlPin, AProgrammeDayIsSentAsTheFunctionNameIsTypedInAnyCase) {
   const VerifiedRun run = run_with_replies(
       "  Set_Programme_Day ", "THU 07:00-08:00",
       {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H), register_reply(GET, THU_FRI_REGISTER, THU_FRI_EMPTY),
-       register_reply(SET, THU_FRI_REGISTER, THU_FRI_MORNING), register_reply(GET, THU_FRI_REGISTER, THU_FRI_MORNING)});
+       register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD),
+       register_reply(GET, THU_FRI_REGISTER, THU_FRI_MORNING)});
   EXPECT_TRUE(run.result.success) << run.result.message;
+}
+
+TEST(HeatingControlPin, AProgrammeReadBackComparesTheDaysRecordOnly) {
+  // The fourth byte of 0x0131 follows presence: it changed between the read and the read-back of this write.
+  const VerifiedRun run = run_with_replies(
+      "set_programme_day", "mon 04:00-06:00",
+      {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H), register_reply(GET, MONDAY_REGISTER, MONDAY_EMPTY),
+       register_reply(SET, RECORD_REGISTER, MONDAY_EARLY_RECORD), register_reply(GET, MONDAY_REGISTER, MONDAY_EARLY)});
+  EXPECT_TRUE(run.result.success) << run.result.message;
+  EXPECT_TRUE(run.result.verified);
+  EXPECT_EQ(run.result.message,
+            "programme mon 04:00-06:00 written and read back: [00 00 00 00 00 00 00 08 0C 00 00 00 00]");
+  ASSERT_EQ(run.payloads.size(), 4u);
+  EXPECT_EQ(run.payloads[2], register_reply(SET, RECORD_REGISTER, MONDAY_EARLY_RECORD));
+  EXPECT_EQ(run.payloads[3], register_reply(GET, MONDAY_REGISTER));
 }
 
 TEST(HeatingControlPin, AProgrammeDayThatNeverReadsBackFailsAfterThreeWrites) {
   std::vector<std::vector<uint8_t>> replies = {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H),
                                                register_reply(GET, THU_FRI_REGISTER, THU_FRI_EMPTY)};
   for (int attempt = 0; attempt < 3; attempt++) {
-    replies.push_back(register_reply(SET, THU_FRI_REGISTER, THU_FRI_MORNING));
+    replies.push_back(register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD));
     replies.push_back(register_reply(GET, THU_FRI_REGISTER, THU_FRI_EMPTY));
   }
   const VerifiedRun run = run_with_replies("set_programme_day", "thu 07:00-08:00", replies);
   EXPECT_FALSE(run.result.success);
   EXPECT_FALSE(run.result.verified);
-  EXPECT_EQ(run.result.message, "the read-back shows [03 00 00 00 00 00 00 04 00 00 00 00 00 00] instead of "
-                                "[03 0E 10 00 00 00 00 04 00 00 00 00 00 00] (3 writes)");
+  EXPECT_EQ(run.result.message, "the read-back of 0x0133 shows [03 00 00 00 00 00 00 04 00 00 00 00 00 00] without "
+                                "the record [03 0E 10 00 00 00 00] (3 writes)");
   EXPECT_EQ(run.payloads.size(), 8u) << "the model, the register, then three writes each read back";
 }
 
@@ -676,7 +698,7 @@ TEST(HeatingControlPin, AProgrammeIsWrittenOnADivaliOnlyAndAnotherModelIsReadNev
   EXPECT_EQ(run.payloads[0], register_reply(GET, MODEL_NAME_REGISTER));
 }
 
-TEST(HeatingControlPin, AProgrammeRegisterOfAnotherLayoutIsNeverWrittenOver) {
+TEST(HeatingControlPin, AProgrammeRegisterOfAnotherLayoutMeansNothingIsWritten) {
   // Thirteen bytes where the Divali holds fourteen, then fourteen with Thursday's day byte elsewhere.
   const std::vector<uint8_t> short_value(THU_FRI_EMPTY.begin(), THU_FRI_EMPTY.end() - 1);
   std::vector<uint8_t> moved = THU_FRI_EMPTY;
@@ -709,111 +731,5 @@ TEST(HeatingControlPin, AProgrammeWriteTheDeviceRefusesIsReportedWithItsCodeAndN
   EXPECT_FALSE(run.result.verified);
   EXPECT_EQ(run.result.message, "the device refused the programme write (result 0x80 COMMAND_REJECTED)");
   ASSERT_EQ(run.payloads.size(), 3u) << "the model, the register, then one write: a refusal is not sent again";
-  EXPECT_EQ(run.payloads[2], register_reply(SET, THU_FRI_REGISTER, THU_FRI_MORNING));
-}
-
-// === The diagnostic write of a day's record alone (US-011 trials) ===
-
-TEST(HeatingControlPin, TheRecordProbeRunsOnlyWithDiagnosticProbesAndSendsNothingWithout) {
-  const VerifiedRun run = run_with_replies("probe_programme_record", "0x33 thu 07:00-08:00",
-                                           {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)});
-  EXPECT_FALSE(run.result.success);
-  EXPECT_EQ(run.result.message,
-            "probe_programme_record is a diagnostic and runs only with diagnostic_probes: true; nothing was sent");
-  EXPECT_TRUE(run.payloads.empty());
-}
-
-TEST(HeatingControlPin, TheRecordProbeWritesTheSevenBytesOnceAndReadsWhatTheDayThenHolds) {
-  const VerifiedRun run = run_with_answers("probe_programme_record", " 0x33 THU 07:00-08:00 ",
-                                           {acknowledged(register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)),
-                                            acknowledged(register_reply(GET, THU_FRI_REGISTER, THU_FRI_EMPTY)),
-                                            acknowledged(register_reply(SET, THU_FRI_REGISTER, THU_MORNING_RECORD)),
-                                            acknowledged(register_reply(GET, THU_FRI_REGISTER, THU_FRI_MORNING))},
-                                           Rig::RADIATOR, /*probes=*/true);
-  EXPECT_TRUE(run.result.success) << run.result.message;
-  EXPECT_TRUE(run.result.verified);
-  EXPECT_EQ(run.result.message,
-            "record [03 0E 10 00 00 00 00] to 0x0133 acknowledged; 0x0133 held [03 00 00 00 00 00 00 04 00 00 00 00 00 "
-            "00], now holds [03 0E 10 00 00 00 00 04 00 00 00 00 00 00]; thu 07:00-08:00 now reads as asked");
-  ASSERT_EQ(run.payloads.size(), 4u);
-  EXPECT_EQ(run.payloads[0], register_reply(GET, MODEL_NAME_REGISTER)) << "the model is read first";
-  EXPECT_EQ(run.payloads[1], register_reply(GET, THU_FRI_REGISTER));
-  EXPECT_EQ(run.payloads[2], register_reply(SET, THU_FRI_REGISTER, THU_MORNING_RECORD)) << "the record alone";
-  EXPECT_EQ(run.payloads[3], register_reply(GET, THU_FRI_REGISTER));
-}
-
-TEST(HeatingControlPin, ARecordTo011EIsReadThereAndInTheDaysRegisterBeforeAndAfterTheWrite) {
-  const VerifiedRun run = run_with_answers("probe_programme_record", "0x011E thu 07:00-08:00",
-                                           {acknowledged(register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)),
-                                            acknowledged(register_reply(GET, RECORD_REGISTER, MONDAY_RECORD)),
-                                            acknowledged(register_reply(GET, THU_FRI_REGISTER, THU_FRI_EMPTY)),
-                                            acknowledged(register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD)),
-                                            acknowledged(register_reply(GET, RECORD_REGISTER, THU_MORNING_RECORD)),
-                                            acknowledged(register_reply(GET, THU_FRI_REGISTER, THU_FRI_EMPTY))},
-                                           Rig::RADIATOR, /*probes=*/true);
-  EXPECT_FALSE(run.result.success) << "Thursday did not change";
-  EXPECT_FALSE(run.result.verified);
-  EXPECT_EQ(run.result.message,
-            "record [03 0E 10 00 00 00 00] to 0x011E acknowledged; 0x011E held [00 08 0C 00 00 00 00], now holds [03 "
-            "0E 10 00 00 00 00]; 0x0133 held [03 00 00 00 00 00 00 04 00 00 00 00 00 00], now holds [03 00 00 00 00 "
-            "00 00 04 00 00 00 00 00 00]; thu 07:00-08:00 does not read as asked");
-  ASSERT_EQ(run.payloads.size(), 6u);
-  EXPECT_EQ(run.payloads[1], register_reply(GET, RECORD_REGISTER));
-  EXPECT_EQ(run.payloads[2], register_reply(GET, THU_FRI_REGISTER));
-  EXPECT_EQ(run.payloads[3], register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD));
-  EXPECT_EQ(run.payloads[4], register_reply(GET, RECORD_REGISTER));
-  EXPECT_EQ(run.payloads[5], register_reply(GET, THU_FRI_REGISTER));
-}
-
-TEST(HeatingControlPin, ARecordTheDeviceRefusesIsNamedWithItsCodeSentOnceAndReadAgain) {
-  const VerifiedRun run = run_with_answers(
-      "probe_programme_record", "0x33 thu 07:00-08:00",
-      {acknowledged(register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)),
-       acknowledged(register_reply(GET, THU_FRI_REGISTER, THU_FRI_EMPTY)), refused_with(RESULT_COMMAND_REJECTED),
-       acknowledged(register_reply(GET, THU_FRI_REGISTER, THU_FRI_EMPTY))},
-      Rig::RADIATOR, /*probes=*/true);
-  EXPECT_FALSE(run.result.success);
-  EXPECT_FALSE(run.result.verified);
-  EXPECT_EQ(run.result.message,
-            "record [03 0E 10 00 00 00 00] to 0x0133 refused by the device (result 0x80 COMMAND_REJECTED); 0x0133 held "
-            "[03 00 00 00 00 00 00 04 00 00 00 00 00 00], now holds [03 00 00 00 00 00 00 04 00 00 00 00 00 00]; thu "
-            "07:00-08:00 does not read as asked");
-  EXPECT_EQ(run.payloads.size(), 4u) << "the model, the register, one write and the read after it";
-}
-
-TEST(HeatingControlPin, ARecordProbeOutsideItsRegistersOrWithABadDayIsRefusedBeforeAnyFrame) {
-  struct Case {
-    const char *value;
-    const char *message;
-  };
-  for (const Case &c : {
-           Case{"thu 07:00-08:00", RECORD_REGISTER_MESSAGE},
-           Case{"0x34 thu 07:00-08:00", RECORD_REGISTER_MESSAGE},
-           Case{"0x33 fri 07:00-08:00", RECORD_REGISTER_MESSAGE},
-           Case{"0x31 mon", RECORD_REGISTER_MESSAGE},
-           Case{"0x19 thu", RECORD_REGISTER_MESSAGE},
-           Case{"0x0033 thu", RECORD_REGISTER_MESSAGE},
-           Case{"0x33", "the value must start with a day: mon, tue, wed, thu, fri, sat or sun"},
-           Case{"0x33 thu 07:15-08:00", "a time must be on the hour or the half hour, from 00:00 to 24:00"},
-       }) {
-    const VerifiedRun run = run_with_answers("probe_programme_record", c.value, {}, Rig::SHUTTER, /*probes=*/true);
-    EXPECT_FALSE(run.result.success) << c.value;
-    EXPECT_EQ(run.result.message, c.message) << c.value;
-    EXPECT_TRUE(run.payloads.empty()) << c.value;
-  }
-  const VerifiedRun dryer =
-      run_with_answers("probe_programme_record", "0x1E thu", {}, Rig::TOWEL_DRYER, /*probes=*/true);
-  EXPECT_EQ(dryer.result.message, "a towel dryer keeps its programme in another layout; nothing was written");
-  EXPECT_TRUE(dryer.payloads.empty());
-}
-
-TEST(HeatingControlPin, ARecordProbeTo011EWritesNothingWhenItDoesNotHoldADaysRecord) {
-  const std::vector<uint8_t> not_a_record = {0x09, 0x08, 0x0C, 0x00, 0x00, 0x00, 0x00};
-  const VerifiedRun run = run_with_answers("probe_programme_record", "0x1E thu",
-                                           {acknowledged(register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)),
-                                            acknowledged(register_reply(GET, RECORD_REGISTER, not_a_record))},
-                                           Rig::RADIATOR, /*probes=*/true);
-  EXPECT_FALSE(run.result.success);
-  EXPECT_EQ(run.result.message, "0x011E holds [09 08 0C 00 00 00 00], not a day's record; nothing was written");
-  EXPECT_EQ(run.payloads.size(), 2u) << "the model and 0x011E are read; nothing is written";
+  EXPECT_EQ(run.payloads[2], register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD));
 }

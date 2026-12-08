@@ -598,9 +598,6 @@ ManagementActionsHub IOHomeControlComponent::make_management_actions_hub_() {
   hub.write_programme_day = [this](const std::string &device_id, const ProgrammeDay &day) {
     return this->heater_controller_.write_programme_day(device_id, day);
   };
-  hub.probe_programme_record = [this](const std::string &device_id, uint8_t register_low, const ProgrammeDay &day) {
-    return this->heater_controller_.probe_programme_record(device_id, register_low, day);
-  };
   hub.pair_declared_device = [this](const std::string &device_id) { return this->pair_declared_device_(device_id); };
   hub.pull_key_from = [this](const uint8_t *controller) { return this->pull_key_from_(controller); };
   hub.queue_set_device_position_automatic = [this](const std::string &device_id, uint8_t position) {

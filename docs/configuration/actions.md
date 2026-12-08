@@ -20,7 +20,7 @@ same actions as `home_io_control.<action>`, with or without `api:`: see
 | [`oneway_set_position`](#oneway_set_position) | Sends a numeric position as a configured 1W controller identity. Takes `controller_id` and `position`, not a `device_id` — 1W addresses a device class. | No — 1W has no reply at all |
 | [`oneway_set_sequence`](#oneway_set_sequence) | Sets the rolling number a 1W controller identity's next command carries, so a device that stopped reacting works again without a reflash. Takes `controller_id`, `sequence` and `allow_lower`. Sends nothing. | No — 1W has no reply at all |
 | [`oneway_remove_controller`](#oneway_remove_controller) | Removes a configured 1W controller identity from the receivers that are in their programming mode. Takes `controller_id`. | No — 1W has no reply at all |
-| [`heating_control`](#heating_control) ⚠️ *experimental* | Sends one heating/climate function (`CMD_WRITE_PRIVATE` 0x20) to a climate device. Takes `device_id`, `function`, `value`. | Yes for `set_eco_setback`, `set_programme_day` and the diagnostic `probe_programme_record`, which read the register back. No for the other functions: an acknowledged write is not a readback; `read_window_open` reports the sensor in the `message`, the `read_paired_devices` / `read_setpoint_block` reads are logged |
+| [`heating_control`](#heating_control) ⚠️ *experimental* | Sends one heating/climate function (`CMD_WRITE_PRIVATE` 0x20) to a climate device. Takes `device_id`, `function`, `value`. | Yes for `set_eco_setback` and `set_programme_day`, which read the register back. No for the other functions: an acknowledged write is not a readback; `read_window_open` reports the sensor in the `message`, the `read_paired_devices` / `read_setpoint_block` reads are logged |
 | [`pair_device`](#pair_device) | Pairs one device your YAML already declares, addressed by its ID, with no discovery broadcast. Takes `device_id`. | No — the `0x33` confirm is the device's own, and nothing reads a key back out of a device |
 | [`pull_key`](#pull_key) | Asks a controller you name by its node ID for its system key and proves it, with no discovery broadcast. Takes `controller_id`. | Yes, for a key the controller or the devices under it proved |
 | [`set_favorite_position`](#set_favorite_position) | Stores a position as a cover's favorite position, which its Favorite Position button recalls. Takes `device_id` and `position`. | No — the write is queued, and the device acknowledges the position it was given rather than the one it stored |
@@ -464,8 +464,6 @@ that went out and got no acknowledgement answers `success: false` with
 The experimental functions `set_eco_setback` and `set_programme_day` write an Atlantic Divali's eco setback
 and one day of its weekly programme. Each reads the register back and answers `verified` with the result.
 See [Writing an Atlantic Divali's programme and eco setback](climate.md#writing-an-atlantic-divalis-programme-and-eco-setback).
-With `diagnostic_probes: true`, the diagnostic function `probe_programme_record` writes one day's record alone, once,
-and reports what the radiator then holds: see [Diagnostic: writing one day's record alone](climate.md#diagnostic-writing-one-days-record-alone).
 
 ```yaml
 action: esphome.hioc_heltec_v2_heating_control

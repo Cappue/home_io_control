@@ -105,10 +105,6 @@ struct ManagementActionsHub {
       write_heating_register_verified;
   /// Write one day of a Divali's weekly programme and read it back (HeaterController::write_programme_day()).
   std::function<VerifiedWriteResult(const std::string &device_id, const ProgrammeDay &day)> write_programme_day;
-  /// Write one day's record alone to a Divali register and read what it holds after: the diagnostic
-  /// `probe_programme_record` (HeaterController::probe_programme_record()).
-  std::function<VerifiedWriteResult(const std::string &device_id, uint8_t register_low, const ProgrammeDay &day)>
-      probe_programme_record;
   /// Pair a device the YAML declares, with no discovery (the hub holds busy and stamps the attempt).
   std::function<DeclaredPairingResult(const std::string &device_id)> pair_declared_device;
   /// Pull the key from a controller (NODE_ID_SIZE bytes), with no discovery.
@@ -440,10 +436,8 @@ class ManagementActions {
   /// for `set_eco_setback`, ignored for the reads. A malformed value is reported, never coerced.
   ///
   /// `set_programme_day` is the one function named after the programme rather than a register: its value is a day and
-  /// its comfort periods (`thu 07:00-08:00`), and it writes the day into whichever of registers 0x0131-0x0134 holds
-  /// it, on an Atlantic Divali only (run_programme_day_(), ADR 0153). The diagnostic `probe_programme_record` runs only
-  /// with `diagnostic_probes: true`: its value is a register, then a day (`0x33 thu 07:00-08:00`), and it writes the
-  /// day's record alone to that register, once (run_programme_record_probe_()).
+  /// its comfort periods (`thu 07:00-08:00`), and it writes the day's record through register 0x011E into whichever
+  /// of registers 0x0131-0x0134 holds the day, on an Atlantic Divali only (run_programme_day_(), ADR 0153, ADR 0154).
   ///
   /// The retired names `power_on`, `set_temperature`, `set_mode`, `set_derogation`, `midnight_sync` and
   /// `window_open` still work until June 2027 (ADR 0109); a call that uses one logs a warning and ends its
@@ -493,26 +487,15 @@ class ManagementActions {
   void run_heating_function_(const IoDevice &dev, DeviceRegister fn, float encoded_value,
                              ManagementActionResult &result);
 
-  /// @brief Run `set_programme_day` on a device and fill `result` with the outcome (ADR 0153).
+  /// @brief Run `set_programme_day` on a device and fill `result` with the outcome (ADR 0153, ADR 0154).
   ///
   /// The value is read first (parse_programme_day()), so a malformed day is refused before any device check; then the
   /// device must be a register heater that is not a towel dryer, and HeaterController::write_programme_day() reads,
-  /// writes and reads back. `success` and `verified` are true only for a read-back that shows what was written.
+  /// writes and reads back. `success` and `verified` are true only for a read-back that shows the day's record.
   /// @param dev The resolved target device.
   /// @param value The value argument: a day and its comfort periods.
   /// @param result Carries the device ID in; success, verified and message out.
   void run_programme_day_(const IoDevice &dev, const std::string &value, ManagementActionResult &result);
-
-  /// @brief Run the diagnostic `probe_programme_record` on a device and fill `result` with the outcome.
-  ///
-  /// Nothing is read or sent without `diagnostic_probes: true`. Then the value is read
-  /// (parse_programme_record_probe()), the device gates of run_programme_day_() apply, and
-  /// HeaterController::probe_programme_record() reads, writes once and reads again. `success` and `verified` are true
-  /// only when the write was acknowledged and the day's register then holds the day as asked.
-  /// @param dev The resolved target device.
-  /// @param value The value argument: a register, then a day and its comfort periods.
-  /// @param result Carries the device ID in; success, verified and message out.
-  void run_programme_record_probe_(const IoDevice &dev, const std::string &value, ManagementActionResult &result);
 
   /// @brief Shared preamble for every management action: validate the hub and device ID,
   /// then resolve the target device (see resolve_management_device()).

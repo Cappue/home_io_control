@@ -1383,13 +1383,6 @@ std::string rejection_text(const IoFrame &response) {
   return " (result 0x" + hex_of(code) + " " + command_result_name(code[0]) + ")";
 }
 
-/// "0x0133 held [...], now holds [...]", or "0x0133 held [...], then did not answer".
-std::string held_then(uint8_t register_low, std::span<const uint8_t> before,
-                      const std::optional<std::vector<uint8_t>> &after) {
-  return register_text(register_low) + " held [" + hex_of(before) + "]" +
-         (after ? ", now holds [" + hex_of(*after) + "]" : std::string(", then did not answer"));
-}
-
 }  // namespace
 
 bool HeaterController::read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
@@ -1437,18 +1430,20 @@ VerifiedWriteResult HeaterController::write_programme_day(const std::string &dev
   if (std::optional<std::string> refusal = this->programme_write_refusal_(device_id))
     return refused_write(std::move(*refusal));
 
+  // The day's register is read first: a value without the Divali layout means the programme is kept elsewhere.
   std::vector<uint8_t> current;
   if (!this->read_register_back_(device_id, layout->register_low, "programme", current))
     return refused_write("device did not answer the read of the programme register; nothing was written");
-  std::string splice_error;
-  const std::optional<std::vector<uint8_t>> wanted = splice_programme_day(current, day, splice_error);
-  if (!wanted)
-    return refused_write(splice_error + "; nothing was written");
-  const std::vector<uint8_t> payload = encode_programme_register_write(layout->register_low, *wanted);
+  std::string layout_error;
+  if (!programme_day_record(current, day.day, layout_error))
+    return refused_write(layout_error + "; nothing was written");
+  // The radiator refuses a write of the day's register; it takes the record alone through 0x011E (ADR 0154).
+  const std::array<uint8_t, PROGRAMME_RECORD_SIZE> record = encode_programme_day(day);
+  const std::vector<uint8_t> payload = encode_programme_day_write(day);
   // The reads block and the registry may have been touched by a callback meanwhile, so the record is looked up after.
   const IoDevice *dev = this->registry_.get(device_id);
   IoFrame request;
-  if (dev == nullptr || payload.empty() ||
+  if (dev == nullptr ||
       !create_write_private(request, this->node_id_, dev->node_id, dev->low_power, payload.data(), payload.size()))
     return refused_write("the programme write could not be built; nothing was written");
 
@@ -1476,9 +1471,13 @@ VerifiedWriteResult HeaterController::write_programme_day(const std::string &dev
       result.message = "the programme write was acknowledged but its read-back got no answer";
       continue;
     }
-    if (read_back != *wanted) {
+    std::string read_back_error;
+    const std::optional<std::array<uint8_t, PROGRAMME_RECORD_SIZE>> held =
+        programme_day_record(read_back, day.day, read_back_error);
+    if (!held || *held != record) {
       result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
-      result.message = "the read-back shows [" + hex_of(read_back) + "] instead of [" + hex_of(*wanted) + "]";
+      result.message = "the read-back of " + register_text(layout->register_low) + " shows [" + hex_of(read_back) +
+                       "] without the record [" + hex_of(record) + "]";
       continue;
     }
     result.outcome = VerifiedWriteOutcome::VERIFIED;
@@ -1488,84 +1487,6 @@ VerifiedWriteResult HeaterController::write_programme_day(const std::string &dev
   }
   ESP_LOGW(detail::TAG, "Device %s: programme %s not written (writes sent: %u): %s", device_id.c_str(),
            day_text.c_str(), static_cast<unsigned>(result.writes), result.message.c_str());
-  return result;
-}
-
-VerifiedWriteResult HeaterController::probe_programme_record(const std::string &device_id, uint8_t register_low,
-                                                             const ProgrammeDay &day) {
-  const std::optional<ProgrammeDayLayout> layout = programme_day_layout(day.day);
-  if (!layout)
-    return refused_write("no such day of the week");
-  if (std::optional<std::string> refusal = this->programme_write_refusal_(device_id))
-    return refused_write(std::move(*refusal));
-
-  // What the radiator holds before: the register written, and the one that keeps the day when it is another.
-  const bool own_register = register_low == layout->register_low;
-  std::vector<uint8_t> before;
-  if (!this->read_register_back_(device_id, register_low, "programme record", before))
-    return refused_write("device did not answer the read of " + register_text(register_low) + "; nothing was written");
-  if (!own_register && (before.size() != PROGRAMME_RECORD_SIZE || before[0] >= PROGRAMME_DAY_COUNT)) {
-    return refused_write(register_text(register_low) + " holds [" + hex_of(before) +
-                         "], not a day's record; nothing was written");
-  }
-  std::vector<uint8_t> day_before = before;
-  if (!own_register && !this->read_register_back_(device_id, layout->register_low, "programme", day_before)) {
-    return refused_write("device did not answer the read of " + register_text(layout->register_low) +
-                         "; nothing was written");
-  }
-  // What a write of the whole register would leave in it: once the record is in, the day's register holds that.
-  std::string splice_error;
-  const std::optional<std::vector<uint8_t>> wanted = splice_programme_day(day_before, day, splice_error);
-  if (!wanted)
-    return refused_write(splice_error + "; nothing was written");
-
-  const std::array<uint8_t, PROGRAMME_RECORD_SIZE> record = encode_programme_day(day);
-  const std::vector<uint8_t> payload = encode_programme_register_write(register_low, record);
-  // The reads block and the registry may have been touched by a callback meanwhile, so the record is looked up after.
-  const IoDevice *dev = this->registry_.get(device_id);
-  IoFrame request;
-  if (dev == nullptr || payload.empty() ||
-      !create_write_private(request, this->node_id_, dev->node_id, dev->low_power, payload.data(), payload.size()))
-    return refused_write("the record's write could not be built; nothing was written");
-
-  IoFrame response;
-  const HeatingExchangeEnd end =
-      this->exchange_heating_(device_id, "programme record", request, response, EXCHANGE_RETRY_COUNT);
-  // Read again whatever the ending: a refusal shows that nothing changed, a lost acknowledgement what did.
-  const auto read_now = [&](uint8_t low, const char *label) -> std::optional<std::vector<uint8_t>> {
-    std::vector<uint8_t> value;
-    if (!this->read_register_back_(device_id, low, label, value))
-      return std::nullopt;
-    return value;
-  };
-  const std::optional<std::vector<uint8_t>> after = read_now(register_low, "programme record");
-  const std::optional<std::vector<uint8_t>> day_after =
-      own_register ? after : read_now(layout->register_low, "programme");
-  const bool as_asked = day_after && *day_after == *wanted;
-
-  VerifiedWriteResult result;
-  result.writes = 1;
-  std::string ending;
-  switch (end) {
-    case HeatingExchangeEnd::ACKNOWLEDGED:
-      result.outcome = as_asked ? VerifiedWriteOutcome::VERIFIED : VerifiedWriteOutcome::NOT_READ_BACK;
-      ending = "acknowledged";
-      break;
-    case HeatingExchangeEnd::REJECTED:
-      result.outcome = VerifiedWriteOutcome::REJECTED;
-      ending = "refused by the device" + rejection_text(response);
-      break;
-    case HeatingExchangeEnd::NOT_ACKNOWLEDGED:
-      result.outcome = VerifiedWriteOutcome::NOT_ACKNOWLEDGED;
-      ending = "not acknowledged by the device";
-      break;
-  }
-  result.message = "record [" + hex_of(record) + "] to " + register_text(register_low) + " " + ending + "; " +
-                   held_then(register_low, before, after);
-  if (!own_register)
-    result.message += "; " + held_then(layout->register_low, day_before, day_after);
-  result.message += "; " + format_programme_day(day) + (as_asked ? " now reads as asked" : " does not read as asked");
-  ESP_LOGI(detail::TAG, "Device %s: %s", device_id.c_str(), result.message.c_str());
   return result;
 }
 

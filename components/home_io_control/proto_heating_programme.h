@@ -2,7 +2,8 @@
 
 /// @file proto_heating_programme.h
 /// @brief The weekly programme of an Atlantic Divali radiator: where each day lives in registers 0x0131-0x0134, the
-/// text the `heating_control` function `set_programme_day` takes, and the bytes a write of one day sends (ADR 0153).
+/// text the `heating_control` function `set_programme_day` takes, and the bytes a write of one day sends (ADR 0153,
+/// ADR 0154).
 /// @ingroup hioc_protocol
 ///
 /// A day holds up to three comfort periods. Each is a start and an end, counted in half hours from midnight; outside
@@ -11,6 +12,9 @@
 /// unused period `00 00`. Two days share a register, except Monday, whose record follows six bytes of unknown meaning
 /// in 0x0131. Read on a Divali H and a Divali V against their displays; an Atlantic Adelis towel dryer keeps the same
 /// records in quarter hours (corpus `atlantic_adelis_probe_register_01_sweep`), so the layout is the Divali's only.
+///
+/// A Divali refuses a write of a programme register. It takes a day's record written to register 0x011E and keeps it
+/// in the day's own register (ADR 0154).
 ///
 /// Pure: no radio and no device record.
 
@@ -30,13 +34,9 @@ namespace home_io_control {
 /// not after one register: a day lives in one of four registers.
 constexpr const char *PROGRAMME_DAY_FUNCTION = "set_programme_day";
 
-/// @brief The diagnostic `heating_control` function that writes one day's record alone, to find a write the Divali
-/// takes: it refuses a write of a whole programme register (CMD_ERROR_RESP 0x80, COMMAND_REJECTED). It runs only with
-/// `diagnostic_probes: true`, and goes once the trials are over.
-constexpr const char *PROGRAMME_RECORD_PROBE_FUNCTION = "probe_programme_record";
-
-/// @brief A register of the heater family that holds one day's record by itself: a Divali H showed Monday's in it while
-/// its clock read Sunday. What the radiator keeps it for is not known.
+/// @brief The register of the heater family a day's record is written to (ADR 0154). The radiator keeps the record in
+/// the register of the day its first byte names, and changes nothing else there. A read of it answers Monday's record,
+/// whatever day was written last or the display shows.
 constexpr uint8_t PROGRAMME_RECORD_REGISTER = 0x1E;
 
 constexpr uint8_t PROGRAMME_DAY_COUNT = 7;        ///< Monday (0) to Sunday (6).
@@ -68,8 +68,7 @@ struct ProgrammeDay {
 /// whose read-back differs. A write the device refuses is not sent again. The hub's own choice.
 constexpr uint8_t VERIFIED_WRITE_ATTEMPTS = 3;
 
-/// @brief How a write that the hub reads back ended (`set_programme_day`, `set_eco_setback`, and the diagnostic
-/// `probe_programme_record`).
+/// @brief How a write that the hub reads back ended (`set_programme_day`, `set_eco_setback`).
 enum class VerifiedWriteOutcome : uint8_t {
   VERIFIED,          ///< Written, and a read-back of the register shows exactly what was written.
   REFUSED,           ///< Nothing was written: the device, its model or what its register holds does not allow it.
@@ -108,39 +107,25 @@ std::optional<ProgrammeDayLayout> programme_day_layout(uint8_t day);
 /// @return The day with its periods in time order; nullopt when refused.
 std::optional<ProgrammeDay> parse_programme_day(std::string_view text, std::string &error);
 
-/// @brief Read the value of the diagnostic `probe_programme_record`: a register, then a day as `set_programme_day`
-/// takes it (`0x33 thu 07:00-08:00`).
-/// @details The register is `0x`-prefixed hex, its low byte (`0x33`) or the whole register of the heater family
-///          (`0x0133`). It must be 0x011E, or the register that holds the day when the day's record opens it: Tuesday
-///          (0x0132), Thursday (0x0133) or Saturday (0x0134). There, a radiator that takes a short value as the
-///          register's first bytes and one that takes it as the day's record change the same seven bytes, so neither
-///          another day's record nor the six bytes that open 0x0131 can be written over.
-/// @param text The value argument, as the action received it.
-/// @param[out] register_low The register's low byte, when the text is accepted.
-/// @param[out] error The caller-facing reason, when the text is refused.
-/// @return The day with its periods in time order; nullopt when refused.
-std::optional<ProgrammeDay> parse_programme_record_probe(std::string_view text, uint8_t &register_low,
-                                                         std::string &error);
-
 /// @return The seven bytes of the day's record.
 std::array<uint8_t, PROGRAMME_RECORD_SIZE> encode_programme_day(const ProgrammeDay &day);
 
-/// @brief The register's value with one day's record replaced and every other byte kept as read.
+/// @brief The record of one day in the value of the register that holds it.
 /// @details Refuses a value that does not have the Divali's layout: another size, or a record of the register that
-///          does not start with its own day. A radiator that keeps its programme elsewhere is then never written.
-/// @param current The register's value bytes, as the radiator answered a read of it.
-/// @param day The day to write.
+///          does not start with its own day. A radiator that keeps its programme elsewhere is then never written, and
+///          a read-back of another shape never counts as the day written. The bytes outside the records (the six that
+///          open 0x0131, the two that end 0x0134) are not looked at: they change without any write.
+/// @param value The register's value bytes, as the radiator answered a read of it.
+/// @param day 0 Monday to 6 Sunday.
 /// @param[out] error The caller-facing reason, when the value is refused.
-/// @return The value to write; nullopt when refused.
-std::optional<std::vector<uint8_t>> splice_programme_day(std::span<const uint8_t> current, const ProgrammeDay &day,
-                                                         std::string &error);
+/// @return The day's seven bytes; nullopt when refused.
+std::optional<std::array<uint8_t, PROGRAMME_RECORD_SIZE>> programme_day_record(std::span<const uint8_t> value,
+                                                                               uint8_t day, std::string &error);
 
-/// @brief Build the CMD_WRITE_PRIVATE (0x20) payload that writes a register of the heater family:
-/// `0C 61 01 <register> <value...>`.
-/// @param register_low Low byte of the register.
-/// @param value The value bytes.
-/// @return The payload; empty when it would not fit in one frame.
-std::vector<uint8_t> encode_programme_register_write(uint8_t register_low, std::span<const uint8_t> value);
+/// @brief Build the CMD_WRITE_PRIVATE (0x20) payload that writes a day's record: `0C 61 01 1E <record>`.
+/// @param day The day to write.
+/// @return The payload.
+std::vector<uint8_t> encode_programme_day_write(const ProgrammeDay &day);
 
 /// @return The day as the action's messages show it: `thu 07:00-08:00 12:00-13:30`, or `thu` with no comfort period.
 std::string format_programme_day(const ProgrammeDay &day);

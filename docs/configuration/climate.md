@@ -865,10 +865,10 @@ refused on a kind of heater without that part, and nothing is sent: the duration
 central-heating mode exist on `io_model: towel_dryer` only, and presence, open-window detection and
 the window sensor on every other heater with a setpoint, not on a towel dryer. These are the kinds
 that accept the matching YAML keys. A bare `set_comfort_setpoint` takes effect without a prior mode
-write (confirmed on an AGILIA IO). `verified` is `false` for every function except `set_eco_setback`,
-`set_programme_day` and the diagnostic `probe_programme_record`: an acknowledged write means the heater took
-the frame, and the climate entity reads the register back to show the result. Those three functions read back
-what they write and set `verified` from the result; see [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback).
+write (confirmed on an AGILIA IO). `verified` is `false` for every function except `set_eco_setback` and
+`set_programme_day`: an acknowledged write means the heater took the frame, and the climate entity reads the
+register back to show the result. Those two functions read back what they write and set `verified` from the
+result; see [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback).
 
 A function is named after the register it runs: `set_` plus the register's name for a register the
 action writes, `read_` plus the name for one it reads. The name is also the register's label in the
@@ -886,8 +886,7 @@ device log.
 | `set_drying_duration` | whole minutes, `1`–`120` | Sets a towel dryer's drying duration the same way, through register `0x013C`. Experimental. |
 | `set_central_heating_mode` | `on` \| `off` | Switches a mixed towel dryer's central-heating mode on or off (register `0x0153`). Experimental: no dryer has been written this register. See [Central-heating mode sensor and switch](#central-heating-mode-sensor-and-switch). |
 | `set_eco_setback` | kelvin, `2.0`–`9.0` in steps of `0.5` | Sets the eco setback, how far below the comfort setpoint an eco period heats (register `0x0104`). Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
-| `set_programme_day` | a day and up to 3 comfort periods | Writes one day of an Atlantic Divali radiator's weekly programme (registers `0x0131` to `0x0134`). Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
-| `probe_programme_record` | a register, then a day and up to 3 comfort periods | Diagnostic, only with `diagnostic_probes: true`: writes one day's record alone to `0x011E` or to the day's own register, once, and reports what the registers hold. See [Diagnostic: writing one day's record alone](#diagnostic-writing-one-days-record-alone). |
+| `set_programme_day` | a day and up to 3 comfort periods | Writes one day of an Atlantic Divali radiator's weekly programme. The day is written through register `0x011E` and kept in the day's own register, within `0x0131` to `0x0134`. Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
 | `read_window_open` | *(ignored)* | Reads the heater's window sensor (register `0x010E`) and reports `window open` or `window closed` in the result `message`. |
 | `read_setpoint_block` | *(ignored)* | Reads register `0x0130` (the comfort/eco/auto setpoint block). The payload is a `0x60` **read**; the device's clock register is `0x010F`, which the hub writes only for a heater with `sync_clock: true` (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)). Provided for protocol exploration; the ACK payload is logged at DEBUG. |
 
@@ -910,9 +909,14 @@ hardware.
 
 Both functions are experimental. Each one writes, reads the register back and reports the result in
 `verified`. The eco setback is confirmed on an Atlantic Divali H: 2.0, 2.5 and then 2.0 were each written,
-read back (`verified: true`) and shown on the radiator's display. A Divali H refuses `set_programme_day`:
-it answers every write of a whole programme register (`0x0133`, 14 bytes) with `0x80 COMMAND_REJECTED` in
-its PROG, BASIC and external pilot modes, so the programme cannot be written this way on that model.
+read back (`verified: true`) and shown on the radiator's display. The programme is not written as a whole
+register: a Divali H refuses a write of a whole programme register (`0x0133`, 14 bytes) with
+`0x80 COMMAND_REJECTED` in its PROG, BASIC and external pilot modes, and refuses a day's record written alone to its own register in the same way. It
+accepts a day's 7-byte record written to `0x011E`, and keeps it in the day's own register. Field checks of
+this write on one Divali H showed Thursday, Friday and Monday each written and read back. `set_programme_day`
+in this form has not yet run on hardware. One caution stays open: on that radiator, Monday's record was once
+found empty with no known cause, and a field trial is checking whether a write through `0x011E` can affect
+another day.
 
 `set_eco_setback` sets how far below the comfort setpoint an eco period heats (register `0x0104`). It is
 the "Abaissement T° ECO" of an Atlantic Divali's display, shown there as −2.0 to −9.0. Give the amount as a
@@ -933,21 +937,27 @@ Before writing, the hub reads the heater's model name (register `0x0119`) and wr
 name starts with `Divali`. It then reads the register that holds the day. Each register holds two days, and
 Monday's holds a header. The register must have the Divali layout.
 
-The hub changes only that day and writes the register back, with every other byte as it was read. Writing a
-day does not change the operating mode: the radiator follows the programme in its PROG mode
+The hub sends the day's 7-byte record, `<day> <start1> <end1> <start2> <end2> <start3> <end3>`, to register
+`0x011E`. No other byte is written: not the header of `0x0131`, not the other day of the register, and not the
+trailing bytes of `0x0134`. The radiator keeps the record in the day's own register, by the day byte it starts
+with. Writing a day does not change the operating mode: the radiator follows the programme in its PROG mode
 (`set_operating_mode` with `prog`). A week takes seven calls, one per day.
 
-After the write, the hub reads the register again. `success` and `verified` are `true` only when the
-read-back shows what was written. A write that is not acknowledged, or whose read-back is silent or shows
-something else, is sent again, three writes at most. A write the radiator refuses with an error reply is not
-sent again; the message names the result code. A success after a retry says so (`after 2 writes`).
+After the write, the hub reads the day's own register, not `0x011E`, because a read of `0x011E` returns
+Monday's record whatever day was written. `success` and `verified` are `true` only when the day's 7 bytes
+there equal the record written. The other bytes are not compared: one header byte of `0x0131` changes on its
+own between reads. A write that is not acknowledged, or whose read-back is silent or does not hold the record,
+is sent again, three writes at most. A write the radiator refuses with an error reply is not sent again; the
+message names the result code. A success after a retry says so (`after 2 writes`).
 
 The result `message` reads, for example:
 
 - `heating eco_setback 2.5 written and read back`
-- `programme thu 07:00-08:00 written and read back: [03 0E 10 00 00 00 00 04 00 00 00 00 00 00]`, the bytes
-  the radiator holds
+- `programme thu 07:00-08:00 written and read back: [03 0E 10 00 00 00 00 04 00 00 00 00 00 00]`, the whole
+  register as the radiator reads it back
 - `the read-back shows 2.0 instead of 2.5 (3 writes)`
+- `the read-back of 0x0133 shows [03 00 00 00 00 00 00 04 00 00 00 00 00 00] without the record [03 0E 10 00 00 00 00] (3 writes)`
+- `the programme write was acknowledged but its read-back got no answer`
 - `device did not acknowledge the programme write (3 writes)`
 - `the device refused the programme write (result 0x80 COMMAND_REJECTED)`
 
@@ -988,67 +998,8 @@ data:
   value: "3.5"
 ```
 
-The evidence for both writes is in [ADR 0153](../adr/0153-a-divalis-programme-and-eco-setback-are-written-and-read-back.md).
-
-#### Diagnostic: writing one day's record alone
-
-`probe_programme_record` is a temporary diagnostic. It looks for a write that an Atlantic Divali accepts for
-its programme, since the radiator refuses a whole programme register. It runs only with
-`diagnostic_probes: true` (see [Diagnostic probes](../diagnostic-probes.md)). Without it, the action answers
-`probe_programme_record is a diagnostic and runs only with diagnostic_probes: true; nothing was sent` and
-sends nothing.
-
-The value is a register, then a day and up to 3 comfort periods, written as `set_programme_day` takes them,
-for example `0x33 thu 07:00-08:00`. The register is written in hex with the `0x` prefix: its low byte
-(`0x33`) or in full (`0x0133`).
-
-The allowed registers are:
-
-- `0x011E`, for any day. It holds one day's record by itself: a Divali H showed Monday's record there while
-  its clock read Sunday. What the radiator keeps it for is not known.
-- The day's own register, when the day's record opens it: `tue` (`0x0132`), `thu` (`0x0133`) or `sat`
-  (`0x0134`).
-
-On the day's own register, a radiator that reads a short value as the register's first bytes and one that
-reads it as the day's record change the same seven bytes. So neither another day's record nor the six bytes
-that open `0x0131` can be written over this way. Any other register is refused before any frame is sent with:
-
-`the value must start with the register to write: 0x1E, or the day's own register for tue (0x32), thu (0x33) or sat (0x34)`
-
-The same device checks as `set_programme_day` run first: the device must be a climate device with private
-registers, not a towel dryer, and its model name, read from `0x0119`, must start with `Divali`. A bad day or
-bad periods are refused with the same messages as `set_programme_day`.
-
-The action then reads the register to write, and the day's own register when it is another. It writes
-nothing when `0x011E` does not hold a day's record, with the message
-`0x011E holds [09 08 0C 00 00 00 00], not a day's record; nothing was written`. It also writes nothing when
-the day's register does not have the Divali layout, with the same messages as `set_programme_day`.
-
-The action writes the day's seven bytes once and never resends them. If the acknowledgement is lost, call the
-action again. It then reads both registers again, whatever the outcome. `success` and `verified` are `true`
-only when the write was acknowledged and the day's own register then holds what a `set_programme_day` write
-would have left in it: the day's record in its place, every other byte unchanged.
-
-The message names the register written, the bytes each register held and holds after the write, and whether
-the day reads as asked. Examples:
-
-- `record [03 0E 10 00 00 00 00] to 0x0133 acknowledged; 0x0133 held [03 00 00 00 00 00 00 04 00 00 00 00 00 00], now holds [03 0E 10 00 00 00 00 04 00 00 00 00 00 00]; thu 07:00-08:00 now reads as asked`
-- `record [03 0E 10 00 00 00 00] to 0x0133 refused by the device (result 0x80 COMMAND_REJECTED); 0x0133 held [03 00 00 00 00 00 00 04 00 00 00 00 00 00], now holds [03 00 00 00 00 00 00 04 00 00 00 00 00 00]; thu 07:00-08:00 does not read as asked`
-- `record [03 0E 10 00 00 00 00] to 0x011E acknowledged; 0x011E held [00 08 0C 00 00 00 00], now holds [03 0E 10 00 00 00 00]; 0x0133 held [...], now holds [...]; thu 07:00-08:00 does not read as asked`
-
-A register that does not answer the read after the write shows as `0x0133 held [...], then did not answer`.
-A write with no acknowledgement shows `not acknowledged by the device` in place of `acknowledged`.
-
-To put a register back, call the action again with the day as it was: `0x33 thu` for an empty Thursday, or
-`0x1E mon 04:00-06:00` to give `0x011E` back the record `00 08 0C 00 00 00 00`.
-
-```yaml
-action: esphome.hioc_heltec_v2_heating_control
-data:
-  device_id: "FEEB22"
-  function: probe_programme_record
-  value: "0x33 thu 07:00-08:00"
-```
+The evidence for both writes is in
+[ADR 0153](../adr/0153-a-divalis-programme-and-eco-setback-are-written-and-read-back.md) and [ADR 0154](../adr/0154-a-divalis-programme-day-is-written-through-register-0x011e.md).
 
 ### Old function names
 
