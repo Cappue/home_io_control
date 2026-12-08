@@ -567,7 +567,9 @@ HeaterControllerHub IOHomeControlComponent::make_heater_controller_hub_() {
   hub.transfer_device_in_use = [this](const std::string &device_id) {
     return this->transfer_reader_.device_in_use(device_id);
   };
-  hub.read_data_object = [this](const std::string &device_id, DeviceReading reading) {
+  hub.read_data_object = [this](const std::string &device_id, DeviceReading reading, bool twice) {
+    if (twice)
+      this->read_back_twice_keys_.insert(device_reading_key(device_id, reading));
     return this->request_device_reading_(device_id, reading);
   };
   return hub;
@@ -614,6 +616,9 @@ ManagementActionsHub IOHomeControlComponent::make_management_actions_hub_() {
   };
   hub.queue_device_command = [this](const std::string &device_id, CoverCommand cmd) {
     return this->queue_device_command(device_id, cmd);
+  };
+  hub.add_cover_operation_report_callback = [this](CoverOperationReportFn callback) {
+    this->cover_operation_report_callbacks_.push_back(std::move(callback));
   };
   hub.oneway_identities = [this]() -> const OneWayControllerRegistry & { return this->oneway_controllers(); };
   hub.send_oneway_position = [this](const std::string &controller_id, uint8_t position) {
@@ -1185,6 +1190,10 @@ void IOHomeControlComponent::dump_oneway_controllers_config_() const {
         has_execute_acei_override(identity) ? " (override)" : "", identity.execute_broadcast_all ? "all" : "typed",
         profile.profile_is_a_guess ? " [no vendor profile — Somfy-shaped]" : "",
         oneway_power_class_name(identity.power_class));
+    if (identity.execute_fp1.has_value()) {
+      ESP_LOGCONFIG(detail::TAG, "      execute_fp1=0x%04X (experimental)",
+                    static_cast<unsigned>(*identity.execute_fp1));
+    }
     // Whether open/close are mirrored on the wire, and who decided: the kind or `invert_position:`.
     ESP_LOGCONFIG(detail::TAG, "      inverted=%s", oneway_inverted_label(identity));
     // The devices this identity drives (`drives:`, ADR 0116): each is read after the identity's own commands.

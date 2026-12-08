@@ -1,8 +1,8 @@
-# ADR 0153: A Divali's weekly programme and eco setback are written and read back
+# ADR 0156: A Divali's weekly programme and eco setback are written and read back
 
-<!-- doxygen-label: adr0153 -->
+<!-- doxygen-label: adr0156 -->
 
-**Status:** Accepted, amends [ADR 0054](0054-heaters-are-read-back-over-the-private-register-protocol.md) and [ADR 0105](0105-every-device-value-write-is-judged-by-one-rule-per-register.md); decision 3 and the diagnostic amended by [ADR 0154](0154-a-divalis-programme-day-is-written-through-register-0x011e.md) · **Recorded:** 2026-12
+**Status:** Accepted, amends [ADR 0054](0054-heaters-are-read-back-over-the-private-register-protocol.md) and [ADR 0105](0105-every-device-value-write-is-judged-by-one-rule-per-register.md); decision 3 and the diagnostic amended by [ADR 0157](0157-a-divalis-programme-day-is-written-through-register-0x011e.md) · **Recorded:** 2026-12
 
 ## Context
 
@@ -93,7 +93,7 @@ Field trial on 2026-12-06, on an Atlantic Divali H (`0x0119` reads "Divali H"), 
   `0x0132`, `thu` `0x0133`, `sat` `0x0134`). It reads the written register and the day's register before and after
   the write, whatever the outcome, and reports every value. `verified` is true only when the write was acknowledged
   and the day's register then holds what a whole-register write would have left.
-  [ADR 0154](0154-a-divalis-programme-day-is-written-through-register-0x011e.md) records its results and removes it.
+  [ADR 0157](0157-a-divalis-programme-day-is-written-through-register-0x011e.md) records its results and removes it.
 - The diagnostic is removed once the trials settle whether a Divali takes any programme write. If neither form is
   accepted, `set_programme_day` cannot write a Divali's programme, and the programme stays with the home
   automation's own scheduling.

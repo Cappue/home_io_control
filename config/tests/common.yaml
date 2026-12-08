@@ -113,6 +113,7 @@ home_io_control:
     - id: lamp_switch_remote
       io_device_type: light
       commands: [open, close]
+      execute_fp1: 0xD300  # experimental, issue #290: codegen of the optional FP1
       light: "Lamp Switch Remote"
     - id: velux_screen_remote
       # ADR 0031: manufacturer: drives the CMD_EXECUTE ACEI byte; execute_broadcast: all mimics a
@@ -261,10 +262,6 @@ climate:
     # On while a mixed towel dryer runs on central heating; one extra register read per poll.
     central_heating_mode:
       name: "Test Towel Dryer Central Heating Mode"
-    # The switch that writes the mode (experimental: nobody has written the register); it reads the same register as the
-    # sensor above at every poll.
-    central_heating_mode_switch:
-      name: "Test Towel Dryer Central Heating Mode Switch"
     # The minutes left of the boost or drying run in progress (0 with none), and the durations set for them;
     # one extra register read per poll each, the time left only while a run is on.
     remaining_time:

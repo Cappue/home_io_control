@@ -62,7 +62,7 @@ size_t encode_private_register_read(uint8_t reg_hi, uint8_t reg_lo, uint8_t out[
 /// @brief Encode a read of one register that takes a one-byte parameter: `0C 60 <reg_hi> <reg_lo> <parameter>`.
 ///
 /// An Atlantic Divali answers a read of register 0x011E with the record of the day its parameter names, as a vendor
-/// bridge reads it (ADR 0155). The direction byte is PRIVATE_REGISTER_DIRECTION_GET, as in the read without a
+/// bridge reads it (ADR 0158). The direction byte is PRIVATE_REGISTER_DIRECTION_GET, as in the read without a
 /// parameter, and no argument can change it.
 /// @param reg_hi High byte of the 16-bit register number.
 /// @param reg_lo Low byte of the 16-bit register number.

@@ -44,7 +44,7 @@ TEST(ProtoPrivateRegisters, NoRegisterNumberEverProducesTheWriteDirection) {
 }
 
 TEST(ProtoPrivateRegisters, AReadByParameterSendsTheByteAfterTheRegister) {
-  // A vendor bridge reads a Divali's Thursday this way (ADR 0155).
+  // A vendor bridge reads a Divali's Thursday this way (ADR 0158).
   uint8_t out[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE] = {0};
   ASSERT_EQ(encode_private_register_read(0x01, 0x1E, 0x03, out), 5U);
   EXPECT_EQ(std::vector<uint8_t>(out, out + 5), (std::vector<uint8_t>{0x0C, 0x60, 0x01, 0x1E, 0x03}));

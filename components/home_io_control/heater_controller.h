@@ -105,9 +105,10 @@ struct HeaterControllerHub {
   /// True while a write to the device's data transport must not start: a read of it is open, or another controller used
   /// it in the last TRANSFER_FOREIGN_QUIET_MS (TransferReader::device_in_use(), ADR 0152). An empty function says no.
   std::function<bool(const std::string &device_id)> transfer_device_in_use;
-  /// Queues the scheduled read of a data-object reading of a device, now (the read-back of a write). False when the
-  /// read cannot be queued. Empty: a data-object reading is not read back.
-  std::function<bool(const std::string &device_id, DeviceReading reading)> read_data_object;
+  /// Queues the scheduled read of a data-object reading of a device, now (the read-back of a write). With @p twice, the
+  /// next read to reach the entry is discarded and read again. False when the read cannot be queued. Empty: a
+  /// data-object reading is not read back.
+  std::function<bool(const std::string &device_id, DeviceReading reading, bool twice)> read_data_object;
 };
 
 /// @brief How the exchange of a heating frame ended (HeaterController::exchange_heating_()).
@@ -327,6 +328,14 @@ class HeaterController {
   /// @param max_c Upper end; must exceed `min_c`.
   void set_device_temperature_range(const std::string &device_id, float min_c, float max_c);
 
+  /// @brief Keep the length the user set for a timed run in the device record (IoDevice::run_lengths).
+  /// @details The length is written to the run's time-left register right after run_write() starts the run through a
+  ///          preset that names @p reading (HeatingPresetEntry::run_length), see run_climate_step_(). Sends nothing.
+  /// @param device_id Target device ID; an unknown device is ignored.
+  /// @param reading The run-length reading a preset of the device's profile names; any other is ignored.
+  /// @param minutes The length in minutes.
+  void set_run_length(const std::string &device_id, DeviceReading reading, float minutes);
+
   /// @brief Have every poll of a heater read the registers of one more reading (an entity the YAML declared for it).
   /// @details Only a reading whose capability the device has and that is read when asked (or derived from such
   ///          readings); for any other the device keeps its poll as it is. Sends nothing.
@@ -387,7 +396,7 @@ class HeaterController {
   /// @param delay_ms Delay in milliseconds before the poll is queued.
   void schedule_poll(const std::string &device_id, uint32_t delay_ms);
 
-  /// @brief Write one day of an Atlantic Divali's weekly programme and read it back (ADR 0153, ADR 0154, ADR 0155).
+  /// @brief Write one day of an Atlantic Divali's weekly programme and read it back (ADR 0156, ADR 0157, ADR 0158).
   /// @details Sends nothing to a device that is not a register heater, or is a towel dryer. Otherwise reads the model
   ///          name (register 0x0119) and writes nothing to a heater that is not a Divali, then reads the day from
   ///          register 0x011E (`0C 60 01 1E <day>`) and writes nothing when the answer is not the day's record
@@ -402,7 +411,7 @@ class HeaterController {
   VerifiedWriteResult write_programme_day(const std::string &device_id, const ProgrammeDay &day);
 
   /// @brief Read an Atlantic Divali's whole programme, its eco setback and its comfort setpoint, writing nothing
-  /// (ADR 0156).
+  /// (ADR 0159).
   /// @details The gates of write_programme_day() first, the model name read included; then the seven days from
   ///          register 0x011E, each named in its read (`0C 60 01 1E <day>`) and refused when the answer is not its
   ///          record (programme_day_record()), then the eco setback (0x0104) and the comfort setpoint (0x0103). The
@@ -412,7 +421,7 @@ class HeaterController {
   ProgrammeReadResult read_programme(const std::string &device_id);
 
   /// @brief Write a register through send_heating_command() and read it back until the read-back shows the value
-  /// (the eco setback, ADR 0153).
+  /// (the eco setback, ADR 0156).
   /// @details A write that is not acknowledged, or whose read-back is silent or shows another value, is sent again:
   ///          VERIFIED_WRITE_ATTEMPTS writes at most. The value must pass the register's rule
   ///          (heating_write_accepts()); the caller judges it first.
@@ -559,7 +568,7 @@ class HeaterController {
   bool read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
                            std::vector<uint8_t> &value, std::optional<uint8_t> parameter = std::nullopt);
 
-  /// @brief The gates a programme write or read passes before the programme is read (ADR 0153, ADR 0156): a device
+  /// @brief The gates a programme write or read passes before the programme is read (ADR 0156, ADR 0159): a device
   /// of the hub that is a register heater and not a towel dryer, and that reports a Divali model name (register
   /// 0x0119, read here).
   /// @param device_id Target device ID.
@@ -725,6 +734,17 @@ class HeaterController {
   HeatingExchangeEnd exchange_heating_(const std::string &device_id, const char *label, const IoFrame &request,
                                        IoFrame &response, uint8_t max_tries, AckNotify notify = AckNotify::NOW);
 
+  /// @brief After a climate step that wrote a preset starting a timed run: write the length the user set for the run
+  /// to the run's time-left register (ADR 0153).
+  /// @details Writes only when the preset names a run-length reading (HeatingPresetEntry::run_length), the heater
+  ///          acknowledged the preset, its read-back shows that run on (timed_run_is_on()) and a length is held
+  ///          (IoDevice::run_lengths); the write is write_value(), so the reading's write row and the maximum the
+  ///          heater reported bound it. A write that fails is logged and the run lasts the heater's maximum. A run the
+  ///          panel started is never written.
+  /// @param device_id Target device ID.
+  /// @param plan The plan the climate step executed and the heater accepted.
+  void write_run_length_after_start_(const std::string &device_id, const HeatingWritePlan &plan);
+
   /// @brief Run one climate step of a queued request: the read of what the heater runs, the plan, the write and its
   /// read-back, reporting both moments of the step.
   /// @details Reports STEP when the heater acknowledged the write (from inside execute_heating_plan()'s hook, before
@@ -782,14 +802,16 @@ class HeaterController {
   /// @param row The row that was written: a register source is read from its register, a status source by the status
   ///        read, a data object by a queued transfer read (the entity shows it when the read ends). Any other source
   ///        kind reads nothing.
-  void read_back_(const std::string &device_id, const DeviceReadingRow &row);
+  /// @param twice The next read of a data object is discarded and read again (TransferWriteEntry::read_back_twice).
+  void read_back_(const std::string &device_id, const DeviceReadingRow &row, bool twice = false);
 
   /// @brief Write one entry of the device's data object through the data transport (ADR 0152).
   /// @details Runs a TransferWriteSession through the hub's recorded exchange: the write open, the data block and the
   ///          close, TRANSFER_STEP_GAP_MS apart, blocking like a register write's sequence. Nothing is sent while
   ///          another controller uses the device's data transport or a read of it is open (one log line). After an
   ///          accepted write the row's read side is queued again, then the readings the write names.
-  /// \todo Experimental until a write of each entry from the hub has been captured (issue #281).
+  /// \todo Confirmed on one Atlantic Naia from the hub's log (issue #281); the corpus has no capture of the write
+  ///       frames yet.
   /// @param device_id Target device ID.
   /// @param row The row that was written; its write side names the entry.
   /// @param plan The plan plan_value_write() made: the entry and the value.

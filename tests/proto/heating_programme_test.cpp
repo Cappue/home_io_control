@@ -155,7 +155,7 @@ TEST(HeatingProgrammeFormat, ADayReadsAsTheActionTakesIt) {
   EXPECT_EQ(format_programme_day(parsed("wed")), "wed");
 }
 
-// === What a read of the programme reports (ADR 0156) ===
+// === What a read of the programme reports (ADR 0159) ===
 
 namespace {
 

@@ -208,6 +208,8 @@ ManagementActions::ManagementActions(const uint8_t *node_id, const uint8_t *syst
       hub_(std::move(hub)),
       probes_(node_id, engine, registry, initialized, this->make_probes_hub_()) {
   this->build_table_();
+  this->hub_.add_cover_operation_report_callback(
+      [this](const CoverOperationReport &report) { this->complete_queued_(report); });
 }
 
 DiagnosticProbesHub ManagementActions::make_probes_hub_() {
@@ -281,6 +283,10 @@ void ManagementActions::build_table_() {
        {"device_id"},
        false,  // a real user feature, gated by documentation not by diagnostic_probes:
        [this](const ManagementArgs &a) { return this->clear_favorite_position(a[0]); }},
+      {MANAGEMENT_ACTION_OPEN_IN_RAIN_DEVICE,
+       {"device_id"},
+       false,
+       [this](const ManagementArgs &a) { return this->open_in_rain_device(a[0]); }},
       {MANAGEMENT_ACTION_PROBE_DEVICE,
        {"device_id", "probe", "index"},
        true,
@@ -296,7 +302,9 @@ bool ManagementActions::probes_enabled() const { return this->hub_.probes.probes
 
 ManagementActionResult ManagementActions::run(const std::string &name, const ManagementArgs &args) {
   ManagementActionResult result = this->dispatch_(name, args);
-  this->publish_result_(result);
+  // A queued action's result is final only when its operation has reported (complete_queued_()).
+  if (result.awaiting_ticket == 0)
+    this->publish_result_(result);
   return result;
 }
 
@@ -356,6 +364,65 @@ void ManagementActions::publish_result_(const ManagementActionResult &result) {
 
   if (this->events_.wanted(HubEventKind::ACTION_RESULT))
     this->events_.emit(HubEventKind::ACTION_RESULT, detail::build_action_result_data(result));
+}
+
+// === Queued actions ===
+
+namespace {
+
+/// What a queued command's end says, to follow the action's subject in the final message.
+std::string queued_outcome_text(const CoverOperationReport &report) {
+  switch (report.outcome) {
+    case CoverOperationOutcome::TAKEN:
+      return "the device took the command";
+    case CoverOperationOutcome::UNCONFIRMED:
+      return "the device received the command but never closed the exchange; see the cover state";
+    case CoverOperationOutcome::REFUSED:
+      return report.result_code == 0
+                 ? std::string("the device refused the command")
+                 : std::string("the device refused the command (") + command_result_name(report.result_code) + ": " +
+                       command_result_description(report.result_code) + ")";
+    case CoverOperationOutcome::NO_ANSWER:
+      return "no answer from the device";
+    case CoverOperationOutcome::NOT_SENT:
+      return "not sent; the device is unknown, not ready or cannot take the command";
+    case CoverOperationOutcome::DROPPED:
+      return "not run; the command left the queue before it was sent";
+  }
+  return {};
+}
+
+}  // namespace
+
+ManagementActionResult ManagementActions::awaiting_(ManagementActionResult result, uint32_t ticket,
+                                                    const std::string &subject) {
+  result.message = subject + " queued; the result follows when the device has answered";
+  result.awaiting_ticket = ticket;
+  this->awaited_.push_back({result, subject});
+  return result;
+}
+
+void ManagementActions::complete_queued_(const CoverOperationReport &report) {
+  const auto awaited = std::ranges::find_if(
+      this->awaited_, [&report](const AwaitedResult &a) { return a.result.awaiting_ticket == report.ticket; });
+  if (awaited == this->awaited_.end())
+    return;
+  ManagementActionResult result = std::move(awaited->result);
+  const std::string subject = std::move(awaited->subject);
+  this->awaited_.erase(awaited);
+
+  result.awaiting_ticket = 0;
+  // The device took the command when it closed the exchange (verified) or, for an executed command, when it received
+  // it and went quiet (the same view as CommandAnswer::accepted()).
+  result.success =
+      report.outcome == CoverOperationOutcome::TAKEN || report.outcome == CoverOperationOutcome::UNCONFIRMED;
+  result.verified = report.outcome == CoverOperationOutcome::TAKEN;
+  if (report.outcome == CoverOperationOutcome::REFUSED && report.result_code != 0) {
+    result.has_result_code = true;
+    result.result_code = report.result_code;
+  }
+  result.message = subject + ": " + queued_outcome_text(report);
+  this->publish_result_(result);
 }
 
 ManagementActionResult ManagementActions::rename_device(const std::string &device_id, const std::string &new_name) {
@@ -490,15 +557,12 @@ ManagementActionResult ManagementActions::set_position_automatic(const std::stri
   // its inversion are the cover entity's conversion.
   const uint8_t io_position = detail::io_from_fraction(
       static_cast<float>(percent_open) / static_cast<float>(ACTION_POSITION_MAX), dev->inverted);
-  if (!hub_.queue_set_device_position_automatic(result.device_id, io_position)) {
+  const uint32_t ticket = hub_.queue_set_device_position_automatic(result.device_id, io_position);
+  if (ticket == 0) {
     result.message = "device does not accept cover commands";
     return result;
   }
-  result.success = true;
-  result.message =
-      "automatic position queued (a cover that is locked against automations refuses it; the answer arrives via the "
-      "cover state and the Active Issue sensor)";
-  return result;
+  return this->awaiting_(std::move(result), ticket, "automatic position");
 }
 
 ManagementActionResult ManagementActions::set_favorite_position(const std::string &device_id,
@@ -516,14 +580,12 @@ ManagementActionResult ManagementActions::set_favorite_position(const std::strin
   const uint8_t io_position = detail::io_from_fraction(
       static_cast<float>(percent_open) / static_cast<float>(ACTION_POSITION_MAX), dev->inverted);
 
-  if (!hub_.queue_set_favorite_position(result.device_id, io_position)) {
+  const uint32_t ticket = hub_.queue_set_favorite_position(result.device_id, io_position);
+  if (ticket == 0) {
     result.message = "device is not a cover with a favorite position";
     return result;
   }
-
-  result.success = true;
-  result.message = "favorite position write queued";
-  return result;
+  return this->awaiting_(std::move(result), ticket, "favorite position write");
 }
 
 ManagementActionResult ManagementActions::clear_favorite_position(const std::string &device_id) {
@@ -531,14 +593,12 @@ ManagementActionResult ManagementActions::clear_favorite_position(const std::str
   if (resolve_device_(MANAGEMENT_ACTION_CLEAR_FAVORITE_POSITION, device_id, result) == nullptr)
     return result;
 
-  if (!hub_.queue_clear_favorite_position(result.device_id)) {
+  const uint32_t ticket = hub_.queue_clear_favorite_position(result.device_id);
+  if (ticket == 0) {
     result.message = "device is not a cover with a favorite position";
     return result;
   }
-
-  result.success = true;
-  result.message = "favorite position clear queued";
-  return result;
+  return this->awaiting_(std::move(result), ticket, "favorite position clear");
 }
 
 ManagementActionResult ManagementActions::force_open_device(const std::string &device_id) {
@@ -549,15 +609,31 @@ ManagementActionResult ManagementActions::force_open_device(const std::string &d
 
   // Delegate to the hub's normal cover-command dispatch path (capability gating, poll tracking,
   // settle handling, backoff already live there) instead of talking to the radio directly.
-  if (!hub_.queue_device_command(result.device_id, CoverCommand::FORCE_OPEN)) {
+  const uint32_t ticket = hub_.queue_device_command(result.device_id, CoverCommand::FORCE_OPEN);
+  if (ticket == 0) {
     result.message = "device does not accept cover commands";
     return result;
   }
+  return this->awaiting_(std::move(result), ticket, "force open");
+}
 
-  result.success = true;
-  result.message =
-      "force open queued at elevated priority; the device's own protection may still hold it back, see the cover state";
-  return result;
+ManagementActionResult ManagementActions::open_in_rain_device(const std::string &device_id) {
+  ManagementActionResult result;
+  auto *dev = resolve_device_(MANAGEMENT_ACTION_OPEN_IN_RAIN_DEVICE, device_id, result);
+  if (dev == nullptr)
+    return result;
+
+  if (!has_feature(dev->features, device_feature::RAIN_OVERRIDE)) {
+    result.message = "device is not a window with a rain sensor that takes the rain override (a VELUX window with "
+                     "one needs io_device_type: window_opener and io_subtype: 1); nothing was sent";
+    return result;
+  }
+  const uint32_t ticket = hub_.queue_device_command(result.device_id, CoverCommand::RAIN_OVERRIDE_OPEN);
+  if (ticket == 0) {
+    result.message = "device does not accept cover commands";
+    return result;
+  }
+  return this->awaiting_(std::move(result), ticket, "open in rain");
 }
 
 /// @brief Why a device's programme cannot be written or read, before anything is sent; empty when it may be.
@@ -594,7 +670,7 @@ ManagementActionResult ManagementActions::heating_control(const std::string &dev
   if (dev == nullptr)
     return result;
 
-  // The programme is not one register: its functions have their own paths (ADR 0153, ADR 0156).
+  // The programme is not one register: its functions have their own paths (ADR 0156, ADR 0159).
   const std::string function_name = normalize_lower_argument(function);
   if (function_name == PROGRAMME_DAY_FUNCTION) {
     this->run_programme_day_(*dev, value, result);
@@ -646,9 +722,9 @@ void ManagementActions::run_heating_function_(const IoDevice &dev, DeviceRegiste
     }
   }
 
-  // A register that is a reading of a capability (a towel dryer's durations, a mixed dryer's central-heating mode, a
-  // radiator's window and presence settings) exists only on a device kind with that capability. The same rule keeps
-  // the reading's YAML key off other kinds, so the action cannot write a register the entity would not.
+  // A register that is a reading of a capability (a towel dryer's durations, a radiator's window and presence
+  // settings) exists only on a device kind with that capability. The same rule keeps the reading's YAML key off other
+  // kinds, so the action cannot write a register the entity would not.
   if (!device_can_have_register(dev, fn)) {
     result.message = std::string("this kind of device has no ") + device_register_name(fn);
     return;

@@ -76,10 +76,9 @@ enum class DeviceFeature : uint8_t {
   TEMPERATURE_RANGE,
   /// A mixed towel dryer (warmed by the house's water loop, with an electric element as well) reports in
   /// register 0x0153 whether its central-heating mode is on (1) or the element is in use (0)
-  /// (proto_heating.h). Gates the climate entry's `central_heating_mode:` binary sensor and its
-  /// `central_heating_mode_switch:` switch.
-  /// \todo Experimental: read on one Atlantic Adelis mixed unit (issue #243), confirm on a second one. The switch
-  ///       writes the register, which nobody has written yet; confirm on a dryer.
+  /// (proto_heating.h). Gates the climate entry's `central_heating_mode:` binary sensor; the mode is read only,
+  /// because that unit refuses a write of it in both directions.
+  /// \todo Experimental: read on one Atlantic Adelis mixed unit (issue #243), confirm on a second one.
   CENTRAL_HEATING_MODE,
   /// A heater that detects whether someone is in the room and lowers its temperature while the room is
   /// empty: register 0x0101 switches the detection on (1) or off (0) and register 0x0110 reports whether it
@@ -154,6 +153,12 @@ enum class DeviceFeature : uint8_t {
   /// \todo Read on one Atlantic Naia gas boiler (issue #281, corpus
   ///       `atlantic_naia_probe_read_object_readings_sx1276`); confirm on a second model.
   BOILER_TEMPERATURES,
+  /// An Atlantic boiler that keeps its total, heating and hot-water gas consumption counters, in whole kilowatt-hours,
+  /// in entries of its data object (TRANSFER_RECIPE_ATLANTIC_BOILER_ENERGY, offsets 0x0022, 0x0024 and 0x0026). Gates
+  /// the `sensor:` entry's `gas_total_energy:`, `gas_heating_energy:` and `gas_hot_water_energy:` keys.
+  /// \todo Read on one Atlantic Naia gas boiler (issue #281, corpus
+  ///       `atlantic_naia_probe_read_object_gas_energy_sx1276`); confirm on a second model.
+  BOILER_ENERGY,
   /// A water heater whose target temperature is the main parameter of its status reply over 20 to 62 degrees
   /// (the Atlantic Calypso Connecté, issue #198). A member of the group HOT_WATER_TARGET: the row of the
   /// reading DeviceReading::HOT_WATER_TARGET that it selects holds the range (proto_device_readings.cpp).
@@ -204,6 +209,13 @@ enum class DeviceFeature : uint8_t {
   /// A water heater whose away mode is a flag register, written and read directly (the Sauter Guelma connecte). A
   /// member of the group HOT_WATER_AWAY.
   HOT_WATER_AWAY_FLAG,
+  /// A window with an integrated rain sensor that the hub may ask to allow an opening in rain, as its remote does
+  /// after the user confirmed a warning: an EXECUTE with functional parameter 9 set to 900, then a move to 50 %
+  /// (create_execute_rain_override(), the `open_in_rain_device` action, ADR 0154). Gates that action; no other
+  /// command of the kind changes.
+  /// \todo Experimental: seen only from a VELUX KLR 200 remote to an INTEGRA CVP 060090 window (issue #272). Confirm
+  ///       with a capture that the window takes the commands from the hub and closes again by itself after the time.
+  RAIN_OVERRIDE,
   COUNT,  ///< Not a capability: the number of capabilities, for the storage check of DeviceFeatures.
 };
 

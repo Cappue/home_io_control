@@ -3,7 +3,7 @@
 /// @file proto_heating_programme.h
 /// @brief The weekly programme of an Atlantic Divali radiator: a day's record, read and written through register
 /// 0x011E, the text the `heating_control` function `set_programme_day` takes and what `read_programme` reports
-/// (ADR 0153, ADR 0154, ADR 0155, ADR 0156).
+/// (ADR 0156, ADR 0157, ADR 0158, ADR 0159).
 /// @ingroup hioc_protocol
 ///
 /// A day holds up to three comfort periods. Each is a start and an end, counted in half hours from midnight; outside
@@ -13,9 +13,9 @@
 /// keeps the same records in quarter hours (corpus `atlantic_adelis_probe_register_01_sweep`), so the layout is the
 /// Divali's only.
 ///
-/// The radiator also keeps the records in registers 0x0131-0x0134, two days to a register (ADR 0153), and refuses a
+/// The radiator also keeps the records in registers 0x0131-0x0134, two days to a register (ADR 0156), and refuses a
 /// write there. The hub reads and writes a day through register 0x011E only, as a vendor bridge does: a write sends the
-/// record, a read names the day (ADR 0154, ADR 0155).
+/// record, a read names the day (ADR 0157, ADR 0158).
 ///
 /// Pure: no radio and no device record.
 
@@ -36,12 +36,12 @@ namespace home_io_control {
 constexpr const char *PROGRAMME_DAY_FUNCTION = "set_programme_day";
 
 /// @brief The `heating_control` function that reads the whole programme, with the eco setback and the comfort
-/// setpoint, and writes nothing (ADR 0156). Its value is ignored.
+/// setpoint, and writes nothing (ADR 0159). Its value is ignored.
 constexpr const char *PROGRAMME_READ_FUNCTION = "read_programme";
 
 /// @brief The register of the heater family a day's record is written to and read from. A write sends the record and
-/// the radiator keeps it for the day its first byte names (ADR 0154). A read names the day in a one-byte parameter,
-/// `0C 60 01 1E <day>`, and is answered with that day's record (ADR 0155); a read without the parameter answers a day
+/// the radiator keeps it for the day its first byte names (ADR 0157). A read names the day in a one-byte parameter,
+/// `0C 60 01 1E <day>`, and is answered with that day's record (ADR 0158); a read without the parameter answers a day
 /// the hub does not choose.
 constexpr uint8_t PROGRAMME_RECORD_REGISTER = 0x1E;
 
@@ -90,7 +90,7 @@ struct VerifiedWriteResult {
   std::string message;  ///< Why nothing was written, what the device refused, or what the last read-back showed.
 };
 
-/// @brief A Divali's programme as a read finds it (`read_programme`, ADR 0156).
+/// @brief A Divali's programme as a read finds it (`read_programme`, ADR 0159).
 struct ProgrammeReading {
   std::array<ProgrammeDay, PROGRAMME_DAY_COUNT> days{};  ///< Monday to Sunday, as their records hold them.
   float eco_setback_k{0.0F};       ///< Register 0x0104: how far below the comfort setpoint an eco period heats.

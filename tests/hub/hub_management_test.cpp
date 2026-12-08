@@ -412,15 +412,60 @@ TEST(HubManagement, ForceOpenDeviceEnqueuesForceOpenCommand) {
   setup_component(component, radio);
 
   const auto result = component.management_actions_.force_open_device("ABC123");
-  EXPECT_TRUE(result.success);
-  EXPECT_FALSE(result.verified);
-  EXPECT_EQ(result.message, "force open queued at elevated priority; the device's own protection may still hold it "
-                            "back, see the cover state");
+  EXPECT_FALSE(result.success) << "the device has not answered yet";
+  EXPECT_EQ(result.message, "force open queued; the result follows when the device has answered");
 
   ASSERT_EQ(component.op_queue_.size(), 1u);
+  EXPECT_NE(result.awaiting_ticket, 0u);
+  EXPECT_EQ(component.op_queue_.front().ticket, result.awaiting_ticket);
   EXPECT_EQ(component.op_queue_.front().type, PendingOperationType::DEVICE_COMMAND);
   EXPECT_EQ(component.op_queue_.front().command, CoverCommand::FORCE_OPEN);
   EXPECT_EQ(component.op_queue_.front().device_id, "ABC123");
+}
+
+TEST(HubManagement, OpenInRainDeviceEnqueuesTheRainOverrideCommandForAWindowWithARainSensor) {
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  test::set_kind(*component.get_device("ABC123"), DeviceType::WINDOW_OPENER, 1);
+
+  const auto result = component.management_actions_.open_in_rain_device("ABC123");
+  EXPECT_FALSE(result.success) << "the window has not answered yet";
+
+  ASSERT_EQ(component.op_queue_.size(), 1u);
+  EXPECT_EQ(component.op_queue_.front().ticket, result.awaiting_ticket);
+  EXPECT_EQ(component.op_queue_.front().type, PendingOperationType::DEVICE_COMMAND);
+  EXPECT_EQ(component.op_queue_.front().command, CoverCommand::RAIN_OVERRIDE_OPEN);
+  EXPECT_EQ(component.op_queue_.front().device_id, "ABC123");
+}
+
+TEST(HubManagement, OpenInRainDeviceRefusesADeviceWithoutTheCapabilityAndQueuesNothing) {
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  auto *dev = component.get_device("ABC123");
+  ASSERT_NE(dev, nullptr);
+  test::set_kind(*dev, DeviceType::ROLLER_SHUTTER);
+
+  auto result = component.management_actions_.open_in_rain_device("ABC123");
+  EXPECT_FALSE(result.success);
+  EXPECT_NE(result.message.find("nothing was sent"), std::string::npos) << result.message;
+
+  test::set_kind(*dev, DeviceType::WINDOW_OPENER, 0);  // a window without a rain sensor
+  result = component.management_actions_.open_in_rain_device("ABC123");
+  EXPECT_FALSE(result.success);
+  EXPECT_TRUE(component.op_queue_.empty());
+  EXPECT_TRUE(radio.get_sent_data().empty());
+}
+
+TEST(HubManagement, OpenInRainDeviceRejectsUnknownDevice) {
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+
+  const auto result = component.management_actions_.open_in_rain_device("123456");
+  EXPECT_FALSE(result.success);
+  EXPECT_TRUE(component.op_queue_.empty());
 }
 
 TEST(HubManagement, SetFavoritePositionEnqueuesTheWrite) {
@@ -430,11 +475,11 @@ TEST(HubManagement, SetFavoritePositionEnqueuesTheWrite) {
   test::set_kind(*component.get_device("ABC123"), DeviceType::ROLLER_SHUTTER);
 
   const auto result = component.management_actions_.set_favorite_position("ABC123", "40");
-  EXPECT_TRUE(result.success);
-  EXPECT_FALSE(result.verified) << "the device's answer is logged when the exchange runs, not awaited here";
-  EXPECT_EQ(result.message, "favorite position write queued");
+  EXPECT_FALSE(result.success) << "the device has not answered yet";
+  EXPECT_EQ(result.message, "favorite position write queued; the result follows when the device has answered");
 
   ASSERT_EQ(component.op_queue_.size(), 1u);
+  EXPECT_EQ(component.op_queue_.front().ticket, result.awaiting_ticket);
   EXPECT_EQ(component.op_queue_.front().type, PendingOperationType::SET_FAVORITE_POSITION);
   EXPECT_EQ(component.op_queue_.front().position, 60) << "40 % open is IO position 60 (0 = open)";
   EXPECT_EQ(component.op_queue_.front().device_id, "ABC123");
@@ -449,7 +494,7 @@ TEST(HubManagement, SetFavoritePositionStoresAnInvertedAwningsOwnScale) {
   test::set_kind(*dev, DeviceType::HORIZONTAL_AWNING);
   ASSERT_TRUE(dev->inverted);
 
-  ASSERT_TRUE(component.management_actions_.set_favorite_position("ABC123", "40").success);
+  ASSERT_NE(component.management_actions_.set_favorite_position("ABC123", "40").awaiting_ticket, 0u);
   ASSERT_EQ(component.op_queue_.size(), 1u);
   EXPECT_EQ(component.op_queue_.front().position, 40) << "an inverted kind reads IO 40 as 40 % open";
 }
@@ -504,11 +549,11 @@ TEST(HubManagement, ClearFavoritePositionEnqueuesTheClear) {
   test::set_kind(*component.get_device("ABC123"), DeviceType::VERTICAL_EXTERIOR_AWNING);
 
   const auto result = component.management_actions_.clear_favorite_position("ABC123");
-  EXPECT_TRUE(result.success);
-  EXPECT_FALSE(result.verified) << "the device's answer is logged when the exchange runs, not awaited here";
-  EXPECT_EQ(result.message, "favorite position clear queued");
+  EXPECT_FALSE(result.success) << "the device has not answered yet";
+  EXPECT_EQ(result.message, "favorite position clear queued; the result follows when the device has answered");
 
   ASSERT_EQ(component.op_queue_.size(), 1u);
+  EXPECT_EQ(component.op_queue_.front().ticket, result.awaiting_ticket);
   EXPECT_EQ(component.op_queue_.front().type, PendingOperationType::CLEAR_FAVORITE_POSITION);
   EXPECT_EQ(component.op_queue_.front().device_id, "ABC123");
 }
@@ -544,7 +589,7 @@ TEST(HubManagement, ClearFavoritePositionIsRunThroughTheActionTableWithOneArgume
   setup_component(component, radio);
   test::set_kind(*component.get_device("ABC123"), DeviceType::VERTICAL_EXTERIOR_AWNING);
 
-  EXPECT_TRUE(component.management_actions_.run("clear_favorite_position", {"ABC123"}).success);
+  EXPECT_NE(component.management_actions_.run("clear_favorite_position", {"ABC123"}).awaiting_ticket, 0u);
   EXPECT_FALSE(component.management_actions_.run("clear_favorite_position", {"ABC123", "40"}).success)
       << "a wrong argument count is refused";
   EXPECT_EQ(component.op_queue_.size(), 1u);
@@ -574,22 +619,24 @@ TEST(HubManagement, ApiForceOpenDevicePublishesManagementResultEvent) {
   setup_component(component, radio);
 
   component.management_actions_.run("force_open_device", {"ABC123"});
+  EXPECT_TRUE(api_server.events_.empty()) << "the result waits for the device's answer";
+
+  radio.queue_rx(frame_to_packet(make_error_response(component.node_id_, RESULT_PRIORITY_LOCKED)));
+  component.process_pending_operation_();
 
   ASSERT_EQ(api_server.events_.size(), 1u);
   const auto &event = api_server.events_.front();
   EXPECT_EQ(event.event_type, "esphome.home_io_control_action_result");
   EXPECT_EQ(event.data.at("action"), "force_open_device");
   EXPECT_EQ(event.data.at("device_id"), "ABC123");
-  EXPECT_EQ(event.data.at("success"), "true");
+  EXPECT_EQ(event.data.at("success"), "false");
   EXPECT_EQ(event.data.at("verified"), "false");
-  EXPECT_EQ(event.data.at("message"), "force open queued at elevated priority; the device's own protection may still "
-                                      "hold it back, see the cover state");
+  EXPECT_EQ(event.data.at("result_code"), "38");
   EXPECT_EQ(event.data.count("requested_name"), 0u) << "force-open has no name fields";
   EXPECT_EQ(event.data.count("applied_name"), 0u) << "force-open has no name fields";
-  EXPECT_EQ(event.data.count("result_code"), 0u) << "force-open's result is asynchronous, no result_code yet";
 }
 
-TEST(HubManagement, RegisterManagementActionsRegistersOnlyFourteenServicesByDefault) {
+TEST(HubManagement, RegisterManagementActionsRegistersOnlyFifteenServicesByDefault) {
   // diagnostic_probes_enabled_ defaults to false (no set_diagnostic_probes_enabled() call), so
   // probe_device/probe_sweep must not appear in the action list at all -- this is what keeps a
   // default build's Home Assistant action list clean, not just what refuses at call time.
@@ -602,7 +649,7 @@ TEST(HubManagement, RegisterManagementActionsRegistersOnlyFourteenServicesByDefa
   setup_component(component, radio);
   component.register_management_actions_();
 
-  ASSERT_EQ(esphome::api::global_api_server->user_services_.size(), 14u);
+  ASSERT_EQ(esphome::api::global_api_server->user_services_.size(), 15u);
   for (const auto &service : esphome::api::global_api_server->user_services_) {
     const auto name = service->encode_list_service_response().name.str();
     EXPECT_NE(name, "probe_device");
@@ -714,9 +761,15 @@ TEST(HubManagement, RegisterManagementActionsRegistersOnlyFourteenServicesByDefa
   EXPECT_EQ(set_favorite_position_response.args[0].type, esphome::api::enums::SERVICE_ARG_TYPE_STRING);
   EXPECT_EQ(set_favorite_position_response.args[1].name.str(), "position");
   EXPECT_EQ(set_favorite_position_response.args[1].type, esphome::api::enums::SERVICE_ARG_TYPE_STRING);
+
+  const auto open_in_rain_response =
+      esphome::api::global_api_server->user_services_[14]->encode_list_service_response();
+  EXPECT_EQ(open_in_rain_response.name.str(), "open_in_rain_device");
+  ASSERT_EQ(open_in_rain_response.args.size(), 1u) << "no duration and no position argument";
+  EXPECT_EQ(open_in_rain_response.args[0].name.str(), "device_id");
 }
 
-TEST(HubManagement, RegisterManagementActionsRegistersAllSixteenServicesWhenDiagnosticProbesEnabled) {
+TEST(HubManagement, RegisterManagementActionsRegistersAllSeventeenServicesWhenDiagnosticProbesEnabled) {
   esphome::api::APIServer api_server;
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
@@ -727,10 +780,10 @@ TEST(HubManagement, RegisterManagementActionsRegistersAllSixteenServicesWhenDiag
   component.set_diagnostic_probes_enabled(true);
   component.register_management_actions_();
 
-  ASSERT_EQ(esphome::api::global_api_server->user_services_.size(), 16u);
+  ASSERT_EQ(esphome::api::global_api_server->user_services_.size(), 17u);
 
   const auto probe_device_response =
-      esphome::api::global_api_server->user_services_[14]->encode_list_service_response();
+      esphome::api::global_api_server->user_services_[15]->encode_list_service_response();
   EXPECT_EQ(probe_device_response.name.str(), "probe_device");
   EXPECT_EQ(probe_device_response.supports_response, esphome::api::enums::SUPPORTS_RESPONSE_NONE);
   ASSERT_EQ(probe_device_response.args.size(), 3u);
@@ -741,7 +794,7 @@ TEST(HubManagement, RegisterManagementActionsRegistersAllSixteenServicesWhenDiag
   EXPECT_EQ(probe_device_response.args[2].name.str(), "index");
   EXPECT_EQ(probe_device_response.args[2].type, esphome::api::enums::SERVICE_ARG_TYPE_STRING);
 
-  const auto probe_sweep_response = esphome::api::global_api_server->user_services_[15]->encode_list_service_response();
+  const auto probe_sweep_response = esphome::api::global_api_server->user_services_[16]->encode_list_service_response();
   EXPECT_EQ(probe_sweep_response.name.str(), "probe_sweep");
   EXPECT_EQ(probe_sweep_response.supports_response, esphome::api::enums::SUPPORTS_RESPONSE_NONE);
   ASSERT_EQ(probe_sweep_response.args.size(), 4u);
@@ -941,7 +994,7 @@ TEST(HubManagement, RegisteredRenameActionExecutesComponentHandler) {
   MockRadio radio;
   setup_component(component, radio);
   component.register_management_actions_();
-  ASSERT_EQ(api_server.user_services_.size(), 14u);
+  ASSERT_EQ(api_server.user_services_.size(), 15u);
 
   radio.queue_rx(frame_to_packet(make_set_name_response(component.node_id_)));
   radio.queue_rx(frame_to_packet(make_get_name_response(component.node_id_, "Patio Awning")));
@@ -1934,7 +1987,7 @@ TEST(HubManagement, ScanPairedDevicesZeroArgDispatchExecutes) {
   MockRadio radio;
   setup_component(component, radio);
   component.register_management_actions_();
-  ASSERT_EQ(api_server.user_services_.size(), 14u);
+  ASSERT_EQ(api_server.user_services_.size(), 15u);
 
   const auto response = api_server.user_services_[4]->encode_list_service_response();
   EXPECT_EQ(response.name.str(), "scan_paired_devices");
@@ -2002,7 +2055,7 @@ TEST(HubManagement, OneWaySetPositionActionIsRegisteredWithBothArguments) {
   MockRadio radio;
   setup_component(component, radio);
   component.register_management_actions_();
-  ASSERT_EQ(api_server.user_services_.size(), 14u);
+  ASSERT_EQ(api_server.user_services_.size(), 15u);
 
   const auto response = api_server.user_services_[5]->encode_list_service_response();
   EXPECT_EQ(response.name.str(), "oneway_set_position");
@@ -2400,8 +2453,9 @@ TEST(HubManagement, SetPositionAutomaticQueuesTheHomeAssistantPositionOnTheIoSca
   setup_component(component, radio);
 
   const auto result = component.management_actions_.set_position_automatic("ABC123", "30");
-  ASSERT_TRUE(result.success) << result.message;
+  ASSERT_NE(result.awaiting_ticket, 0u) << result.message;
   ASSERT_EQ(component.op_queue_.size(), 1u);
+  EXPECT_EQ(component.op_queue_.front().ticket, result.awaiting_ticket);
   EXPECT_EQ(component.op_queue_.front().type, PendingOperationType::SET_POSITION_AUTOMATIC);
   EXPECT_EQ(component.op_queue_.front().position, 70) << "30 % open is IO position 70 (0 = open)";
 }
@@ -2434,7 +2488,7 @@ TEST(HubManagement, AutomaticPositionRefusedWithPriorityLockedSetsTheAutomationL
   setup_component(component, radio);
   radio.queue_rx(frame_to_packet(make_error_response(component.node_id_, RESULT_PRIORITY_LOCKED)));
 
-  EXPECT_FALSE(component.set_device_position_automatic_("ABC123", 100));
+  EXPECT_FALSE(component.set_device_position_automatic_("ABC123", 100).accepted());
   EXPECT_EQ(first_sent_acei(radio), AUTOMATIC_EXECUTE_ACEI);
   EXPECT_EQ(component.get_device("ABC123")->automation_lock, AutomationLock::LOCKED);
 }
@@ -2446,7 +2500,7 @@ TEST(HubManagement, AutomaticPositionTakenClearsTheAutomationLock) {
   component.get_device("ABC123")->automation_lock = AutomationLock::LOCKED;
   radio.queue_rx(frame_to_packet(make_resting_status_reply(component.node_id_)));
 
-  EXPECT_TRUE(component.set_device_position_automatic_("ABC123", 0));
+  EXPECT_TRUE(component.set_device_position_automatic_("ABC123", 0).accepted());
   EXPECT_EQ(component.get_device("ABC123")->automation_lock, AutomationLock::FREE);
 }
 
@@ -2467,7 +2521,8 @@ TEST(HubManagement, AutomaticPositionAcceptedWithoutAClosingReplyKeepsTheAutomat
   set_cmd(challenge, CMD_CHALLENGE_REQ, challenge_bytes, sizeof(challenge_bytes));
   radio.queue_rx(frame_to_packet(challenge));
 
-  EXPECT_TRUE(component.set_device_position_automatic_("ABC123", 0)) << "an unconfirmed EXECUTE still counts as taken";
+  EXPECT_TRUE(component.set_device_position_automatic_("ABC123", 0).accepted())
+      << "an unconfirmed EXECUTE still counts as taken";
   EXPECT_EQ(dev->exchange_unconfirmed_count, 1u);
   EXPECT_EQ(dev->automation_lock, AutomationLock::LOCKED);
 }
@@ -2478,7 +2533,7 @@ TEST(HubManagement, AutomaticPositionRefusedForAnotherReasonKeepsTheAutomationLo
   setup_component(component, radio);
   radio.queue_rx(frame_to_packet(make_error_response(component.node_id_, RESULT_COMMAND_UNKNOWN)));
 
-  EXPECT_FALSE(component.set_device_position_automatic_("ABC123", 0));
+  EXPECT_FALSE(component.set_device_position_automatic_("ABC123", 0).accepted());
   EXPECT_EQ(component.get_device("ABC123")->automation_lock, AutomationLock::UNKNOWN);
 }
 
@@ -2492,6 +2547,6 @@ TEST(HubManagement, AutomaticPositionWithoutAnAnswerKeepsTheAutomationLockAndIts
   dev->last_result_code = RESULT_PRIORITY_LOCKED;
   dev->automation_lock = AutomationLock::FREE;
 
-  EXPECT_FALSE(component.set_device_position_automatic_("ABC123", 0));
+  EXPECT_FALSE(component.set_device_position_automatic_("ABC123", 0).accepted());
   EXPECT_EQ(dev->automation_lock, AutomationLock::FREE);
 }

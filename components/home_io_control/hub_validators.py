@@ -467,6 +467,7 @@ FEATURES = (
     "HEAT_PUMP_ENERGY",
     "HEAT_PUMP_OUTDOOR_TEMPERATURE",
     "BOILER_TEMPERATURES",
+    "BOILER_ENERGY",
     "HOT_WATER_TARGET_20_62",
     "HOT_WATER_BOOST_FP16",
     "HOT_WATER_AWAY_FP16",
@@ -479,6 +480,7 @@ FEATURES = (
     "HOT_WATER_TARGET_SHOWER_STEPS",
     "HOT_WATER_BOOST_FLAG",
     "HOT_WATER_AWAY_FLAG",
+    "RAIN_OVERRIDE",
 )
 
 # Python's mirror of the table of named device readings (proto_device_readings.cpp), by the enumerator name of
@@ -498,11 +500,11 @@ FEATURES = (
 # (the suffix of its ID, after the main entity's) and, optionally, "disabled_by_default". The optional "icon" and
 # "entity_category" complete the entity's metadata. An entry that is not named after its own enumerator (a model's row of a
 # reading that another entry names first) says which in "reading". A reading that can be written (a towel dryer's
-# durations, ADR 0110; its central-heating mode, a register of its own) can also name a "setting_key": the YAML key of
+# durations, ADR 0110) can also name a "setting_key": the YAML key of
 # the entity that writes it, whose kind "setting_entity" names: a "number", with its range ("setting_min",
 # "setting_max"; the optional "setting_step" is 1, whole units, unless the entry says another) and the entry's "unit"
-# and "device_class", a "switch" for a 0/1
-# register, or a "select" for a named reading, with its "setting_options" (the names the C++ row's value_name gives, each
+# and "device_class", and, with "setting_kept": True, a number that is a setting the hub keeps (IOHomeRunLengthNumber,
+# ADR 0153: it shows the value the user set, saved in flash, not the register), or a "select" for a named reading, with its "setting_options" (the names the C++ row's value_name gives, each
 # one the row's value_for_name knows, except the names a "setting_read_only_options" lists: states the reading can show
 # that the entity never writes). A setting entity needs no "key": a reading that only the entity that writes it
 # shows has "key": None. A reading has a key or a companion, never both. A cover's reading
@@ -517,14 +519,14 @@ FEATURES = (
 # entity fields are Python-only, since C++ never needs them. One entry per line: the sync test parses this file and
 # reads no expressions.
 DEVICE_READINGS = {
-    "CENTRAL_HEATING_MODE": {"feature": "CENTRAL_HEATING_MODE", "source": "register", "platform": "climate", "registers": ("CENTRAL_HEATING_MODE",), "key": "central_heating_mode", "entity": "binary_sensor", "setting_key": "central_heating_mode_switch", "setting_entity": "switch"},
+    "CENTRAL_HEATING_MODE": {"feature": "CENTRAL_HEATING_MODE", "source": "register", "platform": "climate", "registers": ("CENTRAL_HEATING_MODE",), "key": "central_heating_mode", "entity": "binary_sensor"},
     "OCCUPANCY_DETECTION": {"feature": "OCCUPANCY", "source": "register", "platform": "climate", "registers": ("OCCUPANCY_DETECTION",), "key": "occupancy_detection", "entity": "switch"},
     "OCCUPANCY": {"feature": "OCCUPANCY", "source": "register", "platform": "climate", "registers": ("PRESENCE",), "key": "occupancy", "entity": "binary_sensor", "device_class": "occupancy"},
     "OPEN_WINDOW_DETECTION": {"feature": "WINDOW_COMPANIONS", "source": "register", "platform": "climate", "registers": ("OPEN_WINDOW_DETECTION",), "key": None, "entity": "switch", "companion": "Open Window Detection", "companion_id": "window_detection_switch"},
     "ENERGY_TOTAL": {"feature": "ENERGY_METER", "source": "register", "platform": "climate", "registers": ("ENERGY_TOTAL",), "key": "energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing"},
-    "BOOST_DURATION": {"feature": "RUN_TIMERS", "source": "register", "platform": "climate", "registers": ("BOOST_DURATION",), "key": "boost_duration", "entity": "sensor", "unit": "min", "accuracy": 0, "device_class": "duration", "setting_key": "boost_duration_setting", "setting_entity": "number", "setting_min": 1, "setting_max": 60},
+    "BOOST_DURATION": {"feature": "RUN_TIMERS", "source": "register", "platform": "climate", "registers": ("BOOST_DURATION",), "key": "boost_duration", "entity": "sensor", "unit": "min", "accuracy": 0, "device_class": "duration", "setting_key": "boost_duration_setting", "setting_entity": "number", "setting_min": 1, "setting_max": 60, "setting_kept": True},
     "BOOST_DURATION_LIMIT": {"feature": "RUN_TIMERS", "source": "register", "platform": "climate", "registers": ("BOOST_DURATION",), "key": None, "entity": None},
-    "DRYING_DURATION": {"feature": "RUN_TIMERS", "source": "register", "platform": "climate", "registers": ("DRYING_DURATION",), "key": "drying_duration", "entity": "sensor", "unit": "min", "accuracy": 0, "device_class": "duration", "setting_key": "drying_duration_setting", "setting_entity": "number", "setting_min": 1, "setting_max": 120},
+    "DRYING_DURATION": {"feature": "RUN_TIMERS", "source": "register", "platform": "climate", "registers": ("DRYING_DURATION",), "key": "drying_duration", "entity": "sensor", "unit": "min", "accuracy": 0, "device_class": "duration", "setting_key": "drying_duration_setting", "setting_entity": "number", "setting_min": 1, "setting_max": 120, "setting_kept": True},
     "DRYING_DURATION_LIMIT": {"feature": "RUN_TIMERS", "source": "register", "platform": "climate", "registers": ("DRYING_DURATION",), "key": None, "entity": None},
     "ROOM_OCCUPANCY": {"feature": "ROOM_OCCUPANCY", "source": "register", "platform": "climate", "registers": ("ROOM_OCCUPANCY",), "key": "occupancy", "entity": "binary_sensor", "device_class": "occupancy"},
     "WEATHER_CONDITION": {"feature": "WEATHER_DISPLAY", "source": "register", "platform": "climate", "registers": ("WEATHER_CONDITION",), "key": None, "entity": None, "setting_key": "weather_condition", "setting_entity": "select", "setting_options": ("none", "sun", "sun_cloud", "cloud", "sun_cloud_snow", "sun_cloud_lightning", "cloud_rain", "sun_cloud_rain", "cloud_storm", "cloud_snow", "frost")},
@@ -590,6 +592,9 @@ DEVICE_READINGS = {
     "BOILER_HEATING_MODE": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "update_interval_ms": 600000, "setting_key": "heating_mode", "setting_entity": "select", "setting_options": ("comfort", "eco", "scheduling", "stop", "other"), "setting_read_only_options": ("other",)},
     "BOILER_HOT_WATER_COMFORT_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "unit": "°C", "device_class": "temperature", "update_interval_ms": 3600000, "setting_key": "hot_water_comfort_target", "setting_entity": "number", "setting_min": 30.0, "setting_max": 65.0, "setting_step": 1},
     "BOILER_HOT_WATER_ECO_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "unit": "°C", "device_class": "temperature", "update_interval_ms": 3600000, "setting_key": "hot_water_eco_target", "setting_entity": "number", "setting_min": 30.0, "setting_max": 65.0, "setting_step": 1},
+    "BOILER_TOTAL_ENERGY": {"feature": "BOILER_ENERGY", "source": "data_object", "platform": "sensor", "registers": (), "key": "gas_total_energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing", "update_interval_ms": 3600000},
+    "BOILER_HEATING_ENERGY": {"feature": "BOILER_ENERGY", "source": "data_object", "platform": "sensor", "registers": (), "key": "gas_heating_energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing", "update_interval_ms": 3600000},
+    "BOILER_HOT_WATER_ENERGY": {"feature": "BOILER_ENERGY", "source": "data_object", "platform": "sensor", "registers": (), "key": "gas_hot_water_energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing", "update_interval_ms": 3600000},
 }
 
 # What to declare when a key of DEVICE_READINGS is used on a kind without its capability, by capability.
@@ -607,6 +612,7 @@ READING_FEATURE_HINTS = {
     "HEAT_PUMP_ENERGY": "an Atlantic heat pump: set io_device_type: heat_pump and io_subtype: 1",
     "HEAT_PUMP_OUTDOOR_TEMPERATURE": "an Atlantic heat pump: set io_device_type: heat_pump and io_subtype: 1",
     "BOILER_TEMPERATURES": "an Atlantic boiler: set io_device_type: heat_pump and io_subtype: 2",
+    "BOILER_ENERGY": "an Atlantic boiler: set io_device_type: heat_pump and io_subtype: 2",
 }
 
 # What to do when a key of DEVICE_READINGS is used on a kind of a device type that has the capability on other kinds,
@@ -639,7 +645,7 @@ DEVICE_FEATURES = {
     "roller_shutter/2": frozenset({"LEVELS", "FAVORITE", "EXTENDED_POSITION_FRAME"}),
     "vertical_exterior_awning": frozenset({"LEVELS", "FAVORITE", "EXTENDED_POSITION_FRAME"}),
     "window_opener": frozenset({"LEVELS", "FAVORITE", "VENT", "EXTENDED_POSITION_FRAME"}),
-    "window_opener/1": frozenset({"LEVELS", "FAVORITE", "VENT", "EXTENDED_POSITION_FRAME"}),
+    "window_opener/1": frozenset({"LEVELS", "FAVORITE", "VENT", "EXTENDED_POSITION_FRAME", "RAIN_OVERRIDE"}),
     "garage_opener": frozenset({"MAIN_PARAMETER_ONLY", "LEVELS", "PARTIAL"}),
     "garage_opener/58": frozenset({"MAIN_PARAMETER_ONLY", "PARTIAL"}),
     "light/1": frozenset({"LEVELS"}),
@@ -673,7 +679,7 @@ DEVICE_FEATURES = {
     "electrical_heater/1/heater_with_light": frozenset({"WINDOW_COMPANIONS", "NIGHT_LIGHT", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK"}),
     "electrical_heater/0/pilot_wire_interface": frozenset({"NO_STATUS_READ"}),
     "heat_pump/1": frozenset({"HEAT_PUMP_ENERGY", "HEAT_PUMP_OUTDOOR_TEMPERATURE", "NO_STATUS_READ"}),
-    "heat_pump/2": frozenset({"BOILER_TEMPERATURES", "NO_STATUS_READ"}),
+    "heat_pump/2": frozenset({"BOILER_TEMPERATURES", "BOILER_ENERGY", "NO_STATUS_READ"}),
 }
 
 # The kinds no capture or report has confirmed on a real device (device_type_flags::EXPERIMENTAL in
@@ -1171,6 +1177,7 @@ MANAGEMENT_ACTIONS = {
     "set_position_automatic": (("device_id", "position"), False),
     "set_favorite_position": (("device_id", "position"), False),
     "clear_favorite_position": (("device_id",), False),
+    "open_in_rain_device": (("device_id",), False),
     "probe_device": (("device_id", "probe", "index"), True),
     "probe_sweep": (("device_id", "probe", "first_index", "last_index"), True),
 }

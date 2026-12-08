@@ -74,8 +74,8 @@ namespace home_io_control {
 /// @brief One named reading. Adding one is an enumerator before COUNT, its row in the table and its entry in the
 /// codegen mirror.
 enum class DeviceReading : uint8_t {
-  CENTRAL_HEATING_MODE,   ///< 1 while a mixed towel dryer runs on central heating (its element stays off); a writable
-                          ///< setting.
+  CENTRAL_HEATING_MODE,   ///< 1 while a mixed towel dryer runs on central heating (its element stays off); read
+                          ///< only, set on the dryer's panel.
   OCCUPANCY_DETECTION,    ///< The heater's occupancy detection setting; a writable setting.
   OCCUPANCY,              ///< Someone detected in the room.
   ROOM_OCCUPANCY,         ///< A towel dryer's presence sensor sees someone in the room.
@@ -150,6 +150,9 @@ enum class DeviceReading : uint8_t {
                                     ///< writable setting.
   BOILER_HOT_WATER_ECO_TARGET,      ///< The eco temperature an Atlantic boiler heats hot water to, whole degrees; a
                                     ///< writable setting.
+  BOILER_TOTAL_ENERGY,              ///< The total gas energy an Atlantic boiler has counted, whole kWh.
+  BOILER_HEATING_ENERGY,            ///< The gas energy an Atlantic boiler has counted for heating, whole kWh.
+  BOILER_HOT_WATER_ENERGY,          ///< The gas energy an Atlantic boiler has counted for hot water, whole kWh.
   COUNT,                            ///< Number of readings; not a reading.
 };
 

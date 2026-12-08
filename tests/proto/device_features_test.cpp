@@ -37,6 +37,7 @@ constexpr DeviceFeatures PED = feature::PEDESTRIAN;
 constexpr DeviceFeatures EXT = feature::EXTENDED_POSITION_FRAME;
 constexpr DeviceFeatures WIN = feature::WINDOW_COMPANIONS;
 constexpr DeviceFeatures INV = feature::INVERTED;
+constexpr DeviceFeatures RAIN = feature::RAIN_OVERRIDE;
 
 /// Every row of the table. A row missing here, or listed with another set, fails the test below.
 const std::vector<ExpectedRow> EXPECTED_ROWS = {
@@ -47,7 +48,7 @@ const std::vector<ExpectedRow> EXPECTED_ROWS = {
     {DeviceType::ROLLER_SHUTTER, 2, LV | FAV | EXT},
     {DeviceType::VERTICAL_EXTERIOR_AWNING, 0, LV | FAV | EXT},
     {DeviceType::WINDOW_OPENER, 0, LV | FAV | VENT | EXT},
-    {DeviceType::WINDOW_OPENER, 1, LV | FAV | VENT | EXT},
+    {DeviceType::WINDOW_OPENER, 1, LV | FAV | VENT | EXT | RAIN},
     {DeviceType::GARAGE_OPENER, 0, MPO | LV | PAR},
     {DeviceType::GARAGE_OPENER, 58, MPO | PAR},
     {DeviceType::LIGHT, 0, DeviceFeatures{}},
@@ -81,7 +82,7 @@ const std::vector<ExpectedRow> EXPECTED_ROWS = {
     {DeviceType::HEAT_PUMP, 0, DeviceFeatures{}},
     {DeviceType::HEAT_PUMP, 1,
      feature::HEAT_PUMP_ENERGY | feature::HEAT_PUMP_OUTDOOR_TEMPERATURE | feature::NO_STATUS_READ},
-    {DeviceType::HEAT_PUMP, 2, feature::BOILER_TEMPERATURES | feature::NO_STATUS_READ},
+    {DeviceType::HEAT_PUMP, 2, feature::BOILER_TEMPERATURES | feature::BOILER_ENERGY | feature::NO_STATUS_READ},
     {DeviceType::INTRUSION_ALARM, 0, DeviceFeatures{}},
     {DeviceType::SWINGING_SHUTTER, 0, LV | FAV | EXT},
     {DeviceType::SWINGING_SHUTTER, 1, LV | FAV | EXT},

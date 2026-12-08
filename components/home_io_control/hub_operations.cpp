@@ -47,6 +47,12 @@ bool accepts_named_position(const IoDevice &d, const NamedPosition *named) {
          (named == nullptr || device_accepts_main_parameter(d.features, named->main_parameter));
 }
 
+/// A cover whose kind may take the rain-override open of its remote (device_feature::RAIN_OVERRIDE).
+bool accepts_rain_override(const IoDevice &d) {
+  return detail::known_device_matches_entity_class(d, DeviceCapabilityClass::COVER) &&
+         has_feature(d.features, device_feature::RAIN_OVERRIDE);
+}
+
 /// A cover whose kind has the favorite position.
 bool accepts_a_favorite_position(const IoDevice &d) {
   const NamedPosition *favorite = find_named_position(CoverCommand::FAVORITE);
@@ -473,7 +479,9 @@ bool IOHomeControlComponent::set_device_position_(const std::string &device_id, 
   return answer.accepted();
 }
 
-bool IOHomeControlComponent::execute_device_command_(const std::string &device_id, CoverCommand cmd) {
+CommandAnswer IOHomeControlComponent::execute_device_command_(const std::string &device_id, CoverCommand cmd) {
+  if (cmd == CoverCommand::RAIN_OVERRIDE_OPEN)
+    return this->open_in_rain_(device_id);
   // A named position (favourite, ventilation) goes out only to a device whose features include its
   // bit; a motor without it would answer PARAMETER_UNKNOWN (issue #163), so the command is refused
   // here, through the same rejection and rollback path as a position.
@@ -500,13 +508,43 @@ bool IOHomeControlComponent::execute_device_command_(const std::string &device_i
                    : create_execute_main_parameter(request, this->node_id_, d.node_id, d.low_power, open_position,
                                                    /*force_open_priority=*/true);
       });
-  return answer.accepted();
+  return answer;
 }
 
-bool IOHomeControlComponent::set_device_position_automatic_(const std::string &device_id, uint8_t position) {
+CommandAnswer IOHomeControlComponent::open_in_rain_(const std::string &device_id) {
+  static constexpr const char *REQUIRED = "window with rain override";
+  // The first frame allows an opening and moves nothing, so it takes no moving evidence; try_execute_operation_()
+  // refuses a device without the capability before anything is sent.
+  const CommandAnswer allowed = this->try_execute_operation_(
+      device_id, {"rain override: allow opening", false}, accepts_rain_override, REQUIRED,
+      [this](IoFrame &request, const IoDevice &d) {
+        return create_execute_rain_override(request, this->node_id_, d.node_id, d.low_power);
+      });
+  // Only a reply that closed the exchange says the window took the override. A challenge that was never closed
+  // may mean the window never heard the answer, and a move sent then would only meet its rain limit.
+  if (allowed.kind != CommandAnswer::Kind::TAKEN) {
+    if (allowed.kind != CommandAnswer::Kind::NOT_STARTED) {
+      ESP_LOGW(detail::TAG, "Device %s: the window did not acknowledge the rain override (result code %u); not opening",
+               device_id.c_str(), allowed.result_code);
+    }
+    // A challenge the window never closed is not an answer to the allowance, and no move follows it: the command
+    // ends as unanswered, not as delivered.
+    return allowed.kind == CommandAnswer::Kind::UNCONFIRMED ? CommandAnswer{} : allowed;
+  }
+  // The remote's own form: the plain 6-byte position EXECUTE, whatever travel speed the cover is set to.
+  const CommandAnswer opened = this->run_execute_operation_(
+      device_id, {"rain override: open", false}, accepts_rain_override, REQUIRED,
+      [this](IoFrame &request, const IoDevice &d) {
+        return create_execute_main_parameter(request, this->node_id_, d.node_id, d.low_power,
+                                             RAIN_OVERRIDE_OPEN_POSITION_PERCENT);
+      });
+  return opened;
+}
+
+CommandAnswer IOHomeControlComponent::set_device_position_automatic_(const std::string &device_id, uint8_t position) {
   const IoDevice *target = this->get_device(device_id);
   if (target == nullptr)
-    return false;
+    return {CommandAnswer::Kind::NOT_STARTED};
   const CommandAnswer answer = this->run_execute_operation_(
       device_id, {"automatic position", false},
       [position](const IoDevice &d) {
@@ -520,7 +558,7 @@ bool IOHomeControlComponent::set_device_position_automatic_(const std::string &d
       });
   if (const IoDevice *dev = this->get_device(device_id); dev != nullptr)
     this->set_automation_lock_(device_id, decisions::automation_lock_after(dev->automation_lock, answer));
-  return answer.accepted();
+  return answer;
 }
 
 void IOHomeControlComponent::set_automation_lock_(const std::string &device_id, AutomationLock lock) {
@@ -551,7 +589,7 @@ void log_favorite_position_acknowledgement(const std::string &device_id, const I
 }
 }  // namespace
 
-bool IOHomeControlComponent::write_favorite_position_(
+CommandAnswer IOHomeControlComponent::write_favorite_position_(
     const std::string &device_id, const char *action,
     const std::function<bool(IoFrame &request, const IoDevice &device)> &build_write) {
   // Not run_execute_operation_(): its rollback and moving evidence only apply to a movement.
@@ -561,10 +599,10 @@ bool IOHomeControlComponent::write_favorite_position_(
   const IoDevice *dev = this->get_device(device_id);
   if (answer.kind == CommandAnswer::Kind::TAKEN && dev != nullptr)
     log_favorite_position_acknowledgement(device_id, reply, detail::CoverScale{.inverted = dev->inverted});
-  return answer.accepted();
+  return answer;
 }
 
-bool IOHomeControlComponent::set_favorite_position_(const std::string &device_id, uint8_t position) {
+CommandAnswer IOHomeControlComponent::set_favorite_position_(const std::string &device_id, uint8_t position) {
   char action[EXECUTE_ACTION_BUF_SIZE];
   snprintf(action, sizeof(action), "store favorite position=%u%%", position);
   return this->write_favorite_position_(device_id, action, [this, position](IoFrame &request, const IoDevice &d) {
@@ -572,7 +610,7 @@ bool IOHomeControlComponent::set_favorite_position_(const std::string &device_id
   });
 }
 
-bool IOHomeControlComponent::clear_favorite_position_(const std::string &device_id) {
+CommandAnswer IOHomeControlComponent::clear_favorite_position_(const std::string &device_id) {
   return this->write_favorite_position_(
       device_id, "clear favorite position", [this](IoFrame &request, const IoDevice &d) {
         return create_clear_stored_position(request, this->node_id_, d.node_id, d.low_power);
@@ -955,6 +993,14 @@ void IOHomeControlComponent::apply_device_reading_answer_(const std::string &dev
     return;
   switch (outcome) {
     case TransferOutcome::READ:
+      if (this->read_back_twice_keys_.erase(key) > 0) {
+        char hex[FRAME_LOG_HEX_BUFFER_SIZE];
+        bytes_to_hex(data.data(), static_cast<uint8_t>(data.size()), hex, sizeof(hex));
+        ESP_LOGD(detail::TAG, "Device %s: %s answered %s after a write, reading it again", device_id.c_str(), row->name,
+                 hex);
+        if (this->request_device_reading_(device_id, reading))
+          break;
+      }
       // A device that answers with its no-value pattern has answered, but a reading it does not carry; the last
       // value stays and the poll counts as a miss.
       this->apply_periodic_reading_(device_id, reading, decode_data_object_reading(*source, data), "", false);
@@ -1086,32 +1132,30 @@ void IOHomeControlComponent::queue_set_device_position(const std::string &device
   }
 }
 
-bool IOHomeControlComponent::queue_device_command(const std::string &device_id, CoverCommand cmd) {
+uint32_t IOHomeControlComponent::queue_device_command(const std::string &device_id, CoverCommand cmd) {
   const IoDevice *dev = this->get_device(device_id);
   // Every false return below is a command that will not happen; control() (STOP →
   // apply_optimistic_stop) already predicted, so withdraw it — see queue_set_device_position().
   const bool is_stop = cmd == CoverCommand::STOP;
   if (!this->initialized_ || dev == nullptr) {
     this->registry_.rollback_optimistic(device_id, /*failed_stop=*/is_stop);
-    return false;
+    return 0;
   }
   // Same COVER guard as QUEUE_GUARD_COVER, kept inline here: this method returns bool and its
   // rejection noun is the specific command name rather than a fixed "queued cover command".
   if (!detail::known_device_matches_entity_class(*dev, DeviceCapabilityClass::COVER)) {
     detail::log_rejected_operation(device_id, *dev, cover_command_name(cmd), "cover entity");
     this->registry_.rollback_optimistic(device_id, /*failed_stop=*/is_stop);
-    return false;
+    return 0;
   }
-  this->op_queue_.enqueue_device_command(device_id, cmd);
-  return true;
+  return this->op_queue_.enqueue_device_command(device_id, cmd);
 }
 
-bool IOHomeControlComponent::queue_set_device_position_automatic(const std::string &device_id, uint8_t position) {
+uint32_t IOHomeControlComponent::queue_set_device_position_automatic(const std::string &device_id, uint8_t position) {
   const IoDevice *dev = this->get_device(device_id);
   if (!this->initialized_ || dev == nullptr || queue_guard_rejects(this, device_id, QUEUE_GUARD_COVER))
-    return false;
-  this->op_queue_.enqueue_set_position_automatic(device_id, position);
-  return true;
+    return 0;
+  return this->op_queue_.enqueue_set_position_automatic(device_id, position);
 }
 
 bool IOHomeControlComponent::queue_favorite_write_accepted_(const std::string &device_id, const char *action) {
@@ -1125,18 +1169,16 @@ bool IOHomeControlComponent::queue_favorite_write_accepted_(const std::string &d
   return true;
 }
 
-bool IOHomeControlComponent::queue_set_favorite_position(const std::string &device_id, uint8_t position) {
+uint32_t IOHomeControlComponent::queue_set_favorite_position(const std::string &device_id, uint8_t position) {
   if (!this->queue_favorite_write_accepted_(device_id, "store favorite position"))
-    return false;
-  this->op_queue_.enqueue_set_favorite_position(device_id, position);
-  return true;
+    return 0;
+  return this->op_queue_.enqueue_set_favorite_position(device_id, position);
 }
 
-bool IOHomeControlComponent::queue_clear_favorite_position(const std::string &device_id) {
+uint32_t IOHomeControlComponent::queue_clear_favorite_position(const std::string &device_id) {
   if (!this->queue_favorite_write_accepted_(device_id, "clear favorite position"))
-    return false;
-  this->op_queue_.enqueue_clear_favorite_position(device_id);
-  return true;
+    return 0;
+  return this->op_queue_.enqueue_clear_favorite_position(device_id);
 }
 
 void IOHomeControlComponent::queue_set_device_tilt(const std::string &device_id, uint8_t tilt_percent) {
@@ -1278,6 +1320,14 @@ void IOHomeControlComponent::run_heater_write_(const PendingOperation &operation
       });
 }
 
+// === Cover operation reports ===
+
+void IOHomeControlComponent::report_cover_operation_(uint32_t ticket, const CommandAnswer &answer) {
+  const CoverOperationReport report = decisions::cover_operation_report_of(ticket, answer);
+  for (const auto &callback : this->cover_operation_report_callbacks_)
+    callback(report);
+}
+
 // === 1W transmit ===
 
 void IOHomeControlComponent::execute_oneway_command_(const std::string &controller_id, CoverCommand cmd,
@@ -1317,7 +1367,8 @@ void IOHomeControlComponent::process_pending_operation_() {
       this->set_device_position_(operation.device_id, operation.position);
       break;
     case PendingOperationType::SET_POSITION_AUTOMATIC:
-      this->set_device_position_automatic_(operation.device_id, operation.position);
+      this->report_cover_operation_(operation.ticket,
+                                    this->set_device_position_automatic_(operation.device_id, operation.position));
       break;
     case PendingOperationType::SET_TILT:
       this->set_device_tilt_(operation.device_id, operation.position);
@@ -1326,13 +1377,15 @@ void IOHomeControlComponent::process_pending_operation_() {
       this->set_device_position_and_tilt_(operation.device_id, operation.position, operation.tilt);
       break;
     case PendingOperationType::DEVICE_COMMAND:
-      this->execute_device_command_(operation.device_id, operation.command);
+      this->report_cover_operation_(operation.ticket,
+                                    this->execute_device_command_(operation.device_id, operation.command));
       break;
     case PendingOperationType::SET_FAVORITE_POSITION:
-      this->set_favorite_position_(operation.device_id, operation.position);
+      this->report_cover_operation_(operation.ticket,
+                                    this->set_favorite_position_(operation.device_id, operation.position));
       break;
     case PendingOperationType::CLEAR_FAVORITE_POSITION:
-      this->clear_favorite_position_(operation.device_id);
+      this->report_cover_operation_(operation.ticket, this->clear_favorite_position_(operation.device_id));
       break;
     case PendingOperationType::SET_LIGHT_STATE:
       // operation.position already carries the target IO position (0-100) regardless of whether

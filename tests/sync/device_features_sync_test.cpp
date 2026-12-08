@@ -68,6 +68,7 @@ const std::map<std::string, DeviceFeature> CPP_FEATURES = {
     {"HEAT_PUMP_ENERGY", device_feature::HEAT_PUMP_ENERGY},
     {"HEAT_PUMP_OUTDOOR_TEMPERATURE", device_feature::HEAT_PUMP_OUTDOOR_TEMPERATURE},
     {"BOILER_TEMPERATURES", device_feature::BOILER_TEMPERATURES},
+    {"BOILER_ENERGY", device_feature::BOILER_ENERGY},
     {"HOT_WATER_TARGET_20_62", device_feature::HOT_WATER_TARGET_20_62},
     {"HOT_WATER_BOOST_FP16", device_feature::HOT_WATER_BOOST_FP16},
     {"HOT_WATER_AWAY_FP16", device_feature::HOT_WATER_AWAY_FP16},
@@ -80,6 +81,7 @@ const std::map<std::string, DeviceFeature> CPP_FEATURES = {
     {"HOT_WATER_TARGET_SHOWER_STEPS", device_feature::HOT_WATER_TARGET_SHOWER_STEPS},
     {"HOT_WATER_BOOST_FLAG", device_feature::HOT_WATER_BOOST_FLAG},
     {"HOT_WATER_AWAY_FLAG", device_feature::HOT_WATER_AWAY_FLAG},
+    {"RAIN_OVERRIDE", device_feature::RAIN_OVERRIDE},
 };
 
 /// The names of the capabilities in a set.
@@ -518,14 +520,12 @@ TEST(DeviceFeaturesSync, EveryRowIsNamedAfterItsEnumeratorAndTheMirrorKeepsTheRu
 TEST(DeviceFeaturesSync, AnEntityThatWritesAReadingNeedsAWayToWriteItAndTakesItsRange) {
   // A reading's mirror entry may name the key of an entity that writes it ("setting_key") and its kind
   // ("setting_entity"). A number can write only a reading whose row says how, and offers the range that row takes; a
-  // select writes a named reading by name; a switch writes the register of a flag, which the register's own rule must
-  // take as 0 and 1.
+  // select writes a named reading by name. No other kind is built (platform_common.py _setting_entity_creator()).
   const auto python = test::parse_python_ordered_dict(VALIDATORS, "DEVICE_READINGS");
   ASSERT_FALSE(python.empty()) << "DEVICE_READINGS not parsed from hub_validators.py";
   const std::map<std::string, std::string> by_name(python.begin(), python.end());
   size_t numbers = 0;
   size_t selects = 0;
-  size_t switches = 0;
   for (const DeviceReadingRow &row : device_readings()) {
     const std::string name = upper(row.name);
     ASSERT_TRUE(by_name.count(name)) << name << " is missing from DEVICE_READINGS";
@@ -561,6 +561,13 @@ TEST(DeviceFeaturesSync, AnEntityThatWritesAReadingNeedsAWayToWriteItAndTakesIts
       ASSERT_TRUE(range.has_value()) << name;
       EXPECT_EQ(std::stof(field_text(entry, "setting_min")), range->min) << name;
       EXPECT_EQ(std::stof(field_text(entry, "setting_max")), range->max) << name;
+      // A number the hub keeps (ADR 0153) is exactly a reading a preset names as the length of the run it starts, so
+      // the codegen picks the kept number for every such reading and for no other.
+      const bool preset_names_it = std::ranges::any_of(heating_profiles(), [&row](const HeatingProfile &profile) {
+        return find_run_length_preset(profile, row.reading) != nullptr;
+      });
+      EXPECT_EQ(field_text(entry, "setting_kept") == "True", preset_names_it)
+          << name << ": \"setting_kept\" and HeatingPresetEntry::run_length disagree";
     } else if (kind.front() == "select") {
       selects++;
       // A select writes a named reading by name: its row says how it is written, names its values and knows the value
@@ -598,23 +605,12 @@ TEST(DeviceFeaturesSync, AnEntityThatWritesAReadingNeedsAWayToWriteItAndTakesIts
       }
       EXPECT_FALSE(row.value_for_name("no such option").has_value()) << name;
     } else {
-      switches++;
-      EXPECT_EQ(kind.front(), "switch") << name << ": the kinds are number, select and switch";
-      EXPECT_EQ(field_text(entry, "setting_min"), "") << name << ": a switch has no range";
-      // IOHomeHeaterSettingSwitch writes the register itself (reading_register()), so a write row would be bypassed.
-      EXPECT_FALSE(row.write.has_value()) << name << ": a switch writes its register, not a write row";
-      const std::optional<DeviceRegister> fn = reading_register(row.reading);
-      ASSERT_TRUE(fn.has_value()) << name << ": a switch writes a register";
-      EXPECT_TRUE(device_register_is_writable(*fn)) << name;
-      EXPECT_TRUE(heating_write_accepts(*fn, 0.0F)) << name;
-      EXPECT_TRUE(heating_write_accepts(*fn, 1.0F)) << name;
-      EXPECT_FALSE(heating_write_accepts(*fn, 2.0F)) << name << ": a switch writes 0 or 1";
+      ADD_FAILURE() << name << ": the kinds are number and select, not " << kind.front();
     }
   }
   EXPECT_EQ(numbers, 8u) << "a towel dryer's two durations and its forecast's two temperatures, and an Atlantic "
                             "boiler's four targets";
   EXPECT_EQ(selects, 2u) << "the icon of a towel dryer's weather display and the heating mode of an Atlantic boiler";
-  EXPECT_EQ(switches, 1u) << "the central-heating mode of a towel dryer";
 }
 
 TEST(DeviceFeaturesSync, TheFiveMinuteFloorOfADataObjectReadIsTheSameInBothLanguages) {

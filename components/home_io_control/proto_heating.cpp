@@ -124,7 +124,7 @@ constexpr DeviceRegisterRow DEVICE_REGISTERS[] = {
      WORKING_RATE_MAX},
     // Read on a towel dryer in a programme period (issue #202): the temperature in force in 0x0137 and the
     // eco setback in 0x0104. The setback reads the same on two Atlantic Divali radiators, as their displays show it;
-    // the action writes it within the display's range and step and reads it back (ADR 0153).
+    // the action writes it within the display's range and step and reads it back (ADR 0156).
     {"towel_temperature_in_force", DeviceRegister::TOWEL_TEMPERATURE_IN_FORCE, 0x37, HeatingAccess::READ_ONLY,
      ValueCodec::TENTHS_U16},
     {.name = "eco_setback",
@@ -157,14 +157,14 @@ constexpr DeviceRegisterRow DEVICE_REGISTERS[] = {
      .codec = ValueCodec::SCALED_U16,
      .max_value = HEATING_NIGHT_LIGHT_BRIGHTNESS_MAX,
      .scale = HEATING_NIGHT_LIGHT_SCALE},
-    // Read on a mixed towel dryer (issue #243): 1 while its central-heating mode is on, 0 in electric mode. Written as
-    // that one byte (an assumption from the shape of the read: nobody has written it yet).
+    // Read on a mixed towel dryer (issue #243): 1 while its central-heating mode is on, 0 in electric mode. Read-only:
+    // the dryer refused a write of it in both directions, acknowledging the mode it kept, so the mode is set on its
+    // panel.
     {.name = "central_heating_mode",
      .fn = DeviceRegister::CENTRAL_HEATING_MODE,
      .register_low = 0x53,
-     .access = HeatingAccess::READ_WRITE,
-     .codec = ValueCodec::BINARY,
-     .action_value_label = "central-heating mode"},
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::BINARY},
     // Read and written on a Sauter Hekla (issue #222): 1 with its occupancy detection on, 0 with it off.
     {"occupancy_detection", DeviceRegister::OCCUPANCY_DETECTION, 0x01, HeatingAccess::READ_WRITE, ValueCodec::BINARY},
     // Read on two Sauter Tahual radiators, equal to their displays (PR #238), on three Sauter Heklas (issue

@@ -20,6 +20,7 @@
 /// The operations reach the hub only through the calls it hands the constructor (ManagementActionsHub): no hub
 /// pointer, no hub header, so the hub's own exchange methods need not be public.
 
+#include "cover_operation_report.h"
 #include "device_registry.h"
 #include "diagnostic_probes.h"
 #include "exchange_engine.h"
@@ -53,6 +54,7 @@ inline constexpr const char *MANAGEMENT_ACTION_RENAME_DEVICE = "rename_device";
 inline constexpr const char *MANAGEMENT_ACTION_IDENTIFY_DEVICE = "identify_device";
 inline constexpr const char *MANAGEMENT_ACTION_IDENTIFY_DEVICE_FOR = "identify_device_for";
 inline constexpr const char *MANAGEMENT_ACTION_FORCE_OPEN_DEVICE = "force_open_device";
+inline constexpr const char *MANAGEMENT_ACTION_OPEN_IN_RAIN_DEVICE = "open_in_rain_device";
 inline constexpr const char *MANAGEMENT_ACTION_SCAN_PAIRED_DEVICES = "scan_paired_devices";
 inline constexpr const char *MANAGEMENT_ACTION_ONEWAY_SET_POSITION = "oneway_set_position";
 inline constexpr const char *MANAGEMENT_ACTION_ONEWAY_REMOVE_CONTROLLER = "oneway_remove_controller";
@@ -111,14 +113,16 @@ struct ManagementActionsHub {
   std::function<DeclaredPairingResult(const std::string &device_id)> pair_declared_device;
   /// Pull the key from a controller (NODE_ID_SIZE bytes), with no discovery.
   std::function<PullKeyResult(const uint8_t *controller)> pull_key_from;
-  /// Queue a position move at automation priority. True when queued.
-  std::function<bool(const std::string &device_id, uint8_t position)> queue_set_device_position_automatic;
-  /// Queue a favorite-position write. True when queued.
-  std::function<bool(const std::string &device_id, uint8_t position)> queue_set_favorite_position;
-  /// Queue the clearing of a favorite position. True when queued.
-  std::function<bool(const std::string &device_id)> queue_clear_favorite_position;
-  /// Queue a named cover command. True when queued.
-  std::function<bool(const std::string &device_id, CoverCommand cmd)> queue_device_command;
+  /// Queue a position move at automation priority. Returns the operation's ticket, 0 when it was not queued.
+  std::function<uint32_t(const std::string &device_id, uint8_t position)> queue_set_device_position_automatic;
+  /// Queue a favorite-position write. Returns the operation's ticket, 0 when it was not queued.
+  std::function<uint32_t(const std::string &device_id, uint8_t position)> queue_set_favorite_position;
+  /// Queue the clearing of a favorite position. Returns the operation's ticket, 0 when it was not queued.
+  std::function<uint32_t(const std::string &device_id)> queue_clear_favorite_position;
+  /// Queue a named cover command. Returns the operation's ticket, 0 when it was not queued.
+  std::function<uint32_t(const std::string &device_id, CoverCommand cmd)> queue_device_command;
+  /// Subscribe to the reports of the queued cover operations above; called once, in the ManagementActions constructor.
+  std::function<void(CoverOperationReportFn callback)> add_cover_operation_report_callback;
   /// The configured 1W controller identities.
   std::function<const OneWayControllerRegistry &()> oneway_identities;
   /// Queue a 1W position send as a controller identity.
@@ -185,6 +189,12 @@ class ManagementActions {
   /// and so does a probe action without `diagnostic_probes: true`, which the probe operation refuses before any
   /// radio work; nothing is sent to a radio.
   ///
+  /// An action that only queues its command for the device (force open, open in rain, the automatic position and the
+  /// favorite position writes) publishes at once when nothing was queued, and otherwise publishes once, later: when
+  /// the queued operation has finished and the device has answered, with what it said (ADR 0155). The result run()
+  /// returns for such a call is the one known at the call (ManagementActionResult::awaiting_ticket is not 0); it is
+  /// not published. Nothing survives a reboot, so a result still awaited then is not published after it.
+  ///
   /// While the hub is inside a radio exchange (its own busy flag, or another action's operation still running) every
   /// action is refused with RADIO_BUSY_MESSAGE. The native API never starts one then, but an ESPHome automation can run
   /// synchronously inside an exchange (a `logger:` `on_message:` trigger, an entity state published by an operation),
@@ -192,7 +202,7 @@ class ManagementActions {
   /// the result is published, so an action started from `on_action_result:` runs normally.
   /// @param name Action name (a row of actions()).
   /// @param args The arguments as strings, one per `arg_names` entry.
-  /// @return The published result.
+  /// @return The published result, or for a queued action the result known at the call.
   ManagementActionResult run(const std::string &name, const ManagementArgs &args);
 
   /// Rename a registered device and verify the result by reading the name back.
@@ -227,29 +237,30 @@ class ManagementActions {
   /// @brief Queue a position move at automation priority (level 7).
   ///
   /// The move an automation sends: a motor that something has locked at a higher priority (a wired A/M switch on M,
-  /// for example) refuses it with PRIORITY_LOCKED, the Active Issue sensor shows that, and an `Automation Locked`
-  /// sensor turns on. The cover entity's own moves keep the normal priority.
+  /// for example) refuses it with PRIORITY_LOCKED (the result carries that code), the Active Issue sensor shows that,
+  /// and an `Automation Locked` sensor turns on. The cover entity's own moves keep the normal priority. The result is
+  /// published when the move has been sent and answered (see run()).
   /// @param device_id Target cover's node ID.
   /// @param position Percent open as Home Assistant counts it, "0" (closed) to "100" (open).
-  /// @return The action result.
+  /// @return The result known at the call: failed when nothing was queued, else awaiting the device's answer.
   ManagementActionResult set_position_automatic(const std::string &device_id, const std::string &position);
 
   /// @brief Queue a write of a cover's favorite position.
   ///
   /// A cover recalls that position from a function button, such as the My button on a Somfy
-  /// remote. `verified` is never set, since the write is only queued here.
+  /// remote. The result is published when the write has been sent and answered (see run()).
   /// @param device_id Target device ID (hex string, case-insensitive).
   /// @param position Percent open as Home Assistant counts it, "0" (closed) to "100" (open).
-  /// @return Structured result describing whether the write was queued.
+  /// @return The result known at the call: failed when nothing was queued, else awaiting the device's answer.
   ManagementActionResult set_favorite_position(const std::string &device_id, const std::string &position);
 
   /// @brief Queue the clearing of a cover's favorite position, so that its function button no longer moves it.
   ///
-  /// The write carries STORED_POSITION_CLEARED in place of a position. `verified` is never set, since the write is only
-  /// queued here.
+  /// The write carries STORED_POSITION_CLEARED in place of a position. The result is published when the write has been
+  /// sent and answered (see run()).
   /// \todo Experimental: confirmed on a Somfy Sunea io awning only; no other motor is known to take the value.
   /// @param device_id Target device ID (hex string, case-insensitive).
-  /// @return Structured result describing whether the write was queued.
+  /// @return The result known at the call: failed when nothing was queued, else awaiting the device's answer.
   ManagementActionResult clear_favorite_position(const std::string &device_id);
 
   /// @brief Move a registered cover device to fully open at elevated priority.
@@ -258,16 +269,33 @@ class ManagementActions {
   /// not a permanent per-device button) because it can override legitimate environmental
   /// protection. Queues the command onto the hub's normal cover-command dispatch path
   /// (IOHomeControlComponent::queue_device_command()), which already owns capability gating,
-  /// poll tracking, and backoff — this method does not talk to the radio directly. The result
-  /// therefore only confirms that the command was queued; the actual movement outcome arrives
-  /// later via the device's normal cover-state/polling pipeline, so `verified` is always false.
+  /// poll tracking, and backoff — this method does not talk to the radio directly. The result is published when the
+  /// command has been sent and the device has answered (see run()): `success` says the device took it, a refusal
+  /// carries the device's result code. A device that took it may still be held back by its own protection; the actual
+  /// movement arrives later via the device's normal cover-state/polling pipeline.
   /// @note The elevated-priority mechanism (see EXECUTE_ACEI_FORCE_OPEN in proto_commands.cpp) is
   ///       confirmed on real hardware to move an unlocked device to fully open. It does not lift
   ///       the rain protection of a VELUX INTEGRA CVP 060090 window (result code 9, issue #272);
   ///       whether it gets past a wind lock is unconfirmed.
   /// @param device_id Target device ID (hex string, case-insensitive).
-  /// @return Structured result describing whether the command was queued.
+  /// @return The result known at the call: failed when nothing was queued, else awaiting the device's answer.
   ManagementActionResult force_open_device(const std::string &device_id);
+
+  /// @brief Open a window with a rain sensor in rain the way its own remote does (ADR 0154).
+  ///
+  /// Safety-sensitive: it asks the window to lift its rain protection for RAIN_OVERRIDE_DURATION_S seconds and moves it
+  /// to RAIN_OVERRIDE_OPEN_POSITION_PERCENT, the two commands of a VELUX KLR 200 remote after the user confirmed its
+  /// rain warning, with the remote's own values and no argument for either. Only a device with
+  /// device_feature::RAIN_OVERRIDE takes it; any other device is refused here and nothing is queued. Queues
+  /// CoverCommand::RAIN_OVERRIDE_OPEN onto the hub's normal cover-command dispatch (IOHomeControlComponent::
+  /// queue_device_command()), which sends the two exchanges and reads the status afterwards. The result is published
+  /// when the second exchange has ended, or the first has failed, and carries the window's answer to it (see run()):
+  /// a window that keeps its rain lock answers the allowance with a refusal and gets no move.
+  /// \todo Experimental: a window taking the commands from the hub, and closing again by itself after the time, is not
+  ///       confirmed with a capture (issue #272).
+  /// @param device_id Target device ID (hex string, case-insensitive).
+  /// @return The result known at the call: failed when nothing was queued, else awaiting the device's answer.
+  ManagementActionResult open_in_rain_device(const std::string &device_id);
 
   /// @brief Queue a 1W position for a controller identity.
   ///
@@ -429,19 +457,19 @@ class ManagementActions {
   ///
   /// `function` is one of `set_comfort_setpoint` / `set_operating_mode` / `set_presence` /
   /// `set_open_window_detection` / `set_derogated_setpoint` / `set_boost_duration` / `set_drying_duration` /
-  /// `set_central_heating_mode` / `set_eco_setback` (writes) or `read_paired_devices` /
+  /// `set_eco_setback` (writes) or `read_paired_devices` /
   /// `read_setpoint_block` / `read_window_open` (reads): "set_" or "read_" + the register's name (see
   /// heating_action_function_name()). `value` is parsed per function: a float in degrees Celsius (7.0-28.0) for
-  /// the setpoints, `auto|manual|prog|off` for `set_operating_mode`, `on|off` for `set_presence`,
-  /// `set_open_window_detection` and `set_central_heating_mode`, whole minutes for the two durations (sent with the
+  /// the setpoints, `auto|manual|prog|off` for `set_operating_mode`, `on|off` for `set_presence`
+  /// and `set_open_window_detection`, whole minutes for the two durations (sent with the
   /// maximum the device last reported, so refused until it has reported one), kelvin from 2.0 to 9.0 in steps of 0.5
   /// for `set_eco_setback`, ignored for the reads. A malformed value is reported, never coerced.
   ///
   /// `set_programme_day` is the one function named after the programme rather than a register: its value is a day and
   /// its comfort periods (`thu 07:00-08:00`), and it writes the day's record to register 0x011E and reads the day
-  /// back there, on an Atlantic Divali only (run_programme_day_(), ADR 0153, ADR 0154, ADR 0155). `read_programme`
+  /// back there, on an Atlantic Divali only (run_programme_day_(), ADR 0156, ADR 0157, ADR 0158). `read_programme`
   /// reads the whole programme, the eco setback and the comfort setpoint of an Atlantic Divali, writes nothing, and
-  /// reports them in the result's `programme` field as JSON (run_programme_read_(), ADR 0156); its value is ignored.
+  /// reports them in the result's `programme` field as JSON (run_programme_read_(), ADR 0159); its value is ignored.
   ///
   /// The retired names `power_on`, `set_temperature`, `set_mode`, `set_derogation`, `midnight_sync` and
   /// `window_open` still work until June 2027 (ADR 0109); a call that uses one logs a warning and ends its
@@ -472,8 +500,31 @@ class ManagementActions {
   ManagementActionResult dispatch_(const std::string &name, const ManagementArgs &args);
 
   /// Publish a result: one structured log line per line of `result.message` (see log_multiline_result() in
-  /// log_helpers.h), then the ACTION_RESULT event through HubEvents when a listener wants it. Called only by run().
+  /// log_helpers.h), then the ACTION_RESULT event through HubEvents when a listener wants it. Called only by run()
+  /// and complete_queued_().
   void publish_result_(const ManagementActionResult &result);
+
+  /// @brief The result of an action that queued its command: remember it until the operation reports (ADR 0155).
+  /// @param result The result so far: the action and device set, the outcome not known yet.
+  /// @param ticket The ticket of the queued operation (never 0).
+  /// @param subject What the action does, for the message of the final result ("force open").
+  /// @return @p result with its message saying the command is queued and ManagementActionResult::awaiting_ticket set;
+  ///         run() does not publish it.
+  ManagementActionResult awaiting_(ManagementActionResult result, uint32_t ticket, const std::string &subject);
+
+  /// @brief Finish the result of a queued action from its operation's report and publish it, once.
+  ///
+  /// The one place that turns a CoverOperationReport into success, verified, result code and message. A report whose
+  /// ticket no action awaits (an entity's command) is ignored.
+  /// @param report How the queued operation ended.
+  void complete_queued_(const CoverOperationReport &report);
+
+  /// The result of a queued action that waits for its operation's report.
+  struct AwaitedResult {
+    ManagementActionResult result;  ///< The result so far (ManagementActionResult::awaiting_ticket is its key).
+    std::string subject;            ///< What the action does; starts the final message.
+  };
+  std::vector<AwaitedResult> awaited_;  ///< Queued actions whose operation has not reported yet, oldest first.
 
   /// Fill table_: one row per action, in the order the actions are offered.
   void build_table_();
@@ -491,7 +542,7 @@ class ManagementActions {
   void run_heating_function_(const IoDevice &dev, DeviceRegister fn, float encoded_value,
                              ManagementActionResult &result);
 
-  /// @brief Run `set_programme_day` on a device and fill `result` with the outcome (ADR 0153, ADR 0154).
+  /// @brief Run `set_programme_day` on a device and fill `result` with the outcome (ADR 0156, ADR 0157).
   ///
   /// The value is read first (parse_programme_day()), so a malformed day is refused before any device check; then the
   /// device must be a register heater that is not a towel dryer, and HeaterController::write_programme_day() reads,
@@ -501,7 +552,7 @@ class ManagementActions {
   /// @param result Carries the device ID in; success, verified and message out.
   void run_programme_day_(const IoDevice &dev, const std::string &value, ManagementActionResult &result);
 
-  /// @brief Run `read_programme` on a device and fill `result` with the outcome (ADR 0156).
+  /// @brief Run `read_programme` on a device and fill `result` with the outcome (ADR 0159).
   ///
   /// The device must be a register heater that is not a towel dryer; HeaterController::read_programme() then reads the
   /// model name, the seven days, the eco setback and the comfort setpoint. `success` is true only when all were read,

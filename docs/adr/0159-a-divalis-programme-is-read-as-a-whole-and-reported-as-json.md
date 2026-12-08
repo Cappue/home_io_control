@@ -1,20 +1,20 @@
-# ADR 0156: A Divali's programme is read as a whole and reported as JSON
+# ADR 0159: A Divali's programme is read as a whole and reported as JSON
 
-<!-- doxygen-label: adr0156 -->
+<!-- doxygen-label: adr0159 -->
 
 **Status:** Accepted · **Recorded:** 2026-12
 
 ## Context
 
-[ADR 0153](0153-a-divalis-programme-and-eco-setback-are-written-and-read-back.md) and
-[ADR 0155](0155-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md) write one day of a Divali's
+[ADR 0156](0156-a-divalis-programme-and-eco-setback-are-written-and-read-back.md) and
+[ADR 0158](0158-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md) write one day of a Divali's
 programme and read that day back, but only to check the write. `set_programme_day` never reads the programme as a
 whole. A home automation that drives a Divali in PROG cannot show the programme the radiator runs. The action-result
 event carries only a human-readable `message`, which a listener would have to parse.
 
 The vendor bridge reads the programme day by day, as `0C 60 01 1E <day>`, and the radiator answers with that day's
-7-byte record ([ADR 0155](0155-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md)). The eco
-setback is register `0x0104` ([ADR 0153](0153-a-divalis-programme-and-eco-setback-are-written-and-read-back.md)). The
+7-byte record ([ADR 0158](0158-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md)). The eco
+setback is register `0x0104` ([ADR 0156](0156-a-divalis-programme-and-eco-setback-are-written-and-read-back.md)). The
 comfort setpoint is register `0x0103`. Outside the comfort periods the radiator heats at the comfort setpoint minus
 the setback.
 
