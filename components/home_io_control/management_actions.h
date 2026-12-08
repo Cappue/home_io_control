@@ -105,6 +105,8 @@ struct ManagementActionsHub {
       write_heating_register_verified;
   /// Write one day of a Divali's weekly programme and read it back (HeaterController::write_programme_day()).
   std::function<VerifiedWriteResult(const std::string &device_id, const ProgrammeDay &day)> write_programme_day;
+  /// Read a Divali's whole programme, eco setback and comfort setpoint (HeaterController::read_programme()).
+  std::function<ProgrammeReadResult(const std::string &device_id)> read_programme;
   /// Pair a device the YAML declares, with no discovery (the hub holds busy and stamps the attempt).
   std::function<DeclaredPairingResult(const std::string &device_id)> pair_declared_device;
   /// Pull the key from a controller (NODE_ID_SIZE bytes), with no discovery.
@@ -437,7 +439,9 @@ class ManagementActions {
   ///
   /// `set_programme_day` is the one function named after the programme rather than a register: its value is a day and
   /// its comfort periods (`thu 07:00-08:00`), and it writes the day's record to register 0x011E and reads the day
-  /// back there, on an Atlantic Divali only (run_programme_day_(), ADR 0153, ADR 0154, ADR 0155).
+  /// back there, on an Atlantic Divali only (run_programme_day_(), ADR 0153, ADR 0154, ADR 0155). `read_programme`
+  /// reads the whole programme, the eco setback and the comfort setpoint of an Atlantic Divali, writes nothing, and
+  /// reports them in the result's `programme` field as JSON (run_programme_read_(), ADR 0156); its value is ignored.
   ///
   /// The retired names `power_on`, `set_temperature`, `set_mode`, `set_derogation`, `midnight_sync` and
   /// `window_open` still work until June 2027 (ADR 0109); a call that uses one logs a warning and ends its
@@ -496,6 +500,15 @@ class ManagementActions {
   /// @param value The value argument: a day and its comfort periods.
   /// @param result Carries the device ID in; success, verified and message out.
   void run_programme_day_(const IoDevice &dev, const std::string &value, ManagementActionResult &result);
+
+  /// @brief Run `read_programme` on a device and fill `result` with the outcome (ADR 0156).
+  ///
+  /// The device must be a register heater that is not a towel dryer; HeaterController::read_programme() then reads the
+  /// model name, the seven days, the eco setback and the comfort setpoint. `success` is true only when all were read,
+  /// and then `programme` holds them as JSON (programme_reading_json()). `verified` stays false: nothing was written.
+  /// @param dev The resolved target device.
+  /// @param result Carries the device ID in; success, message and programme out.
+  void run_programme_read_(const IoDevice &dev, ManagementActionResult &result);
 
   /// @brief Shared preamble for every management action: validate the hub and device ID,
   /// then resolve the target device (see resolve_management_device()).

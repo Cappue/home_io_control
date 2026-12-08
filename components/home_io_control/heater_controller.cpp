@@ -1398,20 +1398,20 @@ bool HeaterController::read_register_back_(const std::string &device_id, uint8_t
   return true;
 }
 
-std::optional<std::string> HeaterController::programme_write_refusal_(const std::string &device_id) {
+std::optional<std::string> HeaterController::programme_refusal_(const std::string &device_id, const char *consequence) {
   const IoDevice *dev = this->registry_.get(device_id);
   if (dev == nullptr || !*this->initialized_)
     return "device is not known to the hub";
   if (!device_uses_heating_registers(dev->type, dev->subtype))
     return "device is commanded with heating levels, not private registers";
   if (dev->model == DeviceModel::TOWEL_DRYER)
-    return "a towel dryer keeps its programme in another layout; nothing was written";
+    return std::string("a towel dryer keeps its programme in another layout; ") + consequence;
 
-  // The layout is the Divali's: any other heater is read, never written.
+  // The layout is the Divali's: any other heater has its model name read, nothing more.
   IoFrame name_reply;
   if (!this->read_private_register(device_id, HEATING_REGISTER_HIGH_BYTE, HEATING_REGISTER_MODEL_NAME, "model_name",
                                    name_reply, EXCHANGE_RETRY_COUNT))
-    return "device did not answer the read of its model name; nothing was written";
+    return std::string("device did not answer the read of its model name; ") + consequence;
   const std::string model =
       name_reply.data_len > PRIVATE_REGISTER_VALUE_OFFSET
           ? decisions::format_heater_model_name(name_reply.data + PRIVATE_REGISTER_VALUE_OFFSET,
@@ -1419,15 +1419,67 @@ std::optional<std::string> HeaterController::programme_write_refusal_(const std:
           : std::string();
   if (!is_divali_model_name(model)) {
     return "the programme layout is known on an Atlantic Divali only, and the device reports model \"" + model +
-           "\"; nothing was written";
+           "\"; " + consequence;
   }
   return std::nullopt;
+}
+
+std::optional<float> HeaterController::read_register_value_(const std::string &device_id, DeviceRegister fn) {
+  uint8_t register_high = 0;
+  uint8_t register_low = 0;
+  if (!device_register_bytes(fn, register_high, register_low) || register_high != HEATING_REGISTER_HIGH_BYTE ||
+      !device_register_is_readable(fn))
+    return std::nullopt;
+  std::vector<uint8_t> bytes;
+  if (!this->read_register_back_(device_id, register_low, device_register_name(fn), bytes))
+    return std::nullopt;
+  return decode_register_value(fn, bytes);
+}
+
+ProgrammeReadResult HeaterController::read_programme(const std::string &device_id) {
+  ProgrammeReadResult result;
+  if (std::optional<std::string> refusal = this->programme_refusal_(device_id, "nothing was read")) {
+    result.message = std::move(*refusal);
+    return result;
+  }
+  // Each day is named in its read, as a vendor bridge reads it (ADR 0155).
+  for (uint8_t day = 0; day < PROGRAMME_DAY_COUNT; day++) {
+    std::vector<uint8_t> value;
+    if (!this->read_register_back_(device_id, PROGRAMME_RECORD_REGISTER, "programme", value, day)) {
+      result.message = std::string("device did not answer the read of ") + programme_day_name(day) + "'s programme";
+      return result;
+    }
+    std::string layout_error;
+    const std::optional<std::array<uint8_t, PROGRAMME_RECORD_SIZE>> record =
+        programme_day_record(value, day, layout_error);
+    if (!record) {
+      result.message = layout_error;
+      return result;
+    }
+    result.reading.days[day] = decode_programme_day(*record);
+  }
+  const std::optional<float> setback = this->read_register_value_(device_id, DeviceRegister::ECO_SETBACK);
+  if (!setback) {
+    result.message = "the read of eco_setback got no value";
+    return result;
+  }
+  const std::optional<float> comfort = this->read_register_value_(device_id, DeviceRegister::COMFORT_SETPOINT);
+  if (!comfort) {
+    result.message = "the read of comfort_setpoint got no value";
+    return result;
+  }
+  result.reading.eco_setback_k = *setback;
+  result.reading.comfort_setpoint_c = *comfort;
+  result.read = true;
+  result.message = "programme read: " + format_programme_reading(result.reading);
+  ESP_LOGI(detail::TAG, "Device %s: %s", device_id.c_str(), result.message.c_str());
+  return result;
 }
 
 VerifiedWriteResult HeaterController::write_programme_day(const std::string &device_id, const ProgrammeDay &day) {
   if (day.day >= PROGRAMME_DAY_COUNT)
     return refused_write("no such day of the week");
-  if (std::optional<std::string> refusal = this->programme_write_refusal_(device_id))
+  if (std::optional<std::string> refusal = this->programme_refusal_(device_id, "nothing was written"))
     return refused_write(std::move(*refusal));
 
   // The day is read first, as a vendor bridge reads it (ADR 0155): an answer that is not the day's record means the

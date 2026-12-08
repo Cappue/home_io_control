@@ -869,6 +869,7 @@ write (confirmed on an AGILIA IO). `verified` is `false` for every function exce
 `set_programme_day`: an acknowledged write means the heater took the frame, and the climate entity reads the
 register back to show the result. Those two functions read back what they write and set `verified` from the
 result; see [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback).
+`read_programme` writes nothing, so its `verified` is `false`; it reports the programme in the result's `programme` field.
 
 A function is named after the register it runs: `set_` plus the register's name for a register the
 action writes, `read_` plus the name for one it reads. The name is also the register's label in the
@@ -888,6 +889,7 @@ device log.
 | `set_eco_setback` | kelvin, `2.0`–`9.0` in steps of `0.5` | Sets the eco setback, how far below the comfort setpoint an eco period heats (register `0x0104`). Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
 | `set_programme_day` | a day and up to 3 comfort periods | Writes one day of an Atlantic Divali radiator's weekly programme. The day is written through register `0x011E` and kept in the day's own register, within `0x0131` to `0x0134`. Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
 | `read_window_open` | *(ignored)* | Reads the heater's window sensor (register `0x010E`) and reports `window open` or `window closed` in the result `message`. |
+| `read_programme` | *(ignored)* | Experimental. Reads an Atlantic Divali's weekly programme, eco setback and comfort setpoint, and reports them as JSON in the result's `programme` field. It writes nothing. See [Reading an Atlantic Divali's programme](#reading-an-atlantic-divalis-programme). |
 | `read_setpoint_block` | *(ignored)* | Reads register `0x0130` (the comfort/eco/auto setpoint block). The payload is a `0x60` **read**; the device's clock register is `0x010F`, which the hub writes only for a heater with `sync_clock: true` (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)). Provided for protocol exploration; the ACK payload is logged at DEBUG. |
 
 ```yaml
@@ -1003,6 +1005,67 @@ data:
 
 The evidence for both writes is in
 [ADR 0153](../adr/0153-a-divalis-programme-and-eco-setback-are-written-and-read-back.md), [ADR 0154](../adr/0154-a-divalis-programme-day-is-written-through-register-0x011e.md) and [ADR 0155](../adr/0155-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md).
+
+### Reading an Atlantic Divali's programme
+
+`read_programme` reads an Atlantic Divali radiator's whole weekly programme, its eco setback and its comfort
+setpoint. It is experimental and writes nothing: `verified` is always `false`. The value is ignored, and the
+function name is matched in any case, ignoring surrounding spaces. The action sends ten reads, one exchange
+each, in this order:
+
+1. The model name, register `0x0119`.
+2. Monday to Sunday, through register `0x011E`. Each day is named in its read, `0C 60 01 1E <day>`, with `<day>`
+   `00` for Monday to `06` for Sunday. This is the read that `set_programme_day` makes of a day before it
+   writes it. Each answer must be that day's 7-byte record.
+3. The eco setback, register `0x0104`.
+4. The comfort setpoint, register `0x0103`.
+
+It stops at the first read that fails, and then reports no programme at all. Before anything is sent, it refuses:
+
+- `device is not a climate device`
+- `device is commanded with heating levels, not private registers`
+- `a towel dryer keeps its programme in another layout; nothing was read`
+
+After the read of the model name, it refuses a device that is not an Atlantic Divali, with nothing read further:
+
+- `device did not answer the read of its model name; nothing was read`
+- `the programme layout is known on an Atlantic Divali only, and the device reports model "<name>"; nothing was read`
+
+During the reads, a failure ends the action with one of these messages:
+
+- `device did not answer the read of <day>'s programme`, with `<day>` from `mon` to `sun`
+- `the programme read for <day> holds N bytes instead of 7: not the Divali layout`
+- `the programme read for <day> answers another day's record: not the Divali layout`
+- `the read of eco_setback got no value`
+- `the read of comfort_setpoint got no value`
+
+`success` is `true` only when all ten reads succeeded. The result `message` then reads, for example:
+
+- `programme read: mon 04:00-06:00; tue; wed; thu; fri; sat; sun 09:00-10:00; eco_setback 3.5; comfort_setpoint 19.0`
+
+On success, the result event also carries a `programme` field. It is one JSON object, as a string. Each day, `mon`
+to `sun`, holds that day's comfort periods as `"HH:MM-HH:MM"` strings, in the order the record holds them. A day with
+no period has an empty array, and unused periods are left out. The periods are reported as the radiator holds them;
+they are not checked. The object then holds `eco_setback` in kelvin and `comfort_setpoint` in degrees Celsius, each
+a number with one decimal:
+
+```json
+{"mon":["04:00-06:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["09:00-10:00"],"eco_setback":3.5,"comfort_setpoint":19.0}
+```
+
+In Home Assistant, the `from_json` filter parses the field. For example,
+`{{ trigger.event.data.programme | from_json }}` in a template.
+
+```yaml
+action: esphome.hioc_heltec_v2_heating_control
+data:
+  device_id: "FEEB22"
+  function: read_programme
+  value: ""
+```
+
+The reasoning is in [ADR 0156](../adr/0156-a-divalis-programme-is-read-as-a-whole-and-reported-as-json.md). This
+read has not yet been run on hardware.
 
 ### Old function names
 

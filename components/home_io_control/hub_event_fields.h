@@ -39,6 +39,7 @@ inline constexpr const char *EVENT_FIELD_INDEX = "index";                       
 inline constexpr const char *EVENT_FIELD_RESPONSE_CMD = "response_cmd";          ///< A probe reply's command byte, hex.
 inline constexpr const char *EVENT_FIELD_RESPONSE_CMD_NAME = "response_cmd_name";  ///< Name of `response_cmd`.
 inline constexpr const char *EVENT_FIELD_RESPONSE_HEX = "response_hex";            ///< A probe reply's raw wire hex.
+inline constexpr const char *EVENT_FIELD_PROGRAMME = "programme";  ///< `read_programme`: the programme read, as JSON.
 
 // === Field names of the remote-press event ===
 
@@ -91,6 +92,8 @@ inline std::map<std::string, std::string> build_action_result_data(const Managem
   }
   if (!result.response_hex.empty())
     data[EVENT_FIELD_RESPONSE_HEX] = result.response_hex;
+  if (!result.programme.empty())
+    data[EVENT_FIELD_PROGRAMME] = result.programme;
   return data;
 }
 

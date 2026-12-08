@@ -98,6 +98,16 @@ std::string format_slot(uint8_t slot) {
 
 bool is_used(const ProgrammePeriod &period) { return period.end != 0; }
 
+/// Room for a value with one decimal: a register of tenths holds at most 6553.5, and the buffer leaves room beyond.
+constexpr size_t TENTHS_TEXT_SIZE = 16;
+
+/// One decimal, as the registers hold tenths: `3.5`, `19.0`. A JSON number as well.
+std::string format_tenths(float value) {
+  char text[TENTHS_TEXT_SIZE];
+  snprintf(text, sizeof(text), "%.1f", static_cast<double>(value));
+  return text;
+}
+
 }  // namespace
 
 std::optional<ProgrammeDay> parse_programme_day(std::string_view text, std::string &error) {
@@ -202,13 +212,50 @@ std::vector<uint8_t> encode_programme_day_write(const ProgrammeDay &day) {
   return payload;
 }
 
+ProgrammeDay decode_programme_day(const std::array<uint8_t, PROGRAMME_RECORD_SIZE> &record) {
+  ProgrammeDay day;
+  day.day = record[0];
+  for (size_t i = 0; i < day.periods.size(); i++) {
+    day.periods[i].start = record[1 + (2 * i)];
+    day.periods[i].end = record[2 + (2 * i)];
+  }
+  return day;
+}
+
+const char *programme_day_name(uint8_t day) { return day < PROGRAMME_DAY_COUNT ? DAY_NAMES[day] : "?"; }
+
 std::string format_programme_day(const ProgrammeDay &day) {
-  std::string text = day.day < PROGRAMME_DAY_COUNT ? DAY_NAMES[day.day] : "?";
+  std::string text = programme_day_name(day.day);
   for (const ProgrammePeriod &period : day.periods) {
     if (is_used(period))
       text += " " + format_slot(period.start) + "-" + format_slot(period.end);
   }
   return text;
+}
+
+std::string format_programme_reading(const ProgrammeReading &reading) {
+  std::string text;
+  for (const ProgrammeDay &day : reading.days)
+    text += format_programme_day(day) + "; ";
+  return text + "eco_setback " + format_tenths(reading.eco_setback_k) + "; comfort_setpoint " +
+         format_tenths(reading.comfort_setpoint_c);
+}
+
+std::string programme_reading_json(const ProgrammeReading &reading) {
+  std::string json = "{";
+  for (uint8_t day = 0; day < PROGRAMME_DAY_COUNT; day++) {
+    json += std::string("\"") + DAY_NAMES[day] + "\":[";
+    bool first = true;
+    for (const ProgrammePeriod &period : reading.days[day].periods) {
+      if (!is_used(period))
+        continue;
+      json += std::string(first ? "" : ",") + "\"" + format_slot(period.start) + "-" + format_slot(period.end) + "\"";
+      first = false;
+    }
+    json += "],";
+  }
+  return json + "\"eco_setback\":" + format_tenths(reading.eco_setback_k) +
+         ",\"comfort_setpoint\":" + format_tenths(reading.comfort_setpoint_c) + "}";
 }
 
 bool is_divali_model_name(std::string_view model_name) {

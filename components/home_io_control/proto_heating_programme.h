@@ -2,7 +2,8 @@
 
 /// @file proto_heating_programme.h
 /// @brief The weekly programme of an Atlantic Divali radiator: a day's record, read and written through register
-/// 0x011E, and the text the `heating_control` function `set_programme_day` takes (ADR 0153, ADR 0154, ADR 0155).
+/// 0x011E, the text the `heating_control` function `set_programme_day` takes and what `read_programme` reports
+/// (ADR 0153, ADR 0154, ADR 0155, ADR 0156).
 /// @ingroup hioc_protocol
 ///
 /// A day holds up to three comfort periods. Each is a start and an end, counted in half hours from midnight; outside
@@ -33,6 +34,10 @@ namespace home_io_control {
 /// @brief The `heating_control` function that writes one day of the programme. It is named after the programme,
 /// not after one register: a day lives in one of four registers.
 constexpr const char *PROGRAMME_DAY_FUNCTION = "set_programme_day";
+
+/// @brief The `heating_control` function that reads the whole programme, with the eco setback and the comfort
+/// setpoint, and writes nothing (ADR 0156). Its value is ignored.
+constexpr const char *PROGRAMME_READ_FUNCTION = "read_programme";
 
 /// @brief The register of the heater family a day's record is written to and read from. A write sends the record and
 /// the radiator keeps it for the day its first byte names (ADR 0154). A read names the day in a one-byte parameter,
@@ -85,6 +90,20 @@ struct VerifiedWriteResult {
   std::string message;  ///< Why nothing was written, what the device refused, or what the last read-back showed.
 };
 
+/// @brief A Divali's programme as a read finds it (`read_programme`, ADR 0156).
+struct ProgrammeReading {
+  std::array<ProgrammeDay, PROGRAMME_DAY_COUNT> days{};  ///< Monday to Sunday, as their records hold them.
+  float eco_setback_k{0.0F};       ///< Register 0x0104: how far below the comfort setpoint an eco period heats.
+  float comfort_setpoint_c{0.0F};  ///< Register 0x0103: the temperature a comfort period heats to.
+};
+
+/// @brief What a read of the programme found, for the action's result.
+struct ProgrammeReadResult {
+  bool read{false};          ///< The seven days, the eco setback and the comfort setpoint were all read.
+  std::string message;       ///< What was read; or why nothing was read, or which read got no answer.
+  ProgrammeReading reading;  ///< Meaningful only when `read` is true.
+};
+
 /// @brief Read the value of `set_programme_day`: a day, then its comfort periods.
 /// @details The day is `mon`, `tue`, `wed`, `thu`, `fri`, `sat` or `sun`, in any case. Each period is
 ///          `HH:MM-HH:MM`, on the hour or the half hour, from 00:00 to 24:00; periods are separated by spaces or
@@ -117,8 +136,32 @@ std::optional<std::array<uint8_t, PROGRAMME_RECORD_SIZE>> programme_day_record(s
 /// @return The payload.
 std::vector<uint8_t> encode_programme_day_write(const ProgrammeDay &day);
 
+/// @brief The day a record holds, as the radiator keeps it.
+/// @details The periods are taken in the record's order, unchecked: what a read shows is what the radiator holds. A
+///          period that ends at 0 is unused.
+/// @param record A day's seven bytes (programme_day_record()).
+/// @return The day.
+ProgrammeDay decode_programme_day(const std::array<uint8_t, PROGRAMME_RECORD_SIZE> &record);
+
+/// @param day 0 Monday to 6 Sunday.
+/// @return `mon` to `sun`, as the action names a day; `?` for any other byte.
+const char *programme_day_name(uint8_t day);
+
 /// @return The day as the action's messages show it: `thu 07:00-08:00 12:00-13:30`, or `thu` with no comfort period.
 std::string format_programme_day(const ProgrammeDay &day);
+
+/// @return The reading as the action's message shows it: the seven days separated by `; `, then
+///         `eco_setback 3.5; comfort_setpoint 19.0`.
+std::string format_programme_reading(const ProgrammeReading &reading);
+
+/// @brief The reading as the `programme` field of the action's result event: one JSON object.
+/// @details A key per day, `mon` to `sun`, holding its comfort periods as `HH:MM-HH:MM` strings in the record's order
+///          (an empty array for a day with none); then `eco_setback` in kelvin and `comfort_setpoint` in degrees
+///          Celsius, each with one decimal. For example
+///          `{"mon":["05:00-09:00","17:00-23:00"],"tue":[],...,"eco_setback":3.5,"comfort_setpoint":19.0}`.
+/// @param reading A complete reading.
+/// @return The JSON text.
+std::string programme_reading_json(const ProgrammeReading &reading);
 
 /// @param model_name The heater's model name (register 0x0119), as format_heater_model_name() renders it.
 /// @return true for an Atlantic Divali ("Divali H", "Divali V"), whose programme layout this file describes.

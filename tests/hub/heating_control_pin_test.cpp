@@ -737,3 +737,125 @@ TEST(HeatingControlPin, AProgrammeWriteTheDeviceRefusesIsReportedWithItsCodeAndN
   ASSERT_EQ(run.payloads.size(), 3u) << "the model, the day, then one write: a refusal is not sent again";
   EXPECT_EQ(run.payloads[2], register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD));
 }
+
+// === The whole programme read, nothing written (ADR 0156) ===
+
+namespace {
+
+constexpr uint8_t COMFORT_SETPOINT_REGISTER = 0x03;
+
+/// The Bureau's week as read on 2026-12-08: Monday 04:00-06:00, Sunday 09:00-10:00, the other days empty.
+std::vector<std::vector<uint8_t>> week_records() {
+  std::vector<std::vector<uint8_t>> records;
+  for (uint8_t day = 0; day < 7; day++)
+    records.push_back({day, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+  records[0] = MONDAY_EARLY_RECORD;
+  records[6] = {0x06, 0x12, 0x14, 0x00, 0x00, 0x00, 0x00};
+  return records;
+}
+
+/// The answers to a whole read: the model, the seven days, an eco setback of 3.5 K and a comfort setpoint of 19.0 °C.
+std::vector<std::vector<uint8_t>> whole_read_replies() {
+  std::vector<std::vector<uint8_t>> replies = {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)};
+  for (const std::vector<uint8_t> &record : week_records())
+    replies.push_back(register_reply(GET, RECORD_REGISTER, record));
+  replies.push_back(register_reply(GET, ECO_SETBACK_REGISTER, {0x23, 0x00}));
+  replies.push_back(register_reply(GET, COMFORT_SETPOINT_REGISTER, {0xBE, 0x00}));
+  return replies;
+}
+
+/// True when no frame of the run writes a register.
+bool writes_nothing(const VerifiedRun &run) {
+  for (const std::vector<uint8_t> &payload : run.payloads) {
+    if (payload.size() > 1 && payload[1] == SET)
+      return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+TEST(HeatingControlPin, TheProgrammeIsReadDayByDayThenTheSetbackAndTheComfortSetpointAndNothingIsWritten) {
+  const VerifiedRun run = run_with_replies("read_programme", "", whole_read_replies());
+  EXPECT_TRUE(run.result.success) << run.result.message;
+  EXPECT_FALSE(run.result.verified) << "a read writes nothing to verify";
+  EXPECT_EQ(run.result.message, "programme read: mon 04:00-06:00; tue; wed; thu; fri; sat; sun 09:00-10:00; "
+                                "eco_setback 3.5; comfort_setpoint 19.0");
+  EXPECT_EQ(run.result.programme,
+            R"({"mon":["04:00-06:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["09:00-10:00"],)"
+            R"("eco_setback":3.5,"comfort_setpoint":19.0})");
+  ASSERT_EQ(run.payloads.size(), 10u) << "the model, seven days, the setback and the comfort setpoint";
+  EXPECT_EQ(run.payloads[0], register_reply(GET, MODEL_NAME_REGISTER)) << "the model is read first";
+  for (uint8_t day = 0; day < 7; day++)
+    EXPECT_EQ(run.payloads[1 + day], register_reply(GET, RECORD_REGISTER, {day})) << "each day named in its read";
+  EXPECT_EQ(run.payloads[8], register_reply(GET, ECO_SETBACK_REGISTER));
+  EXPECT_EQ(run.payloads[9], register_reply(GET, COMFORT_SETPOINT_REGISTER));
+  EXPECT_TRUE(writes_nothing(run));
+}
+
+TEST(HeatingControlPin, AProgrammeReadIgnoresItsValueAndTakesTheFunctionNameInAnyCase) {
+  const VerifiedRun run = run_with_replies("  Read_Programme ", "anything", whole_read_replies());
+  EXPECT_TRUE(run.result.success) << run.result.message;
+  EXPECT_FALSE(run.result.programme.empty());
+}
+
+TEST(HeatingControlPin, AProgrammeReadStopsAtTheFirstSilentReadAndNamesIt) {
+  std::vector<std::vector<uint8_t>> replies = {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)};
+  const std::vector<std::vector<uint8_t>> records = week_records();
+  replies.push_back(register_reply(GET, RECORD_REGISTER, records[0]));
+  replies.push_back(register_reply(GET, RECORD_REGISTER, records[1]));
+  const VerifiedRun silent_day = run_with_replies("read_programme", "", replies);
+  EXPECT_FALSE(silent_day.result.success);
+  EXPECT_EQ(silent_day.result.message, "device did not answer the read of wed's programme");
+  EXPECT_TRUE(silent_day.result.programme.empty()) << "a partial programme is never reported";
+  EXPECT_TRUE(writes_nothing(silent_day));
+
+  std::vector<std::vector<uint8_t>> no_setback = whole_read_replies();
+  no_setback.resize(8);
+  const VerifiedRun silent_setback = run_with_replies("read_programme", "", no_setback);
+  EXPECT_FALSE(silent_setback.result.success);
+  EXPECT_EQ(silent_setback.result.message, "the read of eco_setback got no value");
+  EXPECT_TRUE(silent_setback.result.programme.empty());
+
+  std::vector<std::vector<uint8_t>> no_comfort = whole_read_replies();
+  no_comfort.resize(9);
+  const VerifiedRun silent_comfort = run_with_replies("read_programme", "", no_comfort);
+  EXPECT_FALSE(silent_comfort.result.success);
+  EXPECT_EQ(silent_comfort.result.message, "the read of comfort_setpoint got no value");
+}
+
+TEST(HeatingControlPin, AProgrammeReadAnsweredWithAnotherDaysRecordStopsThereWithNoProgramme) {
+  std::vector<std::vector<uint8_t>> replies = whole_read_replies();
+  replies[2] = register_reply(GET, RECORD_REGISTER, {0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+  const VerifiedRun run = run_with_replies("read_programme", "", replies);
+  EXPECT_FALSE(run.result.success);
+  EXPECT_EQ(run.result.message, "the programme read for tue answers another day's record: not the Divali layout");
+  EXPECT_TRUE(run.result.programme.empty());
+  EXPECT_EQ(run.payloads.size(), 3u) << "the read stops at the record that is not Tuesday's";
+}
+
+TEST(HeatingControlPin, AProgrammeReadOnAnotherDeviceOrModelIsRefusedAndNothingIsRead) {
+  struct Case {
+    Rig rig;
+    const char *message;
+  };
+  for (const Case &c : {
+           Case{Rig::SHUTTER, "device is not a climate device"},
+           Case{Rig::LEVELS, "device is commanded with heating levels, not private registers"},
+           Case{Rig::TOWEL_DRYER, "a towel dryer keeps its programme in another layout; nothing was read"},
+       }) {
+    const VerifiedRun run = run_with_replies("read_programme", "", {}, c.rig);
+    EXPECT_FALSE(run.result.success) << c.message;
+    EXPECT_EQ(run.result.message, c.message);
+    EXPECT_TRUE(run.payloads.empty()) << c.message;
+  }
+
+  const std::vector<uint8_t> adelis = {'A', 'D', 'E', 'L', 'I', 'S', ' ', '2', ' ', 'D', 'I', 'G', 'I', 'T'};
+  const VerifiedRun other_model =
+      run_with_replies("read_programme", "", {register_reply(GET, MODEL_NAME_REGISTER, adelis)});
+  EXPECT_FALSE(other_model.result.success);
+  EXPECT_EQ(other_model.result.message,
+            "the programme layout is known on an Atlantic Divali only, and the device reports model \"ADELIS 2 "
+            "DIGIT\"; nothing was read");
+  EXPECT_EQ(other_model.payloads.size(), 1u) << "only the read of the model";
+}

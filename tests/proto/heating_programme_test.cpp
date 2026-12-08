@@ -1,6 +1,7 @@
 /// @file heating_programme_test.cpp
 /// @brief The weekly programme of an Atlantic Divali (proto_heating_programme.h): the text of `set_programme_day` and
-/// its refusals, a day's record, the record in the answer to a read of 0x011E, and the write payload.
+/// its refusals, a day's record, the record in the answer to a read of 0x011E, the write payload, and what
+/// `read_programme` reports.
 
 #include "proto_heating_programme.h"
 
@@ -152,6 +153,58 @@ TEST(HeatingProgrammeFormat, ADayReadsAsTheActionTakesIt) {
   EXPECT_EQ(format_programme_day(parsed("thu 12:00-13:30 07:00-08:00")), "thu 07:00-08:00 12:00-13:30");
   EXPECT_EQ(format_programme_day(parsed("sun 22:00-24:00")), "sun 22:00-24:00");
   EXPECT_EQ(format_programme_day(parsed("wed")), "wed");
+}
+
+// === What a read of the programme reports (ADR 0156) ===
+
+namespace {
+
+/// The Bureau's programme as read on 2026-12-08: Monday 04:00-06:00, Sunday 09:00-10:00, the other days empty; an eco
+/// setback of 3.5 K and a comfort setpoint of 19.0 °C.
+ProgrammeReading bureau_reading() {
+  ProgrammeReading reading;
+  for (uint8_t day = 0; day < PROGRAMME_DAY_COUNT; day++)
+    reading.days[day].day = day;
+  reading.days[0] = decode_programme_day(record_of(MONDAY_READ, 0));
+  reading.days[6] = decode_programme_day(record_of(SUNDAY_READ, 6));
+  reading.eco_setback_k = 3.5F;
+  reading.comfort_setpoint_c = 19.0F;
+  return reading;
+}
+
+}  // namespace
+
+TEST(HeatingProgrammeRead, ARecordDecodesToTheDayItsBytesHold) {
+  EXPECT_EQ(decode_programme_day(record_of(MONDAY_READ, 0)), parsed("mon 04:00-06:00"));
+  EXPECT_EQ(decode_programme_day(record_of(SATURDAY_READ, 5)), parsed("sat"));
+  EXPECT_EQ(decode_programme_day(Record{0x01, 0x15, 0x17, 0x1A, 0x20, 0x00, 0x00}),
+            parsed("tue 10:30-11:30 13:00-16:00"));
+  EXPECT_EQ(decode_programme_day(Record{0x04, 0x0A, 0x2E, 0x00, 0x00, 0x2A, 0x30}).periods[2],
+            (ProgrammePeriod{0x2A, 0x30}))
+      << "the periods stay in the record's order, unchecked";
+}
+
+TEST(HeatingProgrammeRead, EachDayHasTheNameTheActionGivesIt) {
+  EXPECT_STREQ(programme_day_name(0), "mon");
+  EXPECT_STREQ(programme_day_name(6), "sun");
+  EXPECT_STREQ(programme_day_name(PROGRAMME_DAY_COUNT), "?");
+}
+
+TEST(HeatingProgrammeRead, TheMessageListsTheDaysThenTheSetbackAndTheComfortSetpoint) {
+  EXPECT_EQ(format_programme_reading(bureau_reading()),
+            "mon 04:00-06:00; tue; wed; thu; fri; sat; sun 09:00-10:00; eco_setback 3.5; comfort_setpoint 19.0");
+}
+
+TEST(HeatingProgrammeRead, TheProgrammeFieldIsOneJsonObject) {
+  EXPECT_EQ(programme_reading_json(bureau_reading()),
+            R"({"mon":["04:00-06:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["09:00-10:00"],)"
+            R"("eco_setback":3.5,"comfort_setpoint":19.0})");
+
+  ProgrammeReading full = bureau_reading();
+  full.days[2] = parsed("wed 05:00-09:00 12:00-13:30 17:00-24:00");
+  EXPECT_NE(programme_reading_json(full).find(R"("wed":["05:00-09:00","12:00-13:30","17:00-24:00"])"),
+            std::string::npos)
+      << "three periods, comma-separated";
 }
 
 TEST(HeatingProgrammeModel, OnlyADivaliHasThisLayout) {

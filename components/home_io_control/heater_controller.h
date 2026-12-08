@@ -401,6 +401,16 @@ class HeaterController {
   /// @return VERIFIED only when a read-back of the day is the record written.
   VerifiedWriteResult write_programme_day(const std::string &device_id, const ProgrammeDay &day);
 
+  /// @brief Read an Atlantic Divali's whole programme, its eco setback and its comfort setpoint, writing nothing
+  /// (ADR 0156).
+  /// @details The gates of write_programme_day() first, the model name read included; then the seven days from
+  ///          register 0x011E, each named in its read (`0C 60 01 1E <day>`) and refused when the answer is not its
+  ///          record (programme_day_record()), then the eco setback (0x0104) and the comfort setpoint (0x0103). The
+  ///          read stops at the first that gets no answer or no value, and the message names it.
+  /// @param device_id Target device ID.
+  /// @return `read` true with the whole reading; otherwise why nothing was read, or which read failed.
+  ProgrammeReadResult read_programme(const std::string &device_id);
+
   /// @brief Write a register through send_heating_command() and read it back until the read-back shows the value
   /// (the eco setback, ADR 0153).
   /// @details A write that is not acknowledged, or whose read-back is silent or shows another value, is sent again:
@@ -549,12 +559,20 @@ class HeaterController {
   bool read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
                            std::vector<uint8_t> &value, std::optional<uint8_t> parameter = std::nullopt);
 
-  /// @brief The gates a programme write passes before the programme is read (ADR 0153): a device of the hub
-  /// that is a register heater and not a towel dryer, and that reports a Divali model name (register 0x0119, read
-  /// here).
+  /// @brief The gates a programme write or read passes before the programme is read (ADR 0153, ADR 0156): a device
+  /// of the hub that is a register heater and not a towel dryer, and that reports a Divali model name (register
+  /// 0x0119, read here).
   /// @param device_id Target device ID.
-  /// @return Why nothing may be written; nullopt when the write may go on.
-  std::optional<std::string> programme_write_refusal_(const std::string &device_id);
+  /// @param consequence What a refusal means, ending the messages that need it: "nothing was written" or "nothing
+  ///                    was read".
+  /// @return Why the programme may not be written or read; nullopt when the caller may go on.
+  std::optional<std::string> programme_refusal_(const std::string &device_id, const char *consequence);
+
+  /// @brief Read one register of the heater family and decode its value (the eco setback, the comfort setpoint).
+  /// @param device_id Target device ID.
+  /// @param fn A readable register with a value of one number.
+  /// @return The value; nullopt when the read got no answer or no value.
+  std::optional<float> read_register_value_(const std::string &device_id, DeviceRegister fn);
 
   /// @brief Remember an answered register read as the device's last reply.
   /// @details The reply before it becomes the one the judge compares with; a proven register's latest bytes are kept

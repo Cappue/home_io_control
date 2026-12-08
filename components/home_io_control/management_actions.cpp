@@ -560,15 +560,17 @@ ManagementActionResult ManagementActions::force_open_device(const std::string &d
   return result;
 }
 
-/// @brief Why a device's programme cannot be written, before anything is sent; nullptr when it may be.
-static const char *programme_device_refusal(const IoDevice &dev) {
+/// @brief Why a device's programme cannot be written or read, before anything is sent; empty when it may be.
+/// @param consequence What the refusal means, ending the message that needs it: "nothing was written" or "nothing was
+///                    read".
+static std::string programme_device_refusal(const IoDevice &dev, const char *consequence) {
   if (!device_supports_climate_control(dev.type, dev.subtype))
     return "device is not a climate device";
   if (!device_uses_heating_registers(dev.type, dev.subtype))
     return "device is commanded with heating levels, not private registers";
   if (dev.model == DeviceModel::TOWEL_DRYER)
-    return "a towel dryer keeps its programme in another layout; nothing was written";
-  return nullptr;
+    return std::string("a towel dryer keeps its programme in another layout; ") + consequence;
+  return {};
 }
 
 /// @brief Report a verified write's outcome (HeaterController::write_programme_day(),
@@ -591,9 +593,14 @@ ManagementActionResult ManagementActions::heating_control(const std::string &dev
   if (dev == nullptr)
     return result;
 
-  // The programme is not one register: its function has its own path (ADR 0153).
-  if (normalize_lower_argument(function) == PROGRAMME_DAY_FUNCTION) {
+  // The programme is not one register: its functions have their own paths (ADR 0153, ADR 0156).
+  const std::string function_name = normalize_lower_argument(function);
+  if (function_name == PROGRAMME_DAY_FUNCTION) {
     this->run_programme_day_(*dev, value, result);
+    return result;
+  }
+  if (function_name == PROGRAMME_READ_FUNCTION) {
+    this->run_programme_read_(*dev, result);
     return result;
   }
 
@@ -710,14 +717,27 @@ void ManagementActions::run_programme_day_(const IoDevice &dev, const std::strin
     result.message = parse_error;
     return;
   }
-  if (const char *refusal = programme_device_refusal(dev)) {
-    result.message = refusal;
+  if (std::string refusal = programme_device_refusal(dev, "nothing was written"); !refusal.empty()) {
+    result.message = std::move(refusal);
     return;
   }
   // Dereferenced here, where the check above is in sight: the optional check does not follow it into a lambda.
   const ProgrammeDay &wanted = *day;
   const VerifiedWriteResult write = this->call_hub_([&] { return hub_.write_programme_day(result.device_id, wanted); });
   apply_verified_write(write, result);
+}
+
+void ManagementActions::run_programme_read_(const IoDevice &dev, ManagementActionResult &result) {
+  if (std::string refusal = programme_device_refusal(dev, "nothing was read"); !refusal.empty()) {
+    result.message = std::move(refusal);
+    return;
+  }
+  const ProgrammeReadResult read = this->call_hub_([&] { return hub_.read_programme(result.device_id); });
+  result.success = read.read;
+  result.message = read.message;
+  // A read writes nothing, so nothing is verified; the programme goes out only when every part of it was read.
+  if (read.read)
+    result.programme = programme_reading_json(read.reading);
 }
 
 ManagementActionResult ManagementActions::oneway_set_position(const std::string &controller_id,
