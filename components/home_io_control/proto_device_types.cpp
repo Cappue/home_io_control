@@ -202,9 +202,11 @@ constexpr DeviceTypeInfo DEVICE_TYPE_TABLE[] = {
     // heater's, so the heating payloads must not be sent to them: no climate class. Both keep their
     // values in a data object and are never sent a status read (issue #244, issue #281).
     {DeviceType::HEAT_PUMP, 1, NO_MODEL, "heat pump (Atlantic)", CAP_NONE, STANDALONE_NAME,
-     device_feature::HEAT_PUMP_ENERGY | device_feature::HEAT_PUMP_OUTDOOR_TEMPERATURE | device_feature::NO_STATUS_READ},
+     device_feature::HEAT_PUMP_ENERGY | device_feature::HEAT_PUMP_OUTDOOR_TEMPERATURE |
+         device_feature::ATLANTIC_TEMPERATURES | device_feature::NO_STATUS_READ},
     {DeviceType::HEAT_PUMP, 2, NO_MODEL, "boiler (Atlantic)", CAP_NONE, STANDALONE_NAME,
-     device_feature::BOILER_TEMPERATURES | device_feature::BOILER_ENERGY | device_feature::NO_STATUS_READ},
+     device_feature::ATLANTIC_TEMPERATURES | device_feature::BOILER_TEMPERATURES | device_feature::BOILER_ENERGY |
+         device_feature::NO_STATUS_READ},
 
     {DeviceType::INTRUSION_ALARM, 0, NO_MODEL, "intrusion_alarm", DeviceCapabilityClass::SENSOR, YAML_SELECTABLE,
      NO_FEATURES},
@@ -269,14 +271,15 @@ constexpr DeviceTypeInfo DEVICE_TYPE_TABLE[] = {
     // #202), so it is a model row: the YAML declares it (`io_model: towel_dryer`). It has no window
     // sensor and no open-window detection, and its own heating profile (proto_heating_profiles.cpp).
     // A mixed unit also reports whether its central-heating mode is on (CENTRAL_HEATING_MODE); the YAML asks
-    // for the reading, since the model is the same for the electric unit. A presence sensor (ROOM_OCCUPANCY) and a
-    // weather display (WEATHER_DISPLAY, a Thermor Allure 3 G, issue #285) are offered on every dryer, opt-in: one
-    // without them answers empty or with the previous reply and shows no state. Every register heater of this type
+    // for the reading, since the model is the same for the electric unit. A presence sensor (ROOM_OCCUPANCY), room
+    // sensors for light, humidity and temperature (ROOM_SENSORS) and a weather display (WEATHER_DISPLAY, a Thermor
+    // Allure 3 G, issue #285) are offered on every dryer, opt-in: one without them answers empty, with the previous
+    // reply or with a fixed pattern and shows no state. Every register heater of this type
     // offers HEATER_CLOCK, opt-in too: a heater that does not answer a read of the clock is never written.
     {DeviceType::ELECTRICAL_HEATER, 1, DeviceModel::TOWEL_DRYER, "towel_dryer", CAP_CLIMATE, SUBTYPE_PLATFORM,
      device_feature::CENTRAL_HEATING_MODE | device_feature::ENERGY_METER | device_feature::RUN_TIMERS |
-         device_feature::REPORTS_HEATING_LEVEL | device_feature::ROOM_OCCUPANCY | device_feature::WEATHER_DISPLAY |
-         device_feature::HEATER_CLOCK},
+         device_feature::REPORTS_HEATING_LEVEL | device_feature::ROOM_OCCUPANCY | device_feature::ROOM_SENSORS |
+         device_feature::WEATHER_DISPLAY | device_feature::HEATER_CLOCK},
     // A heater with a night light (a Sauter Hekla, issue #222) reports the same 52/1 as well: everything the
     // radiator has (its heating profile), plus the light's registers, which the NIGHT_LIGHT capability adds to the
     // poll.

@@ -38,6 +38,15 @@ constexpr DeviceRegister RUN_REMAINING_REGISTERS[] = {DeviceRegister::BOOST_REMA
 constexpr RegisterPart DURATION_LIMIT_PART{
     .first = 1, .length = 1, .codec = ValueCodec::BOUNDED_BYTE, .max_value = VALUE_BYTE_MAX};
 
+/// The three values of a towel dryer's room sensors, slices of DeviceRegister::ROOM_SENSORS. A 16-bit word has no
+/// bound of its own, so the light level reads up to the word's top.
+constexpr RegisterPart ROOM_LIGHT_PART{
+    .first = HEATING_ROOM_SENSORS_LIGHT_INDEX, .length = 2, .codec = ValueCodec::BOUNDED_U16, .max_value = UINT16_MAX};
+constexpr RegisterPart ROOM_HUMIDITY_PART{
+    .first = HEATING_ROOM_SENSORS_HUMIDITY_INDEX, .length = 2, .codec = ValueCodec::TENTHS_U16};
+constexpr RegisterPart ROOM_TEMPERATURE_PART{
+    .first = HEATING_ROOM_SENSORS_TEMPERATURE_INDEX, .length = 2, .codec = ValueCodec::TENTHS_S16_LE};
+
 /// Low byte of a 16-bit main parameter.
 constexpr uint16_t STATUS_VALUE_LOW_BYTE_MASK = 0xFF;
 
@@ -51,12 +60,29 @@ std::optional<float> battery_low_of(const IoDevice &dev);
 const char *battery_state_value_name(uint8_t value);
 const char *boiler_heating_mode_name(uint8_t value);
 std::optional<uint8_t> boiler_heating_mode_code(std::string_view name);
+const char *boiler_heating_period_name(uint8_t value);
+const char *boiler_hot_water_mode_name(uint8_t value);
+std::optional<uint8_t> boiler_hot_water_mode_code(std::string_view name);
 
-/// The readings a boiler's heating-mode write changes: the target it heats to now follows the mode.
-constexpr DeviceReading BOILER_MODE_WRITE_CHANGES[] = {DeviceReading::BOILER_HEATING_TARGET};
+/// The readings a boiler's heating-mode write changes: the period it heats in and the target of that period.
+constexpr DeviceReading BOILER_MODE_WRITE_CHANGES[] = {
+    DeviceReading::ATLANTIC_HEATING_TARGET, DeviceReading::BOILER_HEATING_PERIOD, DeviceReading::BOILER_HEATING};
+
+/// The readings a write of a boiler zone's heating on or off changes: off is the mode stop, and on brings the mode
+/// back.
+constexpr DeviceReading BOILER_HEATING_ON_OFF_WRITE_CHANGES[] = {
+    DeviceReading::BOILER_HEATING_MODE, DeviceReading::ATLANTIC_HEATING_TARGET, DeviceReading::BOILER_HEATING_PERIOD};
 
 /// The readings a write of one of a boiler's hot-water targets changes: the target in force follows them.
-constexpr DeviceReading BOILER_HOT_WATER_WRITE_CHANGES[] = {DeviceReading::BOILER_HOT_WATER_TARGET};
+constexpr DeviceReading BOILER_HOT_WATER_WRITE_CHANGES[] = {DeviceReading::ATLANTIC_HOT_WATER_TARGET};
+
+/// The readings a write of a boiler's hot-water mode changes: the target in force, and hot water goes off in stop.
+constexpr DeviceReading BOILER_HOT_WATER_MODE_WRITE_CHANGES[] = {DeviceReading::ATLANTIC_HOT_WATER_TARGET,
+                                                                 DeviceReading::BOILER_HOT_WATER};
+
+/// The readings a write of a boiler's hot water on or off changes: off is the mode stop, and on brings the mode back.
+constexpr DeviceReading BOILER_HOT_WATER_ON_OFF_WRITE_CHANGES[] = {DeviceReading::ATLANTIC_HOT_WATER_TARGET,
+                                                                   DeviceReading::BOILER_HOT_WATER_MODE};
 
 /// The readings a water heater's mode write changes (ValueWrite::changes): the heater chooses its own target in
 /// automatic mode and holds its manual one otherwise, so the target is read right after the mode is written.
@@ -141,6 +167,23 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .reading = DeviceReading::ROOM_OCCUPANCY,
      .poll = ReadingPoll::WHEN_ASKED,
      .feature = DeviceFeature::ROOM_OCCUPANCY},
+    // A towel dryer's room sensors (issues #263 and #285): three slices of one register, so one read feeds them
+    // all. A dryer without the sensors answers a pattern that the register refuses as a whole.
+    {.name = "room_humidity",
+     .source = RegisterSource{.fn = DeviceRegister::ROOM_SENSORS, .part = ROOM_HUMIDITY_PART},
+     .reading = DeviceReading::ROOM_HUMIDITY,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::ROOM_SENSORS},
+    {.name = "room_sensor_temperature",
+     .source = RegisterSource{.fn = DeviceRegister::ROOM_SENSORS, .part = ROOM_TEMPERATURE_PART},
+     .reading = DeviceReading::ROOM_SENSOR_TEMPERATURE,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::ROOM_SENSORS},
+    {.name = "room_light_level",
+     .source = RegisterSource{.fn = DeviceRegister::ROOM_SENSORS, .part = ROOM_LIGHT_PART},
+     .reading = DeviceReading::ROOM_LIGHT_LEVEL,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::ROOM_SENSORS},
     // A towel dryer's weather display (issue #285): the icon and the forecast minimum and maximum. Each is written on
     // its own through its row and read back as the dryer holds it; the icon is named, a code of either half of a pair
     // reads as the pair's name.
@@ -534,35 +577,43 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .poll = ReadingPoll::WHEN_ASKED,
      .feature = DeviceFeature::HEAT_PUMP_OUTDOOR_TEMPERATURE,
      .stale = ReadingStale::DROP},
-    // An Atlantic boiler's temperatures (issue #281): one entry of its data object each, the marker byte and then
-    // signed tenths of a degree (`80 00 B8` is 18.4), or one whole degree for the hot-water target (`80 41` is 65).
-    // The two the appliance measures or aims at now are dropped after repeated misses; the three it is set to are
-    // what it last reported and are kept.
-    // \todo The corpus holds the reads of the zone temperature and the hot-water target only; the comfort, eco and
-    // heating target reads rest on the owner's reports in issue #281 until a capture of each is added.
-    {.name = "boiler_zone_temperature",
-     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
+    // The temperatures an Atlantic heat pump and an Atlantic boiler share (capability ATLANTIC_TEMPERATURES), one
+    // entry of the data object each: the marker byte and then signed tenths of a degree (`80 00 B8` is 18.4), or one
+    // whole degree for the hot-water target (`80 41` is 65). On the heat pump 0x00F0 holds the active target of each
+    // zone and the room thermostats write the room temperature to 0x018A and 0x018B (issue #244); on the boiler
+    // 0x00F0 and 0x0189 are per-zone tables and zone 1 is read at their first entries 0x00F1 and 0x018A (issue #281);
+    // the hot-water target is 0x0104 on both. Each appliance reads through its own recipe (data_object_recipe()). The
+    // two the appliance measures or aims at now are dropped after repeated misses; the hot-water target is what it
+    // last reported and is kept. Experimental on a heat pump (the \todo of ATLANTIC_TEMPERATURES): the hub has not
+    // read these entries from one yet.
+    {.name = "atlantic_zone_temperature",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP,
                                 .offset = 0x018A,
                                 .first = 0,
                                 .length = 3,
                                 .codec = ValueCodec::MARKED_TENTHS_S16_BE,
-                                .max_value = 0},
-     .reading = DeviceReading::BOILER_ZONE_TEMPERATURE,
+                                .max_value = 0,
+                                .recipe_override = RecipeOverride{.feature = DeviceFeature::BOILER_TEMPERATURES,
+                                                                  .recipe = TRANSFER_RECIPE_ATLANTIC_BOILER}},
+     .reading = DeviceReading::ATLANTIC_ZONE_TEMPERATURE,
      .poll = ReadingPoll::WHEN_ASKED,
-     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .feature = DeviceFeature::ATLANTIC_TEMPERATURES,
      .stale = ReadingStale::DROP},
-    {.name = "boiler_heating_target",
-     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
+    {.name = "atlantic_heating_target",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP,
                                 .offset = 0x00F1,
                                 .first = 0,
                                 .length = 3,
                                 .codec = ValueCodec::MARKED_TENTHS_S16_BE,
                                 .max_value = 0,
+                                .range = ValueRange{BOILER_HEATING_TARGET_MIN_C, BOILER_HEATING_TARGET_MAX_C},
                                 // A boiler reports 0.0 while its heating is stopped: no target, not 0 degrees.
-                                .range = ValueRange{BOILER_HEATING_TARGET_MIN_C, BOILER_HEATING_TARGET_MAX_C}},
-     .reading = DeviceReading::BOILER_HEATING_TARGET,
+                                .none_value = 0.0F,
+                                .recipe_override = RecipeOverride{.feature = DeviceFeature::BOILER_TEMPERATURES,
+                                                                  .recipe = TRANSFER_RECIPE_ATLANTIC_BOILER}},
+     .reading = DeviceReading::ATLANTIC_HEATING_TARGET,
      .poll = ReadingPoll::WHEN_ASKED,
-     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .feature = DeviceFeature::ATLANTIC_TEMPERATURES,
      .stale = ReadingStale::DROP},
     {.name = "boiler_comfort_target",
      .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
@@ -588,22 +639,24 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .feature = DeviceFeature::BOILER_TEMPERATURES,
      .stale = ReadingStale::KEEP,
      .write = ValueWrite{.target = TransferEntryWrite{TRANSFER_WRITE_BOILER_ECO_TARGET}}},
-    {.name = "boiler_hot_water_target",
-     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
+    {.name = "atlantic_hot_water_target",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP,
                                 .offset = 0x0104,
                                 .first = 0,
                                 .length = 2,
                                 .codec = ValueCodec::MARKED_BYTE,
-                                .max_value = 0},
-     .reading = DeviceReading::BOILER_HOT_WATER_TARGET,
+                                .max_value = 0,
+                                // A boiler reports 0 while its hot water is stopped: no target, not 0 degrees.
+                                .none_value = 0.0F,
+                                .recipe_override = RecipeOverride{.feature = DeviceFeature::BOILER_TEMPERATURES,
+                                                                  .recipe = TRANSFER_RECIPE_ATLANTIC_BOILER}},
+     .reading = DeviceReading::ATLANTIC_HOT_WATER_TARGET,
      .poll = ReadingPoll::WHEN_ASKED,
-     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .feature = DeviceFeature::ATLANTIC_TEMPERATURES,
      .stale = ReadingStale::KEEP},
     // The three settings of the boiler that its owner wrote and read back (issue #281), each a row of its own so the
     // entity that writes it shows what the boiler answered: the mode of zone 1 (`80 02` is eco) and the hot-water
     // comfort and eco targets (`80 41` is 65, `80 37` is 55).
-    // \todo No read of 0x002F, 0x0101 or 0x0102 from the hub is in the corpus yet: the form of the mode rests on the
-    // owner's table of the object (two bytes) and the forms of the targets on his reads of both.
     {.name = "boiler_heating_mode",
      .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
                                 .offset = 0x002F,
@@ -680,6 +733,90 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .poll = ReadingPoll::WHEN_ASKED,
      .feature = DeviceFeature::BOILER_ENERGY,
      .stale = ReadingStale::KEEP},
+    // The period that zone 1 heats in now, the entry of 0x0062 (`80 02` is eco), and the boiler's error code (`80 00
+    // 00` is none), in the corpus as `atlantic_naia_probe_read_object_period_and_error_sx1276`.
+    {.name = "boiler_heating_period",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
+                                .offset = 0x0063,
+                                .first = 0,
+                                .length = 2,
+                                .codec = ValueCodec::MARKED_BYTE,
+                                .max_value = 0},
+     .reading = DeviceReading::BOILER_HEATING_PERIOD,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .value_name = boiler_heating_period_name,
+     .stale = ReadingStale::KEEP},
+    {.name = "boiler_error_code",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
+                                .offset = 0x02DA,
+                                .first = 0,
+                                .length = 3,
+                                .codec = ValueCodec::MARKED_U16_BE,
+                                .max_value = 0},
+     .reading = DeviceReading::BOILER_ERROR_CODE,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .stale = ReadingStale::DROP},
+    // The boiler's hot-water settings: its mode (`80 03` is internal scheduling), whether hot water is on (`80 01`) and
+    // its boost (`80 00` is off). The corpus holds their reads
+    // (`atlantic_naia_probe_read_object_hot_water_settings_sx1276`) and a write of hot water off
+    // (`atlantic_naia_exchange_write_hot_water_sx1276`).
+    {.name = "boiler_hot_water_mode",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
+                                .offset = 0x005C,
+                                .first = 0,
+                                .length = 2,
+                                .codec = ValueCodec::MARKED_BYTE,
+                                .max_value = 0},
+     .reading = DeviceReading::BOILER_HOT_WATER_MODE,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .value_name = boiler_hot_water_mode_name,
+     .value_for_name = boiler_hot_water_mode_code,
+     .stale = ReadingStale::KEEP,
+     .write = ValueWrite{.target = TransferEntryWrite{TRANSFER_WRITE_BOILER_HOT_WATER_MODE},
+                         .changes = BOILER_HOT_WATER_MODE_WRITE_CHANGES}},
+    {.name = "boiler_hot_water",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
+                                .offset = 0x01DD,
+                                .first = 0,
+                                .length = 2,
+                                .codec = ValueCodec::MARKED_BINARY,
+                                .max_value = 0},
+     .reading = DeviceReading::BOILER_HOT_WATER,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .stale = ReadingStale::KEEP,
+     .write = ValueWrite{.target = TransferEntryWrite{TRANSFER_WRITE_BOILER_HOT_WATER},
+                         .changes = BOILER_HOT_WATER_ON_OFF_WRITE_CHANGES}},
+    {.name = "boiler_hot_water_boost",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
+                                .offset = 0x013D,
+                                .first = 0,
+                                .length = 2,
+                                .codec = ValueCodec::MARKED_BINARY,
+                                .max_value = 0},
+     .reading = DeviceReading::BOILER_HOT_WATER_BOOST,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .stale = ReadingStale::KEEP,
+     .write = ValueWrite{.target = TransferEntryWrite{TRANSFER_WRITE_BOILER_HOT_WATER_BOOST}}},
+    // Whether zone 1 heats, the entry of 0x01BB (`80 01` is on). A write of it is in the corpus as
+    // `atlantic_naia_exchange_write_heating_sx1276`.
+    {.name = "boiler_heating",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
+                                .offset = 0x01BC,
+                                .first = 0,
+                                .length = 2,
+                                .codec = ValueCodec::MARKED_BINARY,
+                                .max_value = 0},
+     .reading = DeviceReading::BOILER_HEATING,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .stale = ReadingStale::KEEP,
+     .write = ValueWrite{.target = TransferEntryWrite{TRANSFER_WRITE_BOILER_HEATING},
+                         .changes = BOILER_HEATING_ON_OFF_WRITE_CHANGES}},
 };
 
 /// The rows every lookup walks: DEVICE_READINGS, or the rows of a ScopedReadingTable.
@@ -760,6 +897,50 @@ std::optional<uint8_t> boiler_heating_mode_code(std::string_view name) {
   return std::nullopt;
 }
 
+/// @brief The name of each period that a boiler zone reports. Any other value reads as BOILER_HEATING_MODE_OTHER.
+const char *boiler_heating_period_name(uint8_t value) {
+  switch (static_cast<BoilerHeatingPeriod>(value)) {
+    case BoilerHeatingPeriod::STOP:
+      return "stop";
+    case BoilerHeatingPeriod::COMFORT:
+      return "comfort";
+    case BoilerHeatingPeriod::ECO:
+      return "eco";
+    case BoilerHeatingPeriod::DEROGATION:
+      return "derogation";
+  }
+  return BOILER_HEATING_MODE_OTHER;
+}
+
+/// @brief The name of each hot-water mode that the hub offers. Any other value reads as BOILER_HEATING_MODE_OTHER.
+const char *boiler_hot_water_mode_name(uint8_t value) {
+  switch (static_cast<BoilerHotWaterMode>(value)) {
+    case BoilerHotWaterMode::COMFORT:
+      return "comfort";
+    case BoilerHotWaterMode::ECO:
+      return "eco";
+    case BoilerHotWaterMode::INTERNAL_SCHEDULING:
+      return "scheduling";
+    case BoilerHotWaterMode::STOP:
+      return "stop";
+  }
+  return BOILER_HEATING_MODE_OTHER;
+}
+
+/// @brief The hot-water mode that a name writes: the inverse of boiler_hot_water_mode_name() for the four modes that
+///        the hub offers. BOILER_HEATING_MODE_OTHER writes nothing.
+std::optional<uint8_t> boiler_hot_water_mode_code(std::string_view name) {
+  for (const BoilerHotWaterMode mode : {BoilerHotWaterMode::COMFORT, BoilerHotWaterMode::ECO,
+                                        BoilerHotWaterMode::INTERNAL_SCHEDULING, BoilerHotWaterMode::STOP}) {
+    if (name == boiler_hot_water_mode_name(static_cast<uint8_t>(mode)))
+      return static_cast<uint8_t>(mode);
+  }
+  return std::nullopt;
+}
+
+static_assert(static_cast<uint16_t>(BoilerHotWaterMode::ECO) == BOILER_HOT_WATER_MODE_MAX,
+              "the write entry of the hot-water mode takes every value up to the highest mode");
+
 static_assert(static_cast<uint16_t>(BoilerHeatingMode::STOP) == BOILER_HEATING_MODE_MAX,
               "the write entry of the heating mode takes every value up to the highest mode");
 
@@ -814,7 +995,8 @@ ReadingValueKind reading_value_kind(const DeviceReadingRow &row) {
   if (row.value_name != nullptr)
     return ReadingValueKind::NAMED;
   const ValueCodec codec = reading_codec(row);
-  return codec == ValueCodec::BINARY || codec == ValueCodec::ANY_NONZERO || codec == ValueCodec::FLAG_FIRST_OF_PAIR
+  return codec == ValueCodec::BINARY || codec == ValueCodec::ANY_NONZERO || codec == ValueCodec::FLAG_FIRST_OF_PAIR ||
+                 codec == ValueCodec::MARKED_BINARY
              ? ReadingValueKind::FLAG
              : ReadingValueKind::NUMBER;
 }
@@ -891,7 +1073,8 @@ std::optional<float> decode_data_object_reading(const DataObjectSource &source, 
     return std::nullopt;
   const std::optional<float> value =
       decode_value(source.codec, data.subspan(source.first, source.length), source.max_value);
-  // A value outside the reading's range is the device's way of saying it has none (a stopped boiler's 0.0 target).
+  if (value && source.none_value && *value == *source.none_value)
+    return NAN;
   if (value && source.range && (!(*value >= source.range->min) || !(*value <= source.range->max)))
     return std::nullopt;
   return value;
@@ -1048,6 +1231,12 @@ bool reading_is_from_status_reply(const DeviceReadingRow &row) {
   return std::holds_alternative<StatusMainParameterSource>(row.source) ||
          std::holds_alternative<StatusFunctionalParameterSource>(row.source) ||
          std::holds_alternative<StatusBatterySource>(row.source);
+}
+
+uint8_t data_object_recipe(const DataObjectSource &source, const IoDevice &dev) {
+  return source.recipe_override.has_value() && has_feature(dev.features, source.recipe_override->feature)
+             ? source.recipe_override->recipe
+             : source.recipe;
 }
 
 bool device_can_have_reading(const IoDevice &dev, const DeviceReadingRow &row) {
@@ -1428,6 +1617,9 @@ ScopedReadingTable::ScopedReadingTable(std::span<const DeviceReadingRow> rows) :
 ScopedReadingTable::~ScopedReadingTable() { active_table = previous_; }
 
 bool store_register_reply(IoDevice &dev, DeviceRegister fn, std::span<const uint8_t> value_bytes) {
+  // A device that has the register's name but none of its values answers a pattern, which gives every reading no value.
+  if (register_reply_is_no_value(fn, value_bytes))
+    return false;
   bool stored = false;
   for_each_register_reading(fn, [&](const DeviceReadingRow &row, const RegisterSource &source) {
     if (const std::optional<float> value = decode_register_source(source, value_bytes)) {

@@ -427,6 +427,26 @@ static void decode_1w_velux_private_open(const IoFrame &frame, OneWayFrameInfo &
   read_1w_sequence(frame, info);
 }
 
+/// @brief Read a Situo Variation wheel step (see ONEWAY_DIM_STEP_PARAM_LEN) out of an ACTIVATE_MODE frame.
+///
+/// Only the captured layout matches: the exact length and a direction byte of ONEWAY_DIM_STEP_UP or
+/// ONEWAY_DIM_STEP_DOWN. The step moves a light by a relative amount, so the main bytes become those of an EXECUTE
+/// that keeps the current position (POS_UNKNOWN): no target is predicted, and the read after the press shows the
+/// new level. The frame carries the rolling sequence of the remote's other frames, which tells two steps apart.
+static void decode_1w_dim_step(const IoFrame &frame, OneWayFrameInfo &info) {
+  if (frame.cmd != CMD_ACTIVATE_MODE || frame.data_len != ONEWAY_DIM_STEP_PARAM_LEN + ONEWAY_TRAILER_SIZE)
+    return;
+  const uint8_t direction = frame.data[ONEWAY_DIM_STEP_DIRECTION_OFFSET];
+  if (direction != ONEWAY_DIM_STEP_UP && direction != ONEWAY_DIM_STEP_DOWN)
+    return;
+  info.main0 = POS_UNKNOWN;
+  info.main1 = 0;
+  // The step byte counts from 0 (one click), so the intent names detents: step 00 reads "DIM UP 1".
+  snprintf(info.intent, sizeof(info.intent), "DIM %s %u", direction == ONEWAY_DIM_STEP_UP ? "UP" : "DOWN",
+           static_cast<unsigned>(frame.data[ONEWAY_DIM_STEP_OFFSET]) + 1);
+  read_1w_sequence(frame, info);
+}
+
 /// @brief One layout of a report a remote sends by itself (see OneWayReport).
 struct OneWayReportLayout {
   uint8_t cmd;                     ///< Command byte.
@@ -484,6 +504,7 @@ OneWayFrameInfo decode_1w_frame(const IoFrame &frame) {
   if (frame.cmd == CMD_EXECUTE && frame.data_len >= ONEWAY_EXECUTE_MIN_DATA_LEN + ONEWAY_TRAILER_SIZE)
     read_1w_sequence(frame, info);
 
+  decode_1w_dim_step(frame, info);
   decode_1w_mode_switch(frame, info);
   decode_1w_velux_private_open(frame, info);
   decode_1w_report(frame, info);
@@ -660,6 +681,28 @@ bool decode_limitation_status(const IoFrame &f, LimitationStatus &out) {
   out.value_raw = read_u16_be(f.data + 1);
   out.originator = f.data[3];
   out.time_raw = f.data[4];
+  return true;
+}
+
+bool decode_limitation_entry(const IoFrame &f, LimitationEntry &out) {
+  constexpr uint8_t originator_offset = 5;  // after the status byte and two 2-byte values
+  constexpr uint8_t time_offset = 6;
+  if (f.cmd != CMD_LIMITATION_STATUS_RESP || f.data_len != LIMITATION_ENTRY_RESP_DATA_SIZE)
+    return false;
+  out.status_byte = f.data[0];
+  out.value_raw = read_u16_be(f.data + 1);
+  out.unknown_raw = read_u16_be(f.data + 3);
+  out.originator = f.data[originator_offset];
+  out.time_raw = f.data[time_offset];
+  return true;
+}
+
+bool decode_limitation_entry_request(const IoFrame &f, uint8_t &selector, uint8_t &parameter_id) {
+  if (f.cmd != CMD_LIMITATION_STATUS_REQ || f.data_len != LIMITATION_REQ_DATA_SIZE ||
+      !is_limitation_entry_selector(f.data[0]))
+    return false;
+  selector = f.data[0];
+  parameter_id = f.data[1];
   return true;
 }
 

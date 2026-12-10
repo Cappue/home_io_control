@@ -193,8 +193,9 @@ bool create_execute_stop_at_priority(IoFrame &f, const uint8_t *own, const uint8
 /// A real Somfy TaHoma Switch sends this to a Sunea io screen it owns, with the data byte 2 and then 4 (corpus
 /// `somfy_awning_exchange_priority_level_sx1276`, issue #27). A Somfy awning and a Somfy dimmer
 /// with no lock active answer it with `FE 05` at every level (corpus `somfy_awning_probe_priority_level_sx1262`,
-/// `somfy_izymo_dimmer_probe_priority_level_sx1262`); no CMD_PRIORITY_LEVEL_RESP has been captured, so what it carries
-/// is not known and nothing decodes it.
+/// `somfy_izymo_dimmer_probe_priority_level_sx1262`). A motor locked by its A/M switch answers the level it refuses
+/// commands at with a CMD_PRIORITY_LEVEL_RESP (PR #268); what that reply's data bytes mean is not known and nothing
+/// decodes them.
 /// Framed like the other addressed one-frame requests.
 /// @param f Output frame.
 /// @param own Controller's 3-byte node ID.
@@ -318,8 +319,9 @@ static constexpr uint8_t RAIN_OVERRIDE_OPEN_POSITION_PERCENT = 50;
 /// (corpus `velux_klr200_exchange_rain_override_execute_pair`, issue #272); the field layout is the one the public
 /// VELUX KLF 200 API gives for a command. The remote follows it 50 ms later with the move to
 /// RAIN_OVERRIDE_OPEN_POSITION_PERCENT.
-/// \todo Experimental: a window taking this command from the hub, and closing again by itself after the time, is
-///       not confirmed with a capture (issue #272); the window's replies are not captured either.
+/// A VELUX INTEGRA CVP 060090 took the pair from the hub, opened to 50 % and closed again by itself after about
+/// 15 minutes (issue #272).
+/// \todo Experimental (ADR 0154) until a capture of the hub's pair and the window's replies is in the corpus.
 /// @param f IoFrame to populate.
 /// @param own Controller's 3-byte node ID (source address).
 /// @param dst Target device's 3-byte node ID (destination address).
@@ -398,13 +400,13 @@ bool create_private_function(IoFrame &f, const uint8_t *own, const uint8_t *dst,
 ///        typed `target_type` class — what a handheld cover remote does (`execute_broadcast: all`).
 /// @param fp1 Optional functional parameter 1, sent raw (`FPI1 = 0x80`, then the two value bytes, then
 ///        `FPI2 = 0x00`; the frame grows by two bytes and the MAC span with it). Empty (the default) sends the
-///        6-byte form with no functional parameters. A Somfy Situo io press carries FP1 = `0xD300` to the
-///        light class (issue #290), and a Somfy White LED Receiver io then switches instantly instead of fading.
+///        6-byte form with no functional parameters. A Somfy Situo io press ends with a frame to the light
+///        class that carries FP1 = `0xC800`; from this builder, with that value, a Somfy White LED Receiver io
+///        switches instantly instead of fading, and with `0xD300` it still fades (issue #290).
 ///        The layout and the MAC span (the command byte through FPI2) reproduce a Somfy remote's light-class
 ///        frames byte for byte, MAC included
 ///        (tests/corpus/captures/oneway/somfy_smoove_oneway_held_press_on_air.yaml).
-///        \todo Experimental: whether a frame from this builder makes that receiver switch instantly is
-///        unconfirmed on hardware (issue #290).
+///        \todo Experimental: the instant switch is confirmed on one receiver unit only (issue #290).
 /// @return true on success; false if `position > 100` or if crypto::create_1w_hmac() fails — no
 ///         partially-populated frame is left behind on failure.
 bool create_1w_execute_position(IoFrame &f, const uint8_t src[NODE_ID_SIZE], DeviceType target_type, uint8_t position,
@@ -765,6 +767,19 @@ bool create_status_mp_fp_read(IoFrame &f, const uint8_t *own, const uint8_t *dst
 /// @return true on success.
 bool create_limitation_status_read(IoFrame &f, const uint8_t *own, const uint8_t *dst, LimitationType type,
                                    bool low_power);
+
+/// Build the longer limitation read a VELUX KLR 200 remote sends to its window: an unauthenticated
+/// CMD_LIMITATION_STATUS_REQ (0x25) with data `{selector, 0x00, 0x00}`, byte for byte what the remote was heard
+/// sending (issue #272). Only the three selectors heard on the air are accepted (is_limitation_entry_selector()),
+/// so the builder cannot produce a limitation write. The window answers with LIMITATION_ENTRY_RESP_DATA_SIZE bytes
+/// (decode_limitation_entry()); whether it answers the hub's read at all is untested.
+/// @param f IoFrame to populate.
+/// @param own Controller's 3-byte node ID.
+/// @param dst Target device's 3-byte node ID.
+/// @param selector One of the LIMITATION_ENTRY_SELECTOR_HEARD_* bytes.
+/// @param low_power True if the target is a low-power / duty-cycled device (sets CTRL1_LOW_POWER).
+/// @return true on success, false (nothing built) for any other selector.
+bool create_limitation_entry_read(IoFrame &f, const uint8_t *own, const uint8_t *dst, uint8_t selector, bool low_power);
 
 /// Build a subscribe-to-event request (0x73) for the `subscribe_event` diagnostic probe. The payload
 /// is `01 <event hi> <event lo>`. This is the one builder here whose request changes state in the
