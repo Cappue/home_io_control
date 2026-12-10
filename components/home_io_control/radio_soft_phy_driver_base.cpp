@@ -29,6 +29,9 @@ static const char *const TAG = "home_io_control.soft_phy";
 namespace {
 
 #ifdef IOHOME_FRAME_LOG
+/// Tag of the capture aid's line, apart from the driver's own lines.
+constexpr const char *CAPTURE_TAG = "home_io_control.capture";
+
 /// Capture aid for one session: lists where an accepted frame paused between two characters, as
 /// `<cell>:<bits>`, cells counted from the frame's first byte with the CRC included. A pair is the
 /// `cell` and `count` that test::with_idle_bits() takes. Walks the raw stream the way
@@ -56,7 +59,7 @@ void log_uart_pauses(const uint8_t *raw, uint8_t raw_len, const UartProbeResult 
     }
     bit_pos += UART_CELL_BITS;
   }
-  frame_log_line(FrameLogLevel::DEBUG, TAG, "UART pauses cmd=0x%02X len=%u (cell:bits):%s",
+  frame_log_line(FrameLogLevel::DEBUG, CAPTURE_TAG, "UART pauses cmd=0x%02X len=%u (cell:bits):%s",
                  packet.data[FRAME_CMD_OFFSET], packet.len, used > 0 ? list : " none");
 }
 #endif
