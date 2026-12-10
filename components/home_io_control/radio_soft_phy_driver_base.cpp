@@ -28,6 +28,39 @@ static const char *const TAG = "home_io_control.soft_phy";
 
 namespace {
 
+#ifdef IOHOME_FRAME_LOG
+/// Capture aid for one session: lists where an accepted frame paused between two characters, as
+/// `<cell>:<bits>`, cells counted from the frame's first byte with the CRC included. A pair is the
+/// `cell` and `count` that test::with_idle_bits() takes. Walks the raw stream the way
+/// decode_uart_probe() does.
+void log_uart_pauses(const uint8_t *raw, uint8_t raw_len, const UartProbeResult &probe, const RadioRxPacket &packet) {
+  auto const bit_at = [raw](uint16_t pos) { return (raw[pos / 8] >> (7 - (pos % 8))) & 0x01; };
+  uint16_t const total_bits = (uint16_t) raw_len * 8;
+  uint16_t const cells = (uint16_t) probe.frame_start + probe.frame_len + FRAME_CRC_SIZE;
+  char list[128] = {0};
+  size_t used = 0;
+  uint16_t bit_pos = probe.bit_offset;
+  for (uint16_t cell = 0; cell < cells && bit_pos + UART_CELL_BITS <= total_bits; cell++) {
+    uint8_t idle = 0;
+    if (cell > 0) {
+      while (idle < UART_MAX_IDLE_BITS && bit_pos + UART_CELL_BITS < total_bits && bit_at(bit_pos) == 1) {
+        idle++;
+        bit_pos++;
+      }
+    }
+    if (idle > 0 && cell > probe.frame_start && used + 1 < sizeof(list)) {
+      int const n =
+          snprintf(list + used, sizeof(list) - used, " %u:%u", (unsigned) (cell - probe.frame_start), (unsigned) idle);
+      if (n > 0)
+        used = std::min(sizeof(list) - 1, used + (size_t) n);
+    }
+    bit_pos += UART_CELL_BITS;
+  }
+  frame_log_line(FrameLogLevel::DEBUG, TAG, "UART pauses cmd=0x%02X len=%u (cell:bits):%s",
+                 packet.data[FRAME_CMD_OFFSET], packet.len, used > 0 ? list : " none");
+}
+#endif
+
 /// Block until `raw_bytes` (plus @ref SOFT_PHY_EARLY_READ_MARGIN_BYTES) have had time to arrive
 /// since the sync word was observed at `sync_us`. Pure wall-clock waiting against the protocol's
 /// line rate — it reads no chip state, so it lives here rather than on the driver.
@@ -243,6 +276,7 @@ bool SoftPhyDriverBase::try_early_completion_(RadioRxPacket &packet, uint32_t sy
   frame_log_line(FrameLogLevel::DEBUG, TAG, "Early RX: frame_len=%u raw_len=%u air_us=%" PRIu32, frame_len, read_len,
                  micros() - sync_us);
   log_frame("RX", packet.data, packet.len, this->band().air_hz_of(this->current_freq_));
+  log_uart_pauses(raw, read_len, probe, packet);
 #endif
 
   // The reception this latch refers to is being torn down deliberately, so drop it rather than
@@ -446,6 +480,8 @@ bool SoftPhyDriverBase::read_rx_packet(RadioRxPacket &packet, bool blocking_wait
 #ifdef IOHOME_FRAME_LOG
   if (packet.len > 0)
     log_frame("RX", packet.data, packet.len, this->band().air_hz_of(this->current_freq_));
+  if (probe.valid)
+    log_uart_pauses(rx_buf, raw_probe_len, probe, packet);
 #endif
   this->reset_rx_state_();
   return packet.len > 0;
