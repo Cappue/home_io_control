@@ -51,6 +51,13 @@ std::optional<float> marked_byte(std::span<const uint8_t> bytes) {
   return static_cast<float>(bytes[1]);
 }
 
+/// @return The flag after the present marker, or no value under any other marker or for a byte that is not 0 or 1.
+std::optional<float> marked_flag(std::span<const uint8_t> bytes) {
+  if (bytes[0] != VALUE_MARKER_PRESENT || bytes[1] > 1)
+    return std::nullopt;
+  return static_cast<float>(bytes[1]);
+}
+
 /// Write `raw` little-endian into the first two bytes of `out`.
 void put_little_endian_u16(uint16_t raw, std::span<uint8_t> out) {
   out[0] = static_cast<uint8_t>(raw & LOW_BYTE_MASK);
@@ -153,6 +160,7 @@ size_t value_codec_length(ValueCodec codec) {
     case ValueCodec::FIRST_BYTE_OF_PAIR:
     case ValueCodec::FLAG_FIRST_OF_PAIR:
     case ValueCodec::TENTHS_S16_BE:
+    case ValueCodec::TENTHS_S16_LE:
       return 2;
     case ValueCodec::MARKED_U16_BE:
     case ValueCodec::MARKED_TENTHS_S16_BE:
@@ -160,6 +168,7 @@ size_t value_codec_length(ValueCodec codec) {
     case ValueCodec::THOUSANDTHS_U32_BE:
       return 4;
     case ValueCodec::MARKED_BYTE:
+    case ValueCodec::MARKED_BINARY:
       return 2;
     case ValueCodec::BINARY:
     case ValueCodec::BOUNDED_BYTE:
@@ -190,6 +199,9 @@ std::optional<float> decode_value(const ValueForm &form, std::span<const uint8_t
       const auto signed_raw = static_cast<int16_t>(little_endian_u16(bytes));
       return signed_raw == VALUE_HUNDREDTHS_FAULT_RAW ? NAN : static_cast<float>(signed_raw) / HUNDREDTHS_PER_UNIT;
     }
+
+    case ValueCodec::TENTHS_S16_LE:
+      return static_cast<float>(static_cast<int16_t>(little_endian_u16(bytes))) / VALUE_TENTHS_PER_UNIT;
 
     case ValueCodec::BINARY:
       return bytes[0] > 1 ? std::nullopt : std::optional<float>{static_cast<float>(bytes[0])};
@@ -251,6 +263,9 @@ std::optional<float> decode_value(const ValueForm &form, std::span<const uint8_t
     case ValueCodec::MARKED_BYTE:
       return marked_byte(bytes);
 
+    case ValueCodec::MARKED_BINARY:
+      return marked_flag(bytes);
+
     case ValueCodec::THOUSANDTHS_U32_BE:
       return static_cast<float>(big_endian_u32(bytes)) / VALUE_THOUSANDTHS_PER_UNIT;
 
@@ -269,7 +284,8 @@ size_t encode_value(const ValueForm &form, float value, std::span<uint8_t> out) 
   if (form.codec == ValueCodec::NONE || form.codec == ValueCodec::FLAG_FIRST_OF_PAIR ||
       form.codec == ValueCodec::FIRST_BYTE_OF_PAIR || form.codec == ValueCodec::THOUSANDTHS_U32_BE ||
       form.codec == ValueCodec::ANY_NONZERO || form.codec == ValueCodec::MARKED_TENTHS_S16_BE ||
-      form.codec == ValueCodec::MARKED_BYTE || out.size() < value_codec_length(form.codec))
+      form.codec == ValueCodec::MARKED_BYTE || form.codec == ValueCodec::MARKED_BINARY ||
+      form.codec == ValueCodec::TENTHS_S16_LE || out.size() < value_codec_length(form.codec))
     return 0;
 
   switch (form.codec) {
@@ -350,6 +366,8 @@ size_t encode_value(const ValueForm &form, float value, std::span<uint8_t> out) 
     case ValueCodec::ANY_NONZERO:
     case ValueCodec::MARKED_TENTHS_S16_BE:
     case ValueCodec::MARKED_BYTE:
+    case ValueCodec::MARKED_BINARY:
+    case ValueCodec::TENTHS_S16_LE:
       break;
   }
   return 0;

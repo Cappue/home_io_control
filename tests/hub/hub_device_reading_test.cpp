@@ -19,6 +19,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 #include <vector>
 
@@ -309,6 +310,53 @@ TEST(HubDeviceReading, AReadTheReaderRefusesInsideTheCallIsEndedAtOnce) {
       << "the refusal was applied inside the call";
 }
 
+namespace {
+
+constexpr uint16_t OTHER_OFFSETS[] = {0x0020};
+/// Recipe 0 allows offset 0x10, recipe 1 only 0x20.
+constexpr TransferRecipe TWO_RECIPES[] = {{.opens = OBJECT_STEP, .offsets = OFFSETS, .max_bytes = 40},
+                                          {.opens = OBJECT_STEP, .offsets = OTHER_OFFSETS, .max_bytes = 40}};
+
+/// The counter row read through recipe 1, which refuses its offset, unless the device has `override_feature`, which
+/// reads it through recipe 0.
+constexpr DeviceReadingRow overridden_counter_row(DeviceFeature override_feature) {
+  return {.name = "energy_total",
+          .source = DataObjectSource{.recipe = 1,
+                                     .offset = 0x0010,
+                                     .first = 2,
+                                     .length = 3,
+                                     .codec = ValueCodec::MARKED_U16_BE,
+                                     .max_value = 0,
+                                     .recipe_override = RecipeOverride{.feature = override_feature, .recipe = 0}},
+          .reading = DeviceReading::ENERGY_TOTAL,
+          .poll = ReadingPoll::WHEN_ASKED,
+          .feature = DeviceFeature::LEVELS};
+}
+
+}  // namespace
+
+TEST(HubDeviceReading, ADeviceWithTheOverridesCapabilityIsReadThroughTheOverridesRecipe) {
+  static constexpr DeviceReadingRow ROWS[] = {overridden_counter_row(DeviceFeature::LEVELS)};
+  HubRig rig;
+  const ScopedReadingTable rows{ROWS};
+  rig.comp.transfer_reader_.set_recipes(TWO_RECIPES);
+  rig.schedule();
+  EXPECT_TRUE(rig.comp.request_device_reading_(DEVICE_ID, DeviceReading::ENERGY_TOTAL));
+  EXPECT_FALSE(rig.device().reading_values.absent(reading_slot(DeviceReading::ENERGY_TOTAL)))
+      << "recipe 0 allows the offset, so the reader queued the read";
+}
+
+TEST(HubDeviceReading, ADeviceWithoutTheOverridesCapabilityIsReadThroughTheRowsRecipe) {
+  static constexpr DeviceReadingRow ROWS[] = {overridden_counter_row(DeviceFeature::BOILER_TEMPERATURES)};
+  HubRig rig;
+  const ScopedReadingTable rows{ROWS};
+  rig.comp.transfer_reader_.set_recipes(TWO_RECIPES);
+  rig.schedule();
+  EXPECT_TRUE(rig.comp.request_device_reading_(DEVICE_ID, DeviceReading::ENERGY_TOTAL));
+  EXPECT_TRUE(rig.device().reading_values.absent(reading_slot(DeviceReading::ENERGY_TOTAL)))
+      << "recipe 1 refuses the offset inside the call";
+}
+
 TEST(HubDeviceReading, AReadTheFullQueueAbandonsIsNoLongerInFlight) {
   HubRig rig;
   rig.schedule();
@@ -439,6 +487,13 @@ bool read_queued(HubRig &rig) { return !rig.comp.request_device_reading_(DEVICE_
 
 }  // namespace
 
+TEST(HubDeviceReading, AWriteReadsBackOnlyAReadingThatTheDeviceHasAScheduleFor) {
+  HubRig rig;
+  EXPECT_FALSE(read_back_twice(rig)) << "no entity shows the reading";
+  rig.schedule();
+  EXPECT_TRUE(read_back_twice(rig));
+}
+
 TEST(HubDeviceReading, AReadBackReadTwiceIsReadAgainAfterTheOneByte) {
   HubRig rig;
   rig.schedule();
@@ -530,6 +585,44 @@ TEST(HubDeviceReading, ABoilerModeTheHubDoesNotWriteIsLoggedRawOnceWhenItIsRead)
   const std::optional<float> stored = reading_value(*comp.get_device(DEVICE_ID), DeviceReading::BOILER_HEATING_MODE);
   ASSERT_TRUE(stored.has_value());
   EXPECT_FLOAT_EQ(*stored, 5.0F) << "the value is kept, so the select shows it as other";
+  esphome::test_scheduler::clear();
+}
+
+TEST(HubDeviceReading, ABoilerHeatingTargetShowsNoValueAtOnceWhenItsHeatingStops) {
+  esphome::test_clock::ManualClock clock{200000};
+  TestableHubComponent comp;
+  MockRadio radio;
+  comp.radio_ = &radio;
+  comp.initialized_ = true;
+  DeviceConfig cfg;
+  cfg.type = DeviceType::HEAT_PUMP;
+  cfg.subtype = 2;
+  comp.add_device(DEVICE_ID, cfg);
+  const auto read_target = [&comp](uint8_t tenths) {
+    comp.apply_device_reading_answer_(DEVICE_ID, DeviceReading::ATLANTIC_HEATING_TARGET, TransferOutcome::READ,
+                                      {0x80, 0x00, tenths});
+  };
+  const auto target = [&comp] {
+    return reading_value(*comp.get_device(DEVICE_ID), DeviceReading::ATLANTIC_HEATING_TARGET);
+  };
+  const auto changes = [](const test::LogCapture &log) {
+    return std::ranges::count_if(log.lines(), [](const test::LogCapture::Line &line) {
+      return line.level == 'I' && line.text.find("atlantic_heating_target") != std::string::npos;
+    });
+  };
+
+  read_target(0xAA);
+  ASSERT_EQ(target(), 17.0F);
+  test::LogCapture log(true);
+  read_target(0x00);
+  read_target(0x00);
+
+  ASSERT_TRUE(target().has_value());
+  EXPECT_TRUE(std::isnan(*target())) << "no target at once, not after three misses";
+  EXPECT_EQ(comp.device_reading_poll_policy_.get_failures(
+                TestableHubComponent::device_reading_key(DEVICE_ID, DeviceReading::ATLANTIC_HEATING_TARGET)),
+            0u);
+  EXPECT_EQ(changes(log), 1) << "the second answer of none is no change";
   esphome::test_scheduler::clear();
 }
 

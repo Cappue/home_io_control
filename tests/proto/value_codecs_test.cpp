@@ -35,6 +35,14 @@ TEST(ValueCodecs, HundredthsAreSignedAndMinusOneIsASensorFault) {
   EXPECT_TRUE(std::isnan(*fault));
 }
 
+TEST(ValueCodecs, SignedLittleEndianTenthsKeepEveryWordAsAValue) {
+  EXPECT_FLOAT_EQ(*decode(ValueCodec::TENTHS_S16_LE, {0xDD, 0x00}), 22.1F);
+  EXPECT_FLOAT_EQ(*decode(ValueCodec::TENTHS_S16_LE, {0x18, 0x01}), 28.0F) << "the high byte counts";
+  EXPECT_FLOAT_EQ(*decode(ValueCodec::TENTHS_S16_LE, {0x9C, 0xFF}), -10.0F) << "below zero";
+  EXPECT_FLOAT_EQ(*decode(ValueCodec::TENTHS_S16_LE, {0xFF, 0xFF}), -0.1F) << "no word is a sensor fault";
+  EXPECT_FALSE(decode(ValueCodec::TENTHS_S16_LE, {0xDD}).has_value()) << "a cut-off word";
+}
+
 TEST(ValueCodecs, AFlagIsZeroOrOne) {
   EXPECT_FLOAT_EQ(*decode(ValueCodec::BINARY, {0x00}), 0.0F);
   EXPECT_FLOAT_EQ(*decode(ValueCodec::BINARY, {0x01}), 1.0F);
@@ -80,6 +88,11 @@ TEST(ValueCodecs, AMarkedTenthsWordIsSignedAndCarriesANumberOnlyBehindThePresent
   EXPECT_FLOAT_EQ(*decode(ValueCodec::MARKED_BYTE, {0x80, 0xFF}), 255.0F) << "unsigned: the whole byte";
   EXPECT_FALSE(decode(ValueCodec::MARKED_BYTE, {0x81, 0xFF}).has_value()) << "the device's no-value marker";
   EXPECT_FALSE(decode(ValueCodec::MARKED_BYTE, {0x80}).has_value()) << "a cut-off value";
+
+  EXPECT_FLOAT_EQ(*decode(ValueCodec::MARKED_BINARY, {0x80, 0x01}), 1.0F);
+  EXPECT_FLOAT_EQ(*decode(ValueCodec::MARKED_BINARY, {0x80, 0x00}), 0.0F);
+  EXPECT_FALSE(decode(ValueCodec::MARKED_BINARY, {0x80, 0x02}).has_value()) << "not a flag";
+  EXPECT_FALSE(decode(ValueCodec::MARKED_BINARY, {0x81, 0x01}).has_value()) << "the device's no-value marker";
 }
 
 TEST(ValueCodecs, ASignedByteIsTwosComplementAndEveryByteIsAValue) {
@@ -183,9 +196,11 @@ TEST(ValueCodecs, EveryCodecReadsAsManyBytesAsItsEncodingHolds) {
       {ValueCodec::FIRST_BYTE_OF_PAIR, 2},
       {ValueCodec::FLAG_FIRST_OF_PAIR, 2},
       {ValueCodec::TENTHS_S16_BE, 2},
+      {ValueCodec::TENTHS_S16_LE, 2},
       {ValueCodec::MARKED_U16_BE, 3},
       {ValueCodec::MARKED_TENTHS_S16_BE, 3},
       {ValueCodec::MARKED_BYTE, 2},
+      {ValueCodec::MARKED_BINARY, 2},
       {ValueCodec::THOUSANDTHS_U32_BE, 4},
   };
   for (const auto &c : cases)
@@ -375,6 +390,8 @@ TEST(ValueCodecsEncode, TheReadOnlyFormsEncodeNothing) {
   EXPECT_TRUE(encode({.codec = ValueCodec::ANY_NONZERO}, 0.0F).empty());
   EXPECT_TRUE(encode({.codec = ValueCodec::MARKED_TENTHS_S16_BE}, 11.9F).empty());
   EXPECT_TRUE(encode({.codec = ValueCodec::MARKED_BYTE}, 65.0F).empty());
+  EXPECT_TRUE(encode({.codec = ValueCodec::MARKED_BINARY}, 1.0F).empty());
+  EXPECT_TRUE(encode({.codec = ValueCodec::TENTHS_S16_LE}, 22.1F).empty());
 }
 
 TEST(ValueCodecsEncode, ABufferThatIsTooShortTakesNothing) {

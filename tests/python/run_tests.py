@@ -1288,7 +1288,8 @@ def reading_keys_are_accepted_only_on_a_kind_with_their_capability():
     on a radiator, a towel dryer and a heater with a light (ENERGY_METER); `remaining_time:`, `boost_duration:` and
     `drying_duration:` pass on a towel dryer only (RUN_TIMERS), and so do the numbers that write them
     (`boost_duration_setting:`, `drying_duration_setting:`); `weather_condition:`, `weather_min_temperature:` and
-    `weather_max_temperature:` pass on a towel dryer only (WEATHER_DISPLAY). Each is refused
+    `weather_max_temperature:` pass on a towel dryer only (WEATHER_DISPLAY), and so do `humidity:`,
+    `room_temperature:` and `light_level:` (ROOM_SENSORS). Each is refused
     on every other heater kind, another device and an entry with no declared type, with a message naming the
     kind to declare; an entry without the keys is untouched."""
     import esphome.config_validation as cv
@@ -1320,6 +1321,9 @@ def reading_keys_are_accepted_only_on_a_kind_with_their_capability():
         "weather_condition": (dryer,),
         "weather_min_temperature": (dryer,),
         "weather_max_temperature": (dryer,),
+        "humidity": (dryer,),
+        "room_temperature": (dryer,),
+        "light_level": (dryer,),
         "heating_level": (plain, dryer),
     }
     refused = {
@@ -1335,6 +1339,9 @@ def reading_keys_are_accepted_only_on_a_kind_with_their_capability():
         "weather_condition": (radiator, with_light, plain, pilot_wire, pump, {}),
         "weather_min_temperature": (radiator, with_light, plain, pilot_wire, pump, {}),
         "weather_max_temperature": (radiator, with_light, plain, pilot_wire, pump, {}),
+        "humidity": (radiator, with_light, plain, pilot_wire, pump, {}),
+        "room_temperature": (radiator, with_light, plain, pilot_wire, pump, {}),
+        "light_level": (radiator, with_light, plain, pilot_wire, pump, {}),
         "heating_level": (radiator, with_light, pilot_wire, pump, {}),
     }
     hint = {
@@ -1350,6 +1357,9 @@ def reading_keys_are_accepted_only_on_a_kind_with_their_capability():
         "weather_condition": "io_model: towel_dryer",
         "weather_min_temperature": "io_model: towel_dryer",
         "weather_max_temperature": "io_model: towel_dryer",
+        "humidity": "io_model: towel_dryer",
+        "room_temperature": "io_model: towel_dryer",
+        "light_level": "io_model: towel_dryer",
         # A radiator, a heater with a light and a pilot-wire interface are told to drop the key; the others what to
         # declare.
         "heating_level": "heating_level",
@@ -1669,6 +1679,9 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "remaining_time",
         "boost_duration",
         "drying_duration",
+        "humidity",
+        "room_temperature",
+        "light_level",
         "heating_level",
         "heat_pump_running",
         "electric_backup_running",
@@ -1686,6 +1699,11 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "gas_total_energy",
         "gas_heating_energy",
         "gas_hot_water_energy",
+        "heating_period",
+        "error_code",
+        "hot_water",
+        "hot_water_boost",
+        "heating",
     }
     # A key belongs to one platform: the heater's `energy:` and the water heater's are two rows of two platforms. Two
     # rows of one platform share a key as the rows of one reading for two models (a water heater's energy, read under
@@ -1756,6 +1774,7 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "heating_mode",
         "hot_water_comfort_target",
         "hot_water_eco_target",
+        "hot_water_mode",
     }
     for name, entry in settings.items():
         assert entry["platform"] in ("climate", "sensor") and entry["feature"] in v.READING_FEATURE_HINTS, name
@@ -1804,12 +1823,18 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "gas_total_energy",
         "gas_heating_energy",
         "gas_hot_water_energy",
+        "heating_period",
+        "error_code",
+        "hot_water",
+        "hot_water_boost",
+        "heating",
         # The entities that write the boiler's settings, beside the sensors that show them.
         "comfort_target_setting",
         "eco_target_setting",
         "heating_mode",
         "hot_water_comfort_target",
         "hot_water_eco_target",
+        "hot_water_mode",
     }
     # The companions are the window sensor and the detection switch, named and IDed from the mirror.
     companions = {
@@ -3171,7 +3196,9 @@ def assert_every_entity_reports_over_mqtt(main_cpp, label):
 
     kinds = [kind.name for kind in ge.ENTITY_KINDS] + list(KINDS_WITHOUT_MQTT_PART)
     registered = {kind: [] for kind in kinds}
-    for kind, entity in re.findall(r"App\.register_(\w+)\((\w+),", main_cpp):
+    # ESPHome registers an entity as `App.register_<kind>(var, ...)` up to 2026.11 and as
+    # `esphome::Application::configure_<kind>(var, ...)` from 2026.12; both name the kind and the entity.
+    for kind, entity in re.findall(r"(?:App\.register|Application::configure)_(\w+)\((\w+),", main_cpp):
         if kind in registered:
             registered[kind].append(entity)
     mqtt_part = {entity: part for part, entity in re.findall(r"new\((\w+)\) mqtt::MQTT\w+\((\w+)\);", main_cpp)}
@@ -3329,13 +3356,17 @@ def a_generated_entity_without_an_mqtt_part_or_first_state_is_reported_by_kind_a
     )
     assert_every_entity_reports_over_mqtt(good + kinds, "good")
 
-    without_part = good + kinds + "  App.register_button(flash_button, ESPHome_PSTR(\"Flash\"), 1, 0);\n"
-    try:
-        assert_every_entity_reports_over_mqtt(without_part, "bad")
-    except AssertionError as err:
-        assert "button: 2 registered, 1 with an MQTT part; without: ['flash_button']" in str(err), err
-    else:
-        raise AssertionError("an entity without an MQTT part was accepted")
+    # Both registration forms are read: the one up to ESPHome 2026.11 and the one from 2026.12.
+    for form, registration in (
+        ("App.register", "  App.register_button(flash_button, ESPHOME_PSTR(\"Flash\"), 1, 0);\n"),
+        ("Application::configure", "  esphome::Application::configure_button(flash_button, ESPHOME_PSTR(\"Flash\"), 1, 0);\n"),
+    ):
+        try:
+            assert_every_entity_reports_over_mqtt(good + kinds + registration, "bad")
+        except AssertionError as err:
+            assert "button: 2 registered, 1 with an MQTT part; without: ['flash_button']" in str(err), (form, err)
+        else:
+            raise AssertionError(f"an entity without an MQTT part was accepted ({form})")
 
     try:
         assert_every_entity_reports_over_mqtt((good + kinds).replace("rain_sensor->set_trigger_on_initial_state(true);", ""), "bad")

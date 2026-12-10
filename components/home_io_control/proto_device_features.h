@@ -93,6 +93,13 @@ enum class DeviceFeature : uint8_t {
   /// \todo Experimental: a read of `01` by the hub while someone is in the room has not been reported yet (issue
   ///       #263); a dryer without the sensor shows no state, since it answers empty or with the previous reply.
   ROOM_OCCUPANCY,
+  /// A towel dryer whose room sensors report the light level, the relative humidity and the temperature of the room in
+  /// register 0x0140 (proto_heating.h, DeviceRegister::ROOM_SENSORS). Gates the climate entry's `light_level:`,
+  /// `humidity:` and `room_temperature:` sensors, opt-in on every towel dryer.
+  /// \todo Experimental: the layout of the three values is read from a Thermor Symphonik's reports (issue #263) and
+  ///       not yet checked against a hygrometer and a thermometer; a dryer without the sensors answers a fixed
+  ///       pattern (a Thermor Allure 3 G, issue #285) or empty, and shows no state.
+  ROOM_SENSORS,
   /// A towel dryer with a weather display: registers 0x0149, 0x0150 and 0x0151 hold the icon and the forecast minimum
   /// and maximum it shows (proto_heating.h, DeviceRegister::WEATHER_CONDITION, WEATHER_MIN_TEMPERATURE and
   /// WEATHER_MAX_TEMPERATURE). Gates the climate entry's `weather_condition:`, `weather_min_temperature:` and
@@ -147,11 +154,21 @@ enum class DeviceFeature : uint8_t {
   /// \todo Experimental: read on one Atlantic Alfea Duo Extensa A.I. (issue #244) between 11.4 and 14.7 degrees;
   ///       a value below zero has not been seen yet.
   HEAT_PUMP_OUTDOOR_TEMPERATURE,
+  /// An Atlantic appliance (heat pump or boiler) that keeps the temperature of its first zone, that zone's heating
+  /// target and its hot-water target in entries of its data object, read through the appliance's own recipe
+  /// (TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP, TRANSFER_RECIPE_ATLANTIC_BOILER; offsets 0x018A, 0x00F1 and 0x0104). Gates
+  /// the `sensor:` entry's `zone_temperature:`, `heating_target:` and `hot_water_target:` keys.
+  /// \todo Experimental on a heat pump: the hub has not read these entries from one yet. The offsets follow the
+  ///       boiler's own rows (issue #281) and issue #244, where 0x00F0 holds each zone's active target and the room
+  ///       thermostats write the room temperature to 0x018A and 0x018B; confirm on a heat pump with a thermostat's
+  ///       display next to the value.
+  ATLANTIC_TEMPERATURES,
   /// An Atlantic boiler that keeps the temperature of its zone, its three heating targets and its hot-water target in
-  /// entries of its data object (TRANSFER_RECIPE_ATLANTIC_BOILER). Gates the `sensor:` entry's
-  /// `zone_temperature:`, `heating_target:`, `comfort_target:`, `eco_target:` and `hot_water_target:` keys.
-  /// \todo Read on one Atlantic Naia gas boiler (issue #281, corpus
-  ///       `atlantic_naia_probe_read_object_readings_sx1276`); confirm on a second model.
+  /// entries of its data object (TRANSFER_RECIPE_ATLANTIC_BOILER). Gates the `sensor:` entry's `comfort_target:`
+  /// and `eco_target:` keys and the boiler's modes, switches and error code; the readings the boiler shares with
+  /// the heat pump are gated by ATLANTIC_TEMPERATURES.
+  /// \todo Read on one Atlantic Naia gas boiler (issue #281, corpus `atlantic_naia_probe_read_object_readings_sx1276`
+  ///       and `atlantic_naia_probe_read_object_targets_and_mode_sx1276`); confirm on a second model.
   BOILER_TEMPERATURES,
   /// An Atlantic boiler that keeps its total, heating and hot-water gas consumption counters, in whole kilowatt-hours,
   /// in entries of its data object (TRANSFER_RECIPE_ATLANTIC_BOILER_ENERGY, offsets 0x0022, 0x0024 and 0x0026). Gates
@@ -213,8 +230,8 @@ enum class DeviceFeature : uint8_t {
   /// after the user confirmed a warning: an EXECUTE with functional parameter 9 set to 900, then a move to 50 %
   /// (create_execute_rain_override(), the `open_in_rain_device` action, ADR 0154). Gates that action; no other
   /// command of the kind changes.
-  /// \todo Experimental: seen only from a VELUX KLR 200 remote to an INTEGRA CVP 060090 window (issue #272). Confirm
-  ///       with a capture that the window takes the commands from the hub and closes again by itself after the time.
+  /// \todo Experimental: an INTEGRA CVP 060090 window took the commands from the hub and closed again by itself after
+  ///       the time (issue #272); a capture of the hub's commands and the window's replies is not in the corpus yet.
   RAIN_OVERRIDE,
   COUNT,  ///< Not a capability: the number of capabilities, for the storage check of DeviceFeatures.
 };

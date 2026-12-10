@@ -356,6 +356,11 @@ CommandAnswer IOHomeControlComponent::exchange_and_update_(const std::string &de
   }
   if (reply_out != nullptr)
     *reply_out = response;
+  // The state above is applied whatever the code; only the command's end differs for a device that kept to its limit.
+  if (request.cmd == CMD_EXECUTE && response.data_len > 0) {
+    if (const uint8_t limit_result = decisions::execute_reply_limit_result(response.data[0]); limit_result != 0)
+      return {CommandAnswer::Kind::LIMITED, limit_result};
+  }
   return {CommandAnswer::Kind::TAKEN};
 }
 
@@ -520,10 +525,14 @@ CommandAnswer IOHomeControlComponent::open_in_rain_(const std::string &device_id
       [this](IoFrame &request, const IoDevice &d) {
         return create_execute_rain_override(request, this->node_id_, d.node_id, d.low_power);
       });
-  // Only a reply that closed the exchange says the window took the override. A challenge that was never closed
-  // may mean the window never heard the answer, and a move sent then would only meet its rain limit.
+  // Only a reply that closed the exchange without a complaint says the window took the override. A challenge that
+  // was never closed may mean the window never heard the answer, and a reply that says the window kept to its limit
+  // (CommandAnswer::Kind::LIMITED) says the limit stands; a move sent then would only meet the rain limit.
   if (allowed.kind != CommandAnswer::Kind::TAKEN) {
-    if (allowed.kind != CommandAnswer::Kind::NOT_STARTED) {
+    if (allowed.kind == CommandAnswer::Kind::LIMITED) {
+      ESP_LOGW(detail::TAG, "Device %s: the window kept to its limit on the rain override (%s); not opening",
+               device_id.c_str(), command_result_name(allowed.result_code));
+    } else if (allowed.kind != CommandAnswer::Kind::NOT_STARTED) {
       ESP_LOGW(detail::TAG, "Device %s: the window did not acknowledge the rain override (result code %u); not opening",
                device_id.c_str(), allowed.result_code);
     }
@@ -597,7 +606,7 @@ CommandAnswer IOHomeControlComponent::write_favorite_position_(
   const CommandAnswer answer = this->try_execute_operation_(device_id, {action, false}, accepts_a_favorite_position,
                                                             "cover with FAVORITE position", build_write, &reply);
   const IoDevice *dev = this->get_device(device_id);
-  if (answer.kind == CommandAnswer::Kind::TAKEN && dev != nullptr)
+  if (answer.replied() && dev != nullptr)
     log_favorite_position_acknowledgement(device_id, reply, detail::CoverScale{.inverted = dev->inverted});
   return answer;
 }
@@ -723,6 +732,13 @@ bool count_poll_miss(PeriodicPollPolicy &policy, const std::string &key, const s
              PERIODIC_POLL_MISS_RETRY_MS / 1000);
   }
   return unusable;
+}
+
+/// @brief Do two readings hold the same value? Two NaNs do: a device that answered it has none, twice.
+bool same_reading_value(const std::optional<float> &a, const std::optional<float> &b) {
+  if (a && b && std::isnan(*a) && std::isnan(*b))
+    return true;
+  return a == b;
 }
 
 }  // namespace
@@ -910,7 +926,7 @@ void IOHomeControlComponent::apply_periodic_reading_(const std::string &device_i
   } else if (count_poll_miss(policy, key, device_id, unanswered, row->name) && row->stale == ReadingStale::DROP) {
     now.reset();  // the last reading is too old to keep showing
   }
-  if (now != before) {
+  if (!same_reading_value(now, before)) {
     ESP_LOGI(detail::TAG, "Device %s: %s %s -> %s%s", device_id.c_str(), row->name,
              format_reading_value(before).c_str(), format_reading_value(now).c_str(), detail_text.c_str());
     if (now.has_value()) {
@@ -972,7 +988,7 @@ bool IOHomeControlComponent::request_device_reading_(const std::string &device_i
     // Before read(): the reader may end the read inside the call, and that answer clears the note.
     poll->in_flight = true;
   }
-  this->transfer_reader_.read(device_id, source->recipe, source->offset,
+  this->transfer_reader_.read(device_id, data_object_recipe(*source, *dev), source->offset,
                               [this, device_id, reading](TransferOutcome outcome, const std::vector<uint8_t> &data) {
                                 this->apply_device_reading_answer_(device_id, reading, outcome, data);
                               });

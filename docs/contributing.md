@@ -14,6 +14,8 @@ your testing results are valuable even when the outcome is "does not work yet".
   when vendor documentation is incomplete or wrong.
 - Report negative results too. A failed setup is still useful when it includes the board model,
   radio chip, wiring or pinout, YAML config, and logs.
+- Changed a radio driver or a board package? [Hardware verification](hardware-verification.md) lists the
+  checks to run on a real board for each chip and the bridge, and what to put in the pull request.
 - If a device only partly works, include what does work and what does not. For example: pairing
   succeeds but status never updates, or open and close work but stop does not.
 
@@ -177,7 +179,9 @@ you meet them. The structure behind them is described in the
    reading an entity of the YAML asks for, the capability a device needs (a `DeviceFeature`). The value
    is kept in the device's reading store by reading, whichever the source is, so nothing else holds it. Code that writes a value uses `store_reading()`, `clear_reading()` and `mark_reading_absent()`; it never reaches into `IoDevice::reading_values`.
    For a data object the source is a `DataObjectSource`: the recipe, the offset, the byte range of the
-   value in the data read and the codec. The other kinds are an `EventSource` (the answer to an event
+   value in the data read and the codec. A reading two kinds share whose recipes differ names one
+   recipe and a `recipe_override`: the capability the other kind has and that kind's recipe
+   (`data_object_recipe()`). The other kinds are an `EventSource` (the answer to an event
    subscription: the event, its data length, the offset and form of the value and a factor to natural
    units), a `LimitationSource` (the answer to a limitation read) and a `StatusBatterySource` (the
    battery byte of a status reply). A reading read on a schedule (a data object, an event or a limitation)
@@ -370,6 +374,7 @@ before implementation.
 ## See also
 
 - [Development setup](development-setup.md) — the toolchain, test targets and flash commands
+- [Hardware verification](hardware-verification.md) — the bench checks per chip and for the bridge
 - [Supported devices](supported-devices.md) — the matrix your device report feeds
 - [Architecture overview](architecture_overview.md) — how the component is put together, and the
   decision records behind it

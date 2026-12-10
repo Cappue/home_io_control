@@ -73,15 +73,17 @@ static constexpr uint8_t CMD_PRIORITY_LEVEL_REQ =
            ///< Still a working interpretation. Two Somfy devices with no lock active (a Sunea
            ///< awning and an Izymo dimmer, corpus `somfy_awning_probe_priority_level_sx1262` and
            ///< `somfy_izymo_dimmer_probe_priority_level_sx1262`) answered every level tried (2 to 7
-           ///< on the awning, 7 and 2 on the dimmer) with `FE 05` and no CMD_PRIORITY_LEVEL_RESP;
-           ///< what a device with a lock active answers is not on record, so the payload semantics
-           ///< are unconfirmed. create_priority_level_request() builds it for the `priority_level`
-           ///< diagnostic probe; nothing else sends or decodes it.
-static constexpr uint8_t CMD_PRIORITY_LEVEL_RESP = 0x1A;  ///< Reply to CMD_PRIORITY_LEVEL_REQ. Never
-                                                          ///< observed on the wire: the two unlocked devices
-                                                          ///< captured answered with an error reply instead; the
-                                                          ///< `priority_level` probe reports it raw and nothing
-                                                          ///< decodes it.
+           ///< on the awning, 7 and 2 on the dimmer) with `FE 05` and no CMD_PRIORITY_LEVEL_RESP.
+           ///< Two Somfy motors locked by their A/M switch on M answered level 7, the level they
+           ///< refuse commands at, with a CMD_PRIORITY_LEVEL_RESP and level 2 with `FE 05`, and took
+           ///< commands as before afterwards (PR #268). create_priority_level_request() builds it for
+           ///< the `priority_level` diagnostic probe; nothing else sends or decodes it.
+static constexpr uint8_t CMD_PRIORITY_LEVEL_RESP =
+    0x1A;  ///< Reply to CMD_PRIORITY_LEVEL_REQ from a device that holds a lock at the level asked:
+           ///< two Somfy motors behind an A/M switch on M answered level 7 with it, three data
+           ///< bytes each (PR #268). A device with no lock at that level answers with an error reply
+           ///< instead. What the data bytes mean is not known; the `priority_level` probe reports
+           ///< them raw and nothing decodes them.
 
 // Device identification
 static constexpr uint8_t CMD_IDENTIFY = 0x1E;  ///< Device physical identification / jog — requires authentication
@@ -99,7 +101,8 @@ static constexpr uint8_t CMD_LIMITATION_STATUS_REQ =
            ///< `[selector] [parameter id] [00]` (see LimitationType); the layout is not yet confirmed
            ///< under an active limitation. Build it with create_limitation_status_read().
 static constexpr uint8_t CMD_LIMITATION_STATUS_RESP =
-    0x26;  ///< Reply to CMD_LIMITATION_STATUS_REQ. Five data bytes, assumed to be
+    0x26;  ///< Reply to CMD_LIMITATION_STATUS_REQ. Five data bytes (seven for the remote's longer read, see
+           ///< LimitationEntry), the five assumed to be
            ///< `[status] [value hi] [value lo] [originator] [time]` (ADR 0125);
            ///< decode_limitation_status() documents the layout. Captured: the unlimited case (0 % and 100 %) and a
            ///< rain-limited window (minimum 93 %, with originator and remaining time both 00).
@@ -421,19 +424,25 @@ static constexpr TransferOpenStep TRANSFER_ATLANTIC_STEPS[] = {
     {{TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_DATA}},
 };
 
-/// @brief The offsets a TaHoma Switch was captured reading from an Atlantic heat pump (issue #244), ascending.
-/// Only offsets seen on air are listed. 0x0023 is the heating energy and 0x0025 the hot-water energy, in kWh.
+/// @brief The offsets that an Atlantic heat pump's readings are read from, ascending.
+/// Every offset a TaHoma Switch was captured reading from the heat pump (issue #244) is listed. 0x0023 is the heating
+/// energy and 0x0025 the hot-water energy, in kWh. 0x00F1 and 0x018A, zone 1's target and room temperature, were not
+/// captured as reads: the issue names 0x00F0 the active target of each zone and has the room thermostats write the
+/// room temperature to 0x018A and 0x018B, and on the boiler 0x00F0 and 0x0189 are per-zone tables whose first entries
+/// 0x00F1 and 0x018A it is read at (TRANSFER_BOILER_OFFSETS). Experimental on a heat pump.
 static constexpr uint16_t TRANSFER_ATLANTIC_OFFSETS[] = {
-    0x0001, 0x0002, 0x0003, 0x0004, 0x0006, 0x0007, 0x0008, 0x0019, 0x001D, 0x001F, 0x0020, 0x0021,
-    0x0023, 0x0025, 0x0027, 0x002A, 0x002E, 0x0041, 0x0045, 0x005C, 0x0062, 0x0073, 0x0084, 0x0088,
-    0x0099, 0x00BD, 0x00CE, 0x00F0, 0x0104, 0x0108, 0x010A, 0x011B, 0x012B, 0x013C, 0x013D, 0x013E,
-    0x013F, 0x0140, 0x0141, 0x0142, 0x0143, 0x0154, 0x0171, 0x0172, 0x0173, 0x0175, 0x0177, 0x0178,
-    0x0189, 0x019B, 0x019F, 0x01A6, 0x01BB, 0x01CC, 0x01DD, 0x02D8, 0x02DA, 0x02DD, 0x03C2};
+    0x0001, 0x0002, 0x0003, 0x0004, 0x0006, 0x0007, 0x0008, 0x0019, 0x001D, 0x001F, 0x0020, 0x0021, 0x0023,
+    0x0025, 0x0027, 0x002A, 0x002E, 0x0041, 0x0045, 0x005C, 0x0062, 0x0073, 0x0084, 0x0088, 0x0099, 0x00BD,
+    0x00CE, 0x00F0, 0x00F1, 0x0104, 0x0108, 0x010A, 0x011B, 0x012B, 0x013C, 0x013D, 0x013E, 0x013F, 0x0140,
+    0x0141, 0x0142, 0x0143, 0x0154, 0x0171, 0x0172, 0x0173, 0x0175, 0x0177, 0x0178, 0x0189, 0x018A, 0x019B,
+    0x019F, 0x01A6, 0x01BB, 0x01CC, 0x01DD, 0x02D8, 0x02DA, 0x02DD, 0x03C2};
 
 /// @brief The offsets that an Atlantic boiler's readings are read from, ascending.
-/// The three set values of a zone (the heating mode 0x002F and the comfort and eco targets 0x0089 and 0x009A) and the
-/// two hot-water targets (0x0101 comfort, 0x0102 eco) are the entries the hub also writes (TRANSFER_WRITE_ENTRIES).
-static constexpr uint16_t TRANSFER_BOILER_OFFSETS[] = {0x002F, 0x0089, 0x009A, 0x00F1, 0x0101, 0x0102, 0x0104, 0x018A};
+/// The three set values of a zone (the heating mode 0x002F and the comfort and eco targets 0x0089 and 0x009A), the two
+/// hot-water targets (0x0101 comfort, 0x0102 eco), the hot-water mode 0x005C, the boost 0x013D, heating on or off
+/// 0x01BC and hot water on or off 0x01DD are the entries the hub also writes (TRANSFER_WRITE_ENTRIES).
+static constexpr uint16_t TRANSFER_BOILER_OFFSETS[] = {0x002F, 0x005C, 0x0063, 0x0089, 0x009A, 0x00F1, 0x0101,
+                                                       0x0102, 0x0104, 0x013D, 0x018A, 0x01BC, 0x01DD, 0x02DA};
 
 /// @brief The offsets that an Atlantic boiler's gas consumption counters are read from, ascending.
 static constexpr uint16_t TRANSFER_BOILER_ENERGY_OFFSETS[] = {0x0022, 0x0024, 0x0026};
@@ -560,13 +569,18 @@ static constexpr float BOILER_HEATING_TARGET_MAX_C = 35.0F;
 static constexpr float BOILER_HOT_WATER_TARGET_MIN_C = 30.0F;
 static constexpr float BOILER_HOT_WATER_TARGET_MAX_C = 65.0F;
 /// @}
-/// Highest heating mode a boiler zone takes: 7, stop. 1 comfort, 2 eco and 3 internal scheduling were written and read
-/// back from the hub (issue #281); the mode row names the four values it offers.
+/// Highest heating mode a boiler zone takes: 7, stop. 1 comfort, 2 eco, 3 internal scheduling and 7 stop were written
+/// and read back from the hub (issue #281); the mode row names the four values it offers.
 static constexpr uint16_t BOILER_HEATING_MODE_MAX = 7;
+/// Highest hot-water mode that a boiler takes: 7, eco. The mode row names the four values it offers.
+static constexpr uint16_t BOILER_HOT_WATER_MODE_MAX = 7;
 
 /// The entries of an Atlantic boiler (node type 0x16, subtype 2) that the hub writes, one named row each.
 /// Every entry was written from the hub and read back on one Atlantic Naia (issue #281).
-/// \todo The corpus has no capture of the hub's write frames yet; confirm on a second model.
+/// Three of the hub's writes are in the corpus with their read-backs: the heating mode
+/// (`atlantic_naia_exchange_write_heating_mode_sx1276`), heating on (`atlantic_naia_exchange_write_heating_sx1276`) and
+/// hot water off (`atlantic_naia_exchange_write_hot_water_sx1276`).
+/// \todo Confirm on a second model.
 /// @{
 static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_HEATING_MODE = {
     .object = {TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_WRITE},
@@ -606,18 +620,48 @@ static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_HOT_WATER_ECO_TARGET =
              .max_value = VALUE_BYTE_MAX,
              .write_range = ValueRange{BOILER_HOT_WATER_TARGET_MIN_C, BOILER_HOT_WATER_TARGET_MAX_C}},
     .read_back_twice = true};
+static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_HOT_WATER_MODE = {
+    .object = {TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_WRITE},
+    .offset = 0x005C,
+    .length = 1,
+    .form = {.codec = ValueCodec::BOUNDED_BYTE,
+             .max_value = BOILER_HOT_WATER_MODE_MAX,
+             .write_range = ValueRange{1.0F, static_cast<float>(BOILER_HOT_WATER_MODE_MAX)}},
+    .read_back_twice = true};
+static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_HOT_WATER = {
+    .object = {TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_WRITE},
+    .offset = 0x01DD,
+    .length = 1,
+    .form = {.codec = ValueCodec::BINARY},
+    .read_back_twice = true};
+static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_HOT_WATER_BOOST = {
+    .object = {TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_WRITE},
+    .offset = 0x013D,
+    .length = 1,
+    .form = {.codec = ValueCodec::BINARY},
+    .read_back_twice = true};
+static constexpr TransferWriteEntry TRANSFER_WRITE_BOILER_HEATING = {
+    .object = {TRANSFER_OBJECT_CLASS_ATLANTIC, TRANSFER_OBJECT_ATLANTIC_WRITE},
+    .offset = transfer_zone_offset(0x01BC, 1),
+    .length = 1,
+    .form = {.codec = ValueCodec::BINARY},
+    .read_back_twice = true};
 /// @}
 
 /// @brief Every entry the hub may write: the write allowlist (ADR 0152), separate from the read recipes.
 ///
 /// create_transfer_write_open() and create_transfer_write_block() build a request only for an entry equal to a row of
 /// this table. Append a row and its write side; nothing else changes.
-static constexpr std::array<TransferWriteEntry, 5> TRANSFER_WRITE_ENTRIES = {{
+static constexpr std::array<TransferWriteEntry, 9> TRANSFER_WRITE_ENTRIES = {{
     TRANSFER_WRITE_BOILER_HEATING_MODE,
     TRANSFER_WRITE_BOILER_COMFORT_TARGET,
     TRANSFER_WRITE_BOILER_ECO_TARGET,
     TRANSFER_WRITE_BOILER_HOT_WATER_COMFORT_TARGET,
     TRANSFER_WRITE_BOILER_HOT_WATER_ECO_TARGET,
+    TRANSFER_WRITE_BOILER_HOT_WATER_MODE,
+    TRANSFER_WRITE_BOILER_HOT_WATER,
+    TRANSFER_WRITE_BOILER_HOT_WATER_BOOST,
+    TRANSFER_WRITE_BOILER_HEATING,
 }};
 
 // Device info commands
@@ -1034,6 +1078,24 @@ static constexpr uint8_t LIMITATION_PARAM_FP_LAST = 16;  ///< Parameter id of FP
 static constexpr uint8_t LIMITATION_REQ_DATA_SIZE = 3;   ///< Request data: selector, parameter id, 0x00.
 static constexpr uint8_t LIMITATION_RESP_DATA_SIZE = 5;  ///< Reply data: parameter id, value (2), originator, time.
 
+/// Selector bytes (request data[0]) of the longer limitation read a VELUX KLR 200 remote sends to its window
+/// (issue #272), named by where they were heard, not by what they ask: the window answers them with
+/// LIMITATION_ENTRY_RESP_DATA_SIZE bytes (see LimitationEntry). They are the only selectors besides LimitationType
+/// that the hub may send, and only through the `limitation_entry` diagnostic probe.
+/// @{
+static constexpr uint8_t LIMITATION_ENTRY_SELECTOR_HEARD_00 = 0x00;  ///< Sent by the remote in every read series.
+static constexpr uint8_t LIMITATION_ENTRY_SELECTOR_HEARD_01 = 0x01;  ///< Sent by the remote once.
+static constexpr uint8_t LIMITATION_ENTRY_SELECTOR_HEARD_40 = 0x40;  ///< Sent by the remote in every read series.
+/// @}
+static constexpr uint8_t LIMITATION_ENTRY_RESP_DATA_SIZE =
+    7;  ///< Longer reply: status, value (2), two bytes of unknown meaning, originator, time.
+
+/// @brief True for the three selector bytes the remote was heard sending with the longer limitation read.
+[[nodiscard]] constexpr bool is_limitation_entry_selector(uint8_t selector) {
+  return selector == LIMITATION_ENTRY_SELECTOR_HEARD_00 || selector == LIMITATION_ENTRY_SELECTOR_HEARD_01 ||
+         selector == LIMITATION_ENTRY_SELECTOR_HEARD_40;
+}
+
 /// Remaining-time codes of a limitation reply's last byte (KLF 200 API specification v3.18, table
 /// 200): codes 0-252 count `(n + 1) * 30` seconds, 253 means no time limit, and 254/255 are the
 /// timer values the set command uses to delete an entry (never a duration).
@@ -1238,6 +1300,23 @@ static constexpr uint8_t ONEWAY_MODE_SWITCH_MARKER = 0xFF;     ///< The byte on 
 static constexpr uint8_t ONEWAY_MODE_SWITCH_STATE_OFFSET = 7;  ///< Data offset of the state byte.
 static constexpr uint8_t ONEWAY_MODE_SWITCH_AUTO = 0x55;       ///< State byte: the slider is on A (automatic).
 static constexpr uint8_t ONEWAY_MODE_SWITCH_MANUAL = 0x00;     ///< State byte: the slider is on M (manual).
+/// @}
+
+/// @name 1W dim step
+/// A Somfy Situo 5 Variation A/M io Pure II sends each turn of its wheel on a light channel as a 1W ACTIVATE_MODE to
+/// all devices: `01 43 <direction> <step> <counter>` (originator, ACEI, direction, step, counter), then the
+/// 2-byte rolling sequence and the MAC. The direction byte is 0x11 for up and 0x10 for down, the counter rises by
+/// one per wheel frame, and every copy of a step (an LPM copy, then a normal one) carries the same sequence. The
+/// step byte counts detents: a Somfy LIGHT VAR io dimmer read back 5 % after step 00, 20 % after 03 and 45 % after
+/// 08, so a frame moves the light by `step + 1` detents of 5 % in its direction. The frame names no position, and its
+/// main bytes must not be read as one (0x11 would read as 8 %). Captured from a real remote
+/// (tests/corpus/captures/oneway/somfy_situo_5_variation_oneway_light_wheel_sx1276.yaml, GitHub issue #304).
+/// @{
+static constexpr uint8_t ONEWAY_DIM_STEP_PARAM_LEN = 5;         ///< originator, ACEI, direction, step, counter.
+static constexpr uint8_t ONEWAY_DIM_STEP_DIRECTION_OFFSET = 2;  ///< Data offset of the direction byte.
+static constexpr uint8_t ONEWAY_DIM_STEP_OFFSET = 3;            ///< Data offset of the step byte.
+static constexpr uint8_t ONEWAY_DIM_STEP_UP = 0x11;             ///< Direction byte: brighter.
+static constexpr uint8_t ONEWAY_DIM_STEP_DOWN = 0x10;           ///< Direction byte: dimmer.
 /// @}
 
 /// @name 1W temperature report

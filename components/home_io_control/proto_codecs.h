@@ -272,8 +272,11 @@ struct OneWayFrameInfo {
 /// also yields its rolling sequence, read from the two bytes in front of the 6-byte MAC at the end of
 /// the payload (a remote's frame carries 6 or 8 parameter bytes, so the end, not a fixed offset, locates it).
 /// One write-private frame is read too: the UP press of a VELUX remote (ONEWAY_VELUX_PRIVATE_OPEN_PARAMS) is an
-/// OPEN with a rolling sequence, without originator and ACEI. A frame whose command, length and fixed bytes match a
-/// known report layout (OneWayReport) is marked in `report`; it never carries a decoded command.
+/// OPEN with a rolling sequence, without originator and ACEI. A Situo Variation wheel step (an ACTIVATE_MODE of
+/// the ONEWAY_DIM_STEP_PARAM_LEN layout) keeps its originator and ACEI, names its direction and its detents in
+/// `intent` ("DIM UP 1"), carries the main bytes of a keep-position EXECUTE (POS_UNKNOWN) and yields its rolling
+/// sequence. A frame whose command, length and fixed bytes match a known report layout (OneWayReport) is marked in
+/// `report`; it never carries a decoded command.
 /// @param frame Parsed IoFrame with CTRL0_PROTOCOL_1W set.
 /// @return Populated OneWayFrameInfo.
 OneWayFrameInfo decode_1w_frame(const IoFrame &frame);
@@ -543,6 +546,36 @@ struct LimitationStatus {
 /// @param out Receives the decoded fields on success.
 /// @return false unless `f` is a CMD_LIMITATION_STATUS_RESP carrying exactly LIMITATION_RESP_DATA_SIZE bytes.
 bool decode_limitation_status(const IoFrame &f, LimitationStatus &out);
+
+/// @brief One decoded 7-byte CMD_LIMITATION_STATUS_RESP, the answer to the remote's longer limitation read.
+///
+/// Heard from a VELUX CVP 060090 window answering its KLR 200 remote (issue #272): `00 C8 00 00 00 02 00` in a rain
+/// lock, `00 C8 00 00 00 01 1B` and `00 64 00 00 00 01 12` during the remote's rain override. The last two bytes read
+/// as the originator and the remaining time of the public KLF 200 API (specification v3.18, section 10.5.4 and table
+/// 200: originator 1 = user, 2 = rain; time `(n + 1) * 30` s), as in LimitationStatus. The first three bytes follow
+/// LimitationStatus. The two bytes between value and originator read 00 in every sample, so their meaning is open.
+/// The layout rests on a handful of samples of one window and is an assumption.
+struct LimitationEntry {
+  uint8_t status_byte{0};   ///< data[0], raw; split like LimitationStatus::status_byte.
+  uint16_t value_raw{0};    ///< data[1..2], big-endian, position coding; the override's 50 % reads `64 00`.
+  uint16_t unknown_raw{0};  ///< data[3..4], big-endian; `00 00` in every sample, meaning unknown.
+  uint8_t originator{0};    ///< data[5], Command Originator that imposed the limit (ORIGINATOR_*).
+  uint8_t time_raw{0};      ///< data[6], remaining-time code; see limitation_time_seconds().
+};
+
+/// @brief Decode the longer limitation answer (assumed layout, see LimitationEntry).
+/// @param f A parsed frame.
+/// @param out Receives the decoded fields on success.
+/// @return false unless `f` is a CMD_LIMITATION_STATUS_RESP carrying exactly LIMITATION_ENTRY_RESP_DATA_SIZE bytes.
+bool decode_limitation_entry(const IoFrame &f, LimitationEntry &out);
+
+/// @brief Decode a request of the longer limitation read: `[selector] [parameter id] [00]` with a selector for which
+/// is_limitation_entry_selector() holds.
+/// @param f A parsed frame.
+/// @param selector Receives the selector byte (data[0]).
+/// @param parameter_id Receives the parameter id (data[1]).
+/// @return false unless `f` is a CMD_LIMITATION_STATUS_REQ of LIMITATION_REQ_DATA_SIZE bytes with such a selector.
+bool decode_limitation_entry_request(const IoFrame &f, uint8_t &selector, uint8_t &parameter_id);
 
 /// @brief Decode a limitation request (assumed layout `[selector] [parameter id] [00]`).
 /// @param f A parsed frame.

@@ -74,31 +74,35 @@ namespace home_io_control {
 /// @brief One named reading. Adding one is an enumerator before COUNT, its row in the table and its entry in the
 /// codegen mirror.
 enum class DeviceReading : uint8_t {
-  CENTRAL_HEATING_MODE,   ///< 1 while a mixed towel dryer runs on central heating (its element stays off); read
-                          ///< only, set on the dryer's panel.
-  OCCUPANCY_DETECTION,    ///< The heater's occupancy detection setting; a writable setting.
-  OCCUPANCY,              ///< Someone detected in the room.
-  ROOM_OCCUPANCY,         ///< A towel dryer's presence sensor sees someone in the room.
-  OPEN_WINDOW_DETECTION,  ///< The heater's open-window detection setting; a writable setting.
-  ENERGY_TOTAL,           ///< The energy the heater has counted, whole kWh.
-  BOOST_DURATION,         ///< The boost duration set on a towel dryer, minutes.
-  DRYING_DURATION,        ///< The duration of the last drying run a towel dryer started, minutes.
-  BOOST_DURATION_LIMIT,   ///< The maximum a towel dryer reports with its boost duration, minutes; a write above it is
-                          ///< refused.
-  DRYING_DURATION_LIMIT,  ///< The maximum a towel dryer reports with its drying duration, minutes; a write above it
-                          ///< is refused.
-  BOOST_REMAINING,        ///< Minutes left of a running boost; read only while a boost runs.
-  DRYING_REMAINING,       ///< Minutes left of a running drying run; read only while it runs.
-  REMAINING_TIME,         ///< Minutes left of whichever run is active, 0 with none (derived).
-  ROOM_TEMPERATURE,       ///< The room temperature the heater measures, degrees; NaN on a sensor fault.
-  SETPOINT,               ///< The comfort setpoint the heater holds, degrees.
-  MAX_SETPOINT,           ///< The highest setpoint the heater accepts, degrees.
-  MODE,                   ///< The heater's operating mode (HeatingMode).
-  REGULATOR_STATE,        ///< The regulator's state (HeatingRegulatorState).
-  WINDOW_OPEN,            ///< The heater's window sensor, 1 open and 0 closed.
-  TOWEL_MODE,             ///< A towel dryer's mode (TowelDryerMode).
-  TEMPORARY_STATE,        ///< A towel dryer's temporary state, the timed run it is in (HeatingTemporaryState).
-  WORKING_RATE,           ///< The share of the time the element heats, 0-100 %.
+  CENTRAL_HEATING_MODE,     ///< 1 while a mixed towel dryer runs on central heating (its element stays off); read
+                            ///< only, set on the dryer's panel.
+  OCCUPANCY_DETECTION,      ///< The heater's occupancy detection setting; a writable setting.
+  OCCUPANCY,                ///< Someone detected in the room.
+  ROOM_OCCUPANCY,           ///< A towel dryer's presence sensor sees someone in the room.
+  ROOM_HUMIDITY,            ///< The relative humidity a towel dryer's room sensor measures, percent.
+  ROOM_SENSOR_TEMPERATURE,  ///< The temperature a towel dryer's room sensor measures, degrees; not the heater's own
+                            ///< ROOM_TEMPERATURE.
+  ROOM_LIGHT_LEVEL,         ///< The light level a towel dryer's room sensor measures, on the dryer's own scale.
+  OPEN_WINDOW_DETECTION,    ///< The heater's open-window detection setting; a writable setting.
+  ENERGY_TOTAL,             ///< The energy the heater has counted, whole kWh.
+  BOOST_DURATION,           ///< The boost duration set on a towel dryer, minutes.
+  DRYING_DURATION,          ///< The duration of the last drying run a towel dryer started, minutes.
+  BOOST_DURATION_LIMIT,     ///< The maximum a towel dryer reports with its boost duration, minutes; a write above it is
+                            ///< refused.
+  DRYING_DURATION_LIMIT,    ///< The maximum a towel dryer reports with its drying duration, minutes; a write above it
+                            ///< is refused.
+  BOOST_REMAINING,          ///< Minutes left of a running boost; read only while a boost runs.
+  DRYING_REMAINING,         ///< Minutes left of a running drying run; read only while it runs.
+  REMAINING_TIME,           ///< Minutes left of whichever run is active, 0 with none (derived).
+  ROOM_TEMPERATURE,         ///< The room temperature the heater measures, degrees; NaN on a sensor fault.
+  SETPOINT,                 ///< The comfort setpoint the heater holds, degrees.
+  MAX_SETPOINT,             ///< The highest setpoint the heater accepts, degrees.
+  MODE,                     ///< The heater's operating mode (HeatingMode).
+  REGULATOR_STATE,          ///< The regulator's state (HeatingRegulatorState).
+  WINDOW_OPEN,              ///< The heater's window sensor, 1 open and 0 closed.
+  TOWEL_MODE,               ///< A towel dryer's mode (TowelDryerMode).
+  TEMPORARY_STATE,          ///< A towel dryer's temporary state, the timed run it is in (HeatingTemporaryState).
+  WORKING_RATE,             ///< The share of the time the element heats, 0-100 %.
   TOWEL_TEMPERATURE_IN_FORCE,  ///< The temperature a towel dryer holds right now, degrees.
   TEMPERATURE_IN_FORCE,        ///< The temperature a radiator holds right now, degrees.
   DEROGATED_SETPOINT,          ///< A heater's temporary override of its programme, degrees; 0 while none is active.
@@ -139,13 +143,13 @@ enum class DeviceReading : uint8_t {
   WEATHER_MIN_TEMPERATURE,
   /// The forecast maximum of a towel dryer's weather display, whole degrees; a writable setting.
   WEATHER_MAX_TEMPERATURE,
-  BOILER_ZONE_TEMPERATURE,  ///< The temperature an Atlantic boiler's zone reports, degrees.
-  BOILER_HEATING_TARGET,    ///< The temperature an Atlantic boiler's zone is heating to now, degrees.
-  BOILER_COMFORT_TARGET,    ///< The comfort temperature an Atlantic boiler's zone is set to, degrees.
-  BOILER_ECO_TARGET,        ///< The eco temperature an Atlantic boiler's zone is set to, degrees.
-  BOILER_HOT_WATER_TARGET,  ///< The temperature an Atlantic boiler heats hot water to, whole degrees.
-  BOILER_HEATING_MODE,      ///< The heating mode an Atlantic boiler's zone is set to (BoilerHeatingMode); a named,
-                            ///< writable setting.
+  ATLANTIC_ZONE_TEMPERATURE,  ///< The temperature an Atlantic heat pump's or boiler's first zone reports, degrees.
+  ATLANTIC_HEATING_TARGET,    ///< The temperature an Atlantic heat pump's or boiler's first zone heats to now, degrees.
+  BOILER_COMFORT_TARGET,      ///< The comfort temperature an Atlantic boiler's zone is set to, degrees.
+  BOILER_ECO_TARGET,          ///< The eco temperature an Atlantic boiler's zone is set to, degrees.
+  ATLANTIC_HOT_WATER_TARGET,  ///< The temperature an Atlantic heat pump or boiler heats hot water to, whole degrees.
+  BOILER_HEATING_MODE,        ///< The heating mode an Atlantic boiler's zone is set to (BoilerHeatingMode); a named,
+                              ///< writable setting.
   BOILER_HOT_WATER_COMFORT_TARGET,  ///< The comfort temperature an Atlantic boiler heats hot water to, whole degrees; a
                                     ///< writable setting.
   BOILER_HOT_WATER_ECO_TARGET,      ///< The eco temperature an Atlantic boiler heats hot water to, whole degrees; a
@@ -153,6 +157,16 @@ enum class DeviceReading : uint8_t {
   BOILER_TOTAL_ENERGY,              ///< The total gas energy an Atlantic boiler has counted, whole kWh.
   BOILER_HEATING_ENERGY,            ///< The gas energy an Atlantic boiler has counted for heating, whole kWh.
   BOILER_HOT_WATER_ENERGY,          ///< The gas energy an Atlantic boiler has counted for hot water, whole kWh.
+  BOILER_HEATING_PERIOD,            ///< The period that an Atlantic boiler's zone heats in now (BoilerHeatingPeriod).
+                                    ///< A named reading.
+  BOILER_ERROR_CODE,                ///< The error code an Atlantic boiler reports, 0 while it reports none.
+  BOILER_HOT_WATER_MODE,            ///< The hot-water mode that an Atlantic boiler is set to (BoilerHotWaterMode). A
+                                    ///< named, writable setting.
+  BOILER_HOT_WATER,                 ///< 1 while an Atlantic boiler's hot water is on, 0 while it is off. A writable
+                                    ///< setting.
+  BOILER_HOT_WATER_BOOST,           ///< 1 while an Atlantic boiler's hot-water boost is on. A writable setting.
+  BOILER_HEATING,                   ///< 1 while an Atlantic boiler's zone heats, 0 while its heating is off. A writable
+                                    ///< setting.
   COUNT,                            ///< Number of readings; not a reading.
 };
 
@@ -167,8 +181,29 @@ enum class BoilerHeatingMode : uint8_t {
   STOP = 7,                 ///< Heating is stopped.
 };
 
-/// The name every other mode value of a boiler zone shows as. It is a state the select shows and an option Home
-/// Assistant lists, never one the hub writes: choosing it sends nothing.
+/// @brief The periods that an Atlantic boiler's zone reports heating in. Any other value reads as
+///        BOILER_HEATING_MODE_OTHER.
+enum class BoilerHeatingPeriod : uint8_t {
+  STOP = 0,        ///< Heating is stopped.
+  COMFORT = 1,     ///< The zone heats to the comfort target.
+  ECO = 2,         ///< The zone heats to the eco target.
+  DEROGATION = 7,  ///< The zone heats to a temporary target, set on the room thermostat or in the vendor app.
+                   ///< \todo Not yet read from the hub: the value rests on the boiler owner's report in issue #281.
+};
+
+/// @brief The hot-water modes of an Atlantic boiler that the hub names and writes.
+/// @details The boiler's hot-water mode byte has further values, named in the boiler owner's table of the entry in
+///          issue #281 (manual 0, peak and off-peak times 2, external scheduling 4, peak and off-peak scheduling 5).
+///          The hub does not write them, and they show as BOILER_HEATING_MODE_OTHER.
+enum class BoilerHotWaterMode : uint8_t {
+  COMFORT = 1,              ///< Heats hot water to the hot-water comfort target.
+  INTERNAL_SCHEDULING = 3,  ///< Follows the boiler's own weekly programme.
+  STOP = 6,                 ///< Hot water is not heated.
+  ECO = 7,                  ///< Heats hot water to the hot-water eco target.
+};
+
+/// The name that every other mode or period value of a boiler shows as. A select lists it as an option, but the hub
+/// never writes it: choosing it sends nothing.
 inline constexpr const char *BOILER_HEATING_MODE_OTHER = "other";
 
 static_assert(static_cast<size_t>(DeviceReading::COUNT) <= DeviceReadingValues::SLOTS,
@@ -248,10 +283,18 @@ struct DerivedSource {
                                                     ///< a binary sensor shows; NONE for any other number.
 };
 
+/// @brief The recipe a data-object read uses instead of the row's own on a device with a capability.
+/// @details One entry of an appliance family's data object can be read from two kinds whose recipes differ only in the
+///          offsets they allow; the row then names one recipe and the capability that selects the other.
+struct RecipeOverride {
+  DeviceFeature feature;  ///< The capability a device has that is read through `recipe`.
+  uint8_t recipe;         ///< Row of the transfer recipe table.
+};
+
 /// @brief A reading that is a slice of a data object of the device, read on a schedule.
-/// @details The read is one TransferReader read of `recipe` at `offset` (a row of the recipe table the reader holds,
-///          and an offset that recipe allows); the value is `codec` applied to the bytes `first` to
-///          `first + length - 1` of what came back. The hub keeps it in IoDevice::reading_values.
+/// @details The read is one TransferReader read of `recipe` (see data_object_recipe()) at `offset` (a row of the
+///          recipe table the reader holds, and an offset that recipe allows); the value is `codec` applied to the
+///          bytes `first` to `first + length - 1` of what came back. The hub keeps it in IoDevice::reading_values.
 struct DataObjectSource {
   uint8_t recipe;      ///< Row of the transfer recipe table (TRANSFER_RECIPES in production).
   uint16_t offset;     ///< Offset the object is opened at; one the recipe allows.
@@ -259,10 +302,21 @@ struct DataObjectSource {
   uint8_t length;      ///< Number of bytes of the slice; at least what the codec reads.
   ValueCodec codec;    ///< How the slice maps onto a number.
   uint16_t max_value;  ///< Highest value of a bounded codec (decode_value()); 0 for the others.
-  /// The values the reading may take. A decoded value outside it is no value (ADR 0152): a boiler reports a heating
-  /// target of 0.0 while its heating is stopped, which is no temperature. Without it every decoded value counts.
+  /// The values the reading may take. A decoded value outside it is no usable value, a miss (ADR 0152). Without it
+  /// every decoded value counts.
   std::optional<ValueRange> range = std::nullopt;
+  /// The value the device answers when it has none (a stopped boiler's heating target of 0.0). It decodes as NaN, like
+  /// a sensor fault (decode_value()): the device did answer, so the reading shows no state at once.
+  std::optional<float> none_value = std::nullopt;
+  /// The recipe of a device that has the override's capability, in place of `recipe`.
+  std::optional<RecipeOverride> recipe_override = std::nullopt;
 };
+
+/// @brief The recipe a device reads a data-object reading through.
+/// @param source The reading's source.
+/// @param dev The device; its capabilities decide whether the source's override applies.
+/// @return The override's recipe when `dev` has its capability, else `source.recipe`.
+[[nodiscard]] uint8_t data_object_recipe(const DataObjectSource &source, const IoDevice &dev);
 
 /// @brief A reading that is the data of a device event, the answer to an event subscription.
 /// @details The hub sends the subscription again on every scheduled read (ADR 0064) and the device answers with the
@@ -546,8 +600,8 @@ std::optional<float> reading_value(const IoDevice &dev, DeviceReading reading, s
 /// @brief The value a data-object read carries for a reading.
 /// @param source The reading's slice and codec.
 /// @param data The bytes the transfer read returned.
-/// @return The decoded value, or nullopt when the slice lies beyond the data or the bytes are the codec's no-value
-///         pattern.
+/// @return The decoded value, NaN for the source's `none_value`, or nullopt when the slice lies beyond the data, the
+///         bytes are the codec's no-value pattern or the value is outside the source's range.
 std::optional<float> decode_data_object_reading(const DataObjectSource &source, std::span<const uint8_t> data);
 
 /// @brief The value an event report gives for an event reading.
@@ -876,7 +930,8 @@ void ask_reading(IoDevice &dev, DeviceReading reading);
 /// @brief Keep what a device answered for a register, in every reading that is the register or a part of it.
 /// @details Each reading decodes the value bytes by its part's codec, or by the register's codec without a part, and
 ///          keeps the result. A reading whose bytes the reply does not carry (a cut-off value, a byte the codec
-///          refuses) keeps what it held.
+///          refuses) keeps what it held. A reply that the register's row calls no value as a whole
+///          (register_reply_is_no_value(), a towel dryer without room sensors) is kept by no reading.
 /// @param dev The device record.
 /// @param fn The register.
 /// @param value_bytes The value bytes of the reply (register_reply_value()).

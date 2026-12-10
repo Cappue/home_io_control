@@ -2,6 +2,7 @@
 /// @brief Tests for the table of named device readings: its rows, the lookup of a value per source kind, the
 /// registers a reading makes the poll read, and the conditional reads of a towel dryer's runs.
 
+#include "proto_commands.h"
 #include "proto_device_readings.h"
 #include "proto_heating_profiles.h"
 #include "device_table_walk.h"
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -108,12 +110,112 @@ TEST(DeviceReadings, TheHeatPumpOutdoorTemperatureRowReadsItsEntryAndDropsAStale
   EXPECT_FALSE(decode_data_object_reading(*source, std::vector<uint8_t>{0x81, 0xFF, 0xFF})) << "no value";
 }
 
+// === The temperatures a heat pump and a boiler share ===
+
+namespace {
+
+/// The three readings the Atlantic heat pump (22/1) and boiler (22/2) show through one row each.
+constexpr DeviceReading SHARED_ATLANTIC_READINGS[] = {DeviceReading::ATLANTIC_ZONE_TEMPERATURE,
+                                                      DeviceReading::ATLANTIC_HEATING_TARGET,
+                                                      DeviceReading::ATLANTIC_HOT_WATER_TARGET};
+
+IoDevice atlantic_appliance(uint8_t subtype) {
+  IoDevice dev;
+  test::set_kind(dev, DeviceType::HEAT_PUMP, subtype);
+  return dev;
+}
+
+/// The data of the open at `offset` of the second step of `recipe`, as the hub builds it.
+std::vector<uint8_t> second_open_of(uint8_t recipe, uint16_t offset) {
+  IoFrame frame{};
+  EXPECT_TRUE(create_transfer_open(frame, test::OWN_ID, test::DST_ID, TRANSFER_RECIPES[recipe].opens[1].object, offset,
+                                   /*low_power=*/false));
+  return std::vector<uint8_t>(frame.data, frame.data + frame.data_len);
+}
+
+}  // namespace
+
+TEST(DeviceReadings, TheZoneAndHotWaterTemperaturesAreOneRowEachForTheHeatPumpAndTheBoiler) {
+  const IoDevice pump = atlantic_appliance(1);
+  const IoDevice boiler = atlantic_appliance(2);
+  for (const DeviceReading reading : SHARED_ATLANTIC_READINGS) {
+    const DeviceReadingRow *row = find_device_reading(reading);
+    ASSERT_NE(row, nullptr);
+    EXPECT_EQ(row->feature, DeviceFeature::ATLANTIC_TEMPERATURES) << row->name;
+    EXPECT_TRUE(device_can_have_reading(pump, *row)) << row->name;
+    EXPECT_TRUE(device_can_have_reading(boiler, *row)) << row->name;
+    EXPECT_EQ(device_reading_row(pump, reading), row) << "one row serves both kinds";
+    EXPECT_EQ(device_reading_row(boiler, reading), row) << "one row serves both kinds";
+  }
+}
+
+TEST(DeviceReadings, TheBoilerOnlyReadingsStayOffTheHeatPump) {
+  const IoDevice pump = atlantic_appliance(1);
+  for (const DeviceReading reading : {DeviceReading::BOILER_COMFORT_TARGET, DeviceReading::BOILER_ECO_TARGET,
+                                      DeviceReading::BOILER_HEATING_MODE, DeviceReading::BOILER_ERROR_CODE}) {
+    EXPECT_FALSE(device_can_have_reading(pump, *find_device_reading(reading)));
+  }
+}
+
+TEST(DeviceReadings, EachKindReadsTheSharedTemperaturesThroughItsOwnRecipeAndTheSameTwoStepRequest) {
+  const IoDevice pump = atlantic_appliance(1);
+  const IoDevice boiler = atlantic_appliance(2);
+  for (const DeviceReading reading : SHARED_ATLANTIC_READINGS) {
+    const auto &source = std::get<DataObjectSource>(find_device_reading(reading)->source);
+    SCOPED_TRACE(find_device_reading(reading)->name);
+    const uint8_t pump_recipe = data_object_recipe(source, pump);
+    const uint8_t boiler_recipe = data_object_recipe(source, boiler);
+    EXPECT_EQ(pump_recipe, TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP);
+    EXPECT_EQ(boiler_recipe, TRANSFER_RECIPE_ATLANTIC_BOILER);
+    // The heat pump's list allows the offset, as the boiler's does, and both recipes build the same two opens.
+    EXPECT_TRUE(transfer_recipe_allows_offset(TRANSFER_RECIPES[pump_recipe], source.offset));
+    EXPECT_TRUE(transfer_recipe_allows_offset(TRANSFER_RECIPES[boiler_recipe], source.offset));
+    for (const size_t step : {size_t{0}, size_t{1}}) {
+      IoFrame pump_open{};
+      IoFrame boiler_open{};
+      ASSERT_TRUE(create_transfer_open(pump_open, test::OWN_ID, test::DST_ID,
+                                       TRANSFER_RECIPES[pump_recipe].opens[step].object, source.offset, false));
+      ASSERT_TRUE(create_transfer_open(boiler_open, test::OWN_ID, test::DST_ID,
+                                       TRANSFER_RECIPES[boiler_recipe].opens[step].object, source.offset, false));
+      ASSERT_EQ(pump_open.data_len, boiler_open.data_len);
+      EXPECT_EQ(0, std::memcmp(pump_open.data, boiler_open.data, pump_open.data_len)) << "open " << step;
+    }
+  }
+  // Zone 1's room temperature as the heat pump's thermostats write it, and its target 0x00F0 + 1 (issue #244).
+  EXPECT_EQ(second_open_of(TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP, 0x018A),
+            (std::vector<uint8_t>{0x08, 0x0C, 0x00, 0x10, 0x02, 0x01, 0x8A, 0x00, 0x00}));
+  EXPECT_EQ(second_open_of(TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP, 0x00F1),
+            (std::vector<uint8_t>{0x08, 0x0C, 0x00, 0x10, 0x02, 0x00, 0xF1, 0x00, 0x00}));
+}
+
+TEST(DeviceReadings, AHeatPumpsSharedTemperaturesDecodeLikeTheBoilersAndKeepTheTargetRange) {
+  const auto source_of = [](DeviceReading reading) {
+    return std::get<DataObjectSource>(find_device_reading(reading)->source);
+  };
+  // Signed tenths after the marker byte: `80 00 B8` is 18.4, `80 FF 9C` is -10.0 (a room below zero).
+  EXPECT_FLOAT_EQ(*decode_data_object_reading(source_of(DeviceReading::ATLANTIC_ZONE_TEMPERATURE),
+                                              std::vector<uint8_t>{0x80, 0x00, 0xB8}),
+                  18.4F);
+  EXPECT_FLOAT_EQ(*decode_data_object_reading(source_of(DeviceReading::ATLANTIC_ZONE_TEMPERATURE),
+                                              std::vector<uint8_t>{0x80, 0xFF, 0x9C}),
+                  -10.0F);
+  const DataObjectSource target = source_of(DeviceReading::ATLANTIC_HEATING_TARGET);
+  EXPECT_FLOAT_EQ(*decode_data_object_reading(target, std::vector<uint8_t>{0x80, 0x00, 0xD7}), 21.5F);
+  EXPECT_FALSE(decode_data_object_reading(target, std::vector<uint8_t>{0x80, 0x01, 0x5F})) << "above 35 degrees";
+  EXPECT_FALSE(decode_data_object_reading(target, std::vector<uint8_t>{0x81, 0xFF, 0xFF})) << "no value";
+  EXPECT_EQ(*decode_data_object_reading(source_of(DeviceReading::ATLANTIC_HOT_WATER_TARGET),
+                                        std::vector<uint8_t>{0x80, 0x37}),
+            55.0F);
+}
+
 TEST(DeviceReadings, ABoilerHeatingTargetOfZeroIsNoTargetAndTheBoilerSettingsReadTheirMarkedBytes) {
-  const DeviceReadingRow *target = find_device_reading(DeviceReading::BOILER_HEATING_TARGET);
+  const DeviceReadingRow *target = find_device_reading(DeviceReading::ATLANTIC_HEATING_TARGET);
   ASSERT_NE(target, nullptr);
   const auto &source = std::get<DataObjectSource>(target->source);
   EXPECT_FLOAT_EQ(*decode_data_object_reading(source, std::vector<uint8_t>{0x80, 0x00, 0xD7}), 21.5F);
-  EXPECT_FALSE(decode_data_object_reading(source, std::vector<uint8_t>{0x80, 0x00, 0x00})) << "stopped heating";
+  const std::optional<float> stopped = decode_data_object_reading(source, std::vector<uint8_t>{0x80, 0x00, 0x00});
+  ASSERT_TRUE(stopped.has_value()) << "the boiler answered";
+  EXPECT_TRUE(std::isnan(*stopped)) << "stopped heating is no target";
   EXPECT_FALSE(decode_data_object_reading(source, std::vector<uint8_t>{0x80, 0x01, 0x5F})) << "above 35 degrees";
   // The owner's reads: `80 02` is eco in the mode, `80 41` is 65 and `80 37` is 55 in the hot-water targets.
   const auto read = [](DeviceReading reading, uint8_t value) {
@@ -123,6 +225,9 @@ TEST(DeviceReadings, ABoilerHeatingTargetOfZeroIsNoTargetAndTheBoilerSettingsRea
   EXPECT_EQ(read(DeviceReading::BOILER_HEATING_MODE, 0x02), 2.0F);
   EXPECT_EQ(read(DeviceReading::BOILER_HOT_WATER_COMFORT_TARGET, 0x41), 65.0F);
   EXPECT_EQ(read(DeviceReading::BOILER_HOT_WATER_ECO_TARGET, 0x37), 55.0F);
+  const std::optional<float> hot_water_stopped = read(DeviceReading::ATLANTIC_HOT_WATER_TARGET, 0x00);
+  ASSERT_TRUE(hot_water_stopped.has_value());
+  EXPECT_TRUE(std::isnan(*hot_water_stopped)) << "stopped hot water is no target";
   EXPECT_STREQ(find_device_reading(DeviceReading::BOILER_HEATING_MODE)->value_name(2), "eco");
   const DeviceReadingRow &mode = *find_device_reading(DeviceReading::BOILER_HEATING_MODE);
   for (const uint8_t unnamed : {0, 4, 5, 6})
@@ -131,6 +236,66 @@ TEST(DeviceReadings, ABoilerHeatingTargetOfZeroIsNoTargetAndTheBoilerSettingsRea
   EXPECT_FALSE(named_value_is_writable(mode, 4));
   EXPECT_EQ(plan_value_write(IoDevice{}, mode, 4.0F).refusal, ValueWriteRefusal::UNNAMED);
   EXPECT_EQ(plan_value_write(IoDevice{}, mode, 7.0F).refusal, ValueWriteRefusal::NONE);
+}
+
+TEST(DeviceReadings, ABoilerReportsTheHeatingPeriodOfItsZoneByNameAndItsErrorCode) {
+  const DeviceReadingRow &period = *find_device_reading(DeviceReading::BOILER_HEATING_PERIOD);
+  const auto &period_source = std::get<DataObjectSource>(period.source);
+  EXPECT_EQ(period_source.offset, 0x0063);
+  EXPECT_EQ(decode_data_object_reading(period_source, std::vector<uint8_t>{0x80, 0x02}), 2.0F);
+  EXPECT_STREQ(period.value_name(0), "stop");
+  EXPECT_STREQ(period.value_name(1), "comfort");
+  EXPECT_STREQ(period.value_name(2), "eco");
+  EXPECT_STREQ(period.value_name(7), "derogation");
+  EXPECT_STREQ(period.value_name(3), "other");
+  EXPECT_FALSE(period.write.has_value()) << "read only";
+  const auto &error = std::get<DataObjectSource>(find_device_reading(DeviceReading::BOILER_ERROR_CODE)->source);
+  EXPECT_EQ(error.offset, 0x02DA);
+  EXPECT_EQ(decode_data_object_reading(error, std::vector<uint8_t>{0x80, 0x00, 0x00}), 0.0F);
+  EXPECT_EQ(decode_data_object_reading(error, std::vector<uint8_t>{0x95}), std::nullopt) << "the one-byte nothing";
+  for (const uint16_t offset : {period_source.offset, error.offset})
+    EXPECT_TRUE(transfer_recipe_allows_offset(TRANSFER_RECIPES[TRANSFER_RECIPE_ATLANTIC_BOILER], offset)) << offset;
+}
+
+TEST(DeviceReadings, ABoilersHotWaterSettingsReadTheirMarkedBytesAndAreWrittenAsTheirEntries) {
+  const DeviceReadingRow &mode = *find_device_reading(DeviceReading::BOILER_HOT_WATER_MODE);
+  EXPECT_EQ(decode_data_object_reading(std::get<DataObjectSource>(mode.source), std::vector<uint8_t>{0x80, 0x03}),
+            3.0F);
+  EXPECT_EQ(reading_value_kind(mode), ReadingValueKind::NAMED);
+  const std::pair<uint8_t, const char *> names[] = {{1, "comfort"}, {3, "scheduling"}, {6, "stop"}, {7, "eco"}};
+  for (const auto &[code, name] : names) {
+    EXPECT_STREQ(mode.value_name(code), name);
+    EXPECT_EQ(mode.value_for_name(name), code) << name;
+  }
+  for (const uint8_t unnamed : {0, 2, 4, 5})
+    EXPECT_STREQ(mode.value_name(unnamed), "other") << int{unnamed};
+  EXPECT_EQ(plan_value_write(IoDevice{}, mode, 2.0F).refusal, ValueWriteRefusal::UNNAMED);
+  const ValueWritePlan stop = plan_value_write(IoDevice{}, mode, 6.0F);
+  ASSERT_EQ(stop.refusal, ValueWriteRefusal::NONE);
+  ASSERT_TRUE(stop.transfer_entry.has_value());
+  EXPECT_EQ(stop.transfer_entry->offset, 0x005C);
+  for (const DeviceReading flag :
+       {DeviceReading::BOILER_HOT_WATER, DeviceReading::BOILER_HOT_WATER_BOOST, DeviceReading::BOILER_HEATING}) {
+    const DeviceReadingRow &row = *find_device_reading(flag);
+    const auto &source = std::get<DataObjectSource>(row.source);
+    EXPECT_EQ(reading_value_kind(row), ReadingValueKind::FLAG) << row.name;
+    EXPECT_EQ(decode_data_object_reading(source, std::vector<uint8_t>{0x80, 0x01}), 1.0F) << row.name;
+    EXPECT_EQ(decode_data_object_reading(source, std::vector<uint8_t>{0x40}), std::nullopt) << row.name;
+    const ValueWritePlan off = plan_value_write(IoDevice{}, row, 0.0F);
+    ASSERT_EQ(off.refusal, ValueWriteRefusal::NONE) << row.name;
+    ASSERT_TRUE(off.transfer_entry.has_value()) << row.name;
+    EXPECT_EQ(off.transfer_entry->offset, source.offset) << row.name;
+  }
+  // Hot water off is the mode stop, so a write of either reads the other back.
+  const auto reads_back = [](DeviceReading written, DeviceReading changed) {
+    const auto &changes = find_device_reading(written)->write->changes;
+    return std::ranges::find(changes, changed) != changes.end();
+  };
+  EXPECT_TRUE(reads_back(DeviceReading::BOILER_HOT_WATER, DeviceReading::BOILER_HOT_WATER_MODE));
+  EXPECT_TRUE(reads_back(DeviceReading::BOILER_HOT_WATER_MODE, DeviceReading::BOILER_HOT_WATER));
+  // Heating off is the heating mode stop in the same way.
+  EXPECT_TRUE(reads_back(DeviceReading::BOILER_HEATING, DeviceReading::BOILER_HEATING_MODE));
+  EXPECT_TRUE(reads_back(DeviceReading::BOILER_HEATING_MODE, DeviceReading::BOILER_HEATING));
 }
 
 TEST(DeviceReadings, AnAnyNonZeroSliceTheDataCutsOffIsNoValue) {
@@ -420,7 +585,8 @@ TEST(DeviceReadings, TheAskedRowsAreInTheOrderOfTheRegisters) {
 TEST(DeviceReadings, TheHubKeepsEveryRegisterItReadsAndTheRowsThatReadThem) {
   // Literal counts, so a register the hub keeps or a row that reads one is dropped or added only as a decision and not
   // as a side effect. A register is kept when a row of the table reads it, whatever its codec decodes; the water
-  // heater's heating-state register is read by three rows, one per part of its value.
+  // heater's heating-state register is read by three rows, one per part of its value, and a towel dryer's room sensors
+  // by three more.
   size_t rows = 0;
   std::set<DeviceRegister> kept;
   for (const DeviceReadingRow &row : device_readings()) {
@@ -429,8 +595,8 @@ TEST(DeviceReadings, TheHubKeepsEveryRegisterItReadsAndTheRowsThatReadThem) {
       kept.insert(source->fn);
     }
   }
-  EXPECT_EQ(kept.size(), 40u) << "registers the hub keeps";
-  EXPECT_EQ(rows, 47u) << "rows with a register source";
+  EXPECT_EQ(kept.size(), 41u) << "registers the hub keeps";
+  EXPECT_EQ(rows, 50u) << "rows with a register source";
   EXPECT_EQ(std::ranges::count_if(device_readings(),
                                   [](const DeviceReadingRow &row) {
                                     const auto *source = std::get_if<RegisterSource>(&row.source);
@@ -599,6 +765,7 @@ TEST(DeviceReadings, AReadingsValueKindFollowsItsCodecOrNames) {
     const auto *parameter = std::get_if<StatusFunctionalParameterSource>(&row.source);
     const auto *main = std::get_if<StatusMainParameterSource>(&row.source);
     const auto *derived = std::get_if<DerivedSource>(&row.source);
+    const auto *object = std::get_if<DataObjectSource>(&row.source);
     // A flag is a register read as a flag, a part of a register read as one, a field of a status parameter, a main
     // parameter that equals a value, a derived reading that says so, or the answer to a limitation read (the rain
     // flag).
@@ -610,6 +777,7 @@ TEST(DeviceReadings, AReadingsValueKindFollowsItsCodecOrNames) {
                       (parameter != nullptr && parameter->form == StatusParameterForm::FIELD_EQUALS) ||
                       (main != nullptr && main->form == StatusValueForm::EQUALS) ||
                       (derived != nullptr && derived->codec == ValueCodec::BINARY) ||
+                      (object != nullptr && object->codec == ValueCodec::MARKED_BINARY) ||
                       std::holds_alternative<LimitationSource>(row.source);
     EXPECT_EQ(reading_value_kind(row), flag ? ReadingValueKind::FLAG : ReadingValueKind::NUMBER) << row.name;
   }
@@ -648,11 +816,14 @@ TEST(DeviceReadings, OnlyTheHeatingLevelTheWaterHeaterModeTheBatteryStateAndTheW
     EXPECT_EQ(row.value_name != nullptr,
               row.reading == DeviceReading::HEATING_LEVEL || row.reading == DeviceReading::HOT_WATER_MODE ||
                   row.reading == DeviceReading::BATTERY_STATE || row.reading == DeviceReading::WEATHER_CONDITION ||
-                  row.reading == DeviceReading::BOILER_HEATING_MODE)
+                  row.reading == DeviceReading::BOILER_HEATING_MODE ||
+                  row.reading == DeviceReading::BOILER_HEATING_PERIOD ||
+                  row.reading == DeviceReading::BOILER_HOT_WATER_MODE)
         << row.name;
     // The name of a value is written by name only where an entity asks for it: the weather icon is the one.
-    EXPECT_EQ(row.value_for_name != nullptr,
-              row.reading == DeviceReading::WEATHER_CONDITION || row.reading == DeviceReading::BOILER_HEATING_MODE)
+    EXPECT_EQ(row.value_for_name != nullptr, row.reading == DeviceReading::WEATHER_CONDITION ||
+                                                 row.reading == DeviceReading::BOILER_HEATING_MODE ||
+                                                 row.reading == DeviceReading::BOILER_HOT_WATER_MODE)
         << row.name;
   }
   const DeviceReadingRow *battery = find_device_reading(DeviceReading::BATTERY_STATE);
@@ -736,6 +907,133 @@ TEST(DeviceReadings, TheDryersPresenceIsTheFirstByteOfItsAnswerAndAShortAnswerIs
   EXPECT_FALSE(answer({0x02, 0x00})) << "not a flag";
   EXPECT_FLOAT_EQ(*reading_value(dev, DeviceReading::ROOM_OCCUPANCY), 0.0F) << "nothing but a value replaces a state";
   EXPECT_FALSE(reading_value(dev, DeviceReading::OCCUPANCY).has_value()) << "the radiator's reading is another one";
+}
+
+// === A towel dryer's room sensors ===
+
+namespace {
+
+/// Store a room sensors answer of a dryer, as a poll does; true when a reading now holds a value from it.
+bool store_room_sensors(IoDevice &dev, const std::vector<uint8_t> &value_bytes) {
+  return store_register_reply(dev, DeviceRegister::ROOM_SENSORS, value_bytes);
+}
+
+}  // namespace
+
+TEST(DeviceReadings, TheDryersRoomSensorsAreThreeSlicesOfOneRegisterOnOneCapability) {
+  for (const DeviceReading reading :
+       {DeviceReading::ROOM_HUMIDITY, DeviceReading::ROOM_SENSOR_TEMPERATURE, DeviceReading::ROOM_LIGHT_LEVEL}) {
+    const DeviceReadingRow *row = find_device_reading(reading);
+    ASSERT_NE(row, nullptr);
+    EXPECT_EQ(row->poll, ReadingPoll::WHEN_ASKED) << row->name << ": opt-in";
+    EXPECT_EQ(row->feature, std::optional(DeviceFeature::ROOM_SENSORS)) << row->name;
+    EXPECT_EQ(reading_register(reading), DeviceRegister::ROOM_SENSORS) << row->name;
+    EXPECT_EQ(reading_value_kind(*row), ReadingValueKind::NUMBER) << row->name;
+  }
+  EXPECT_NE(DeviceReading::ROOM_SENSOR_TEMPERATURE, DeviceReading::ROOM_TEMPERATURE) << "not the heater's own";
+}
+
+TEST(DeviceReadings, TheRoomSensorsOfTheSymphoniksPushedFrameDecodeToLightHumidityAndTemperature) {
+  IoDevice dev;
+  // `00 0A 00 79 01 DD 00` (issue #263): nobody, light 10, 37.7 %, 22.1 degrees.
+  EXPECT_TRUE(store_room_sensors(dev, {0x00, 0x0A, 0x00, 0x79, 0x01, 0xDD, 0x00}));
+  EXPECT_FLOAT_EQ(*reading_value(dev, DeviceReading::ROOM_LIGHT_LEVEL), 10.0F);
+  EXPECT_FLOAT_EQ(*reading_value(dev, DeviceReading::ROOM_HUMIDITY), 37.7F);
+  EXPECT_FLOAT_EQ(*reading_value(dev, DeviceReading::ROOM_SENSOR_TEMPERATURE), 22.1F);
+  EXPECT_FALSE(reading_value(dev, DeviceReading::ROOM_OCCUPANCY).has_value()) << "the presence byte is not read here";
+}
+
+TEST(DeviceReadings, EveryRoomSensorsValueTheSymphonikPushedIsARoomsValue) {
+  // The eleven value bytes of register 0x0140 that a Thermor Symphonik pushed in two tests of about an hour (issue
+  // #263, which gives the value bytes and not the frames). Over that hour the humidity ran 37.7 to 38.2 % and the
+  // temperature 22.1 to 21.8 degrees, while the light level fell from 10 to 0.
+  const std::vector<std::vector<uint8_t>> pushed = {
+      {0x00, 0x0A, 0x00, 0x79, 0x01, 0xDD, 0x00}, {0x01, 0x01, 0x00, 0x79, 0x01, 0xDC, 0x00},
+      {0x00, 0x09, 0x00, 0x7A, 0x01, 0xDC, 0x00}, {0x00, 0x08, 0x00, 0x7B, 0x01, 0xDC, 0x00},
+      {0x00, 0x08, 0x00, 0x7C, 0x01, 0xDB, 0x00}, {0x00, 0x07, 0x00, 0x7C, 0x01, 0xDA, 0x00},
+      {0x01, 0x01, 0x00, 0x7C, 0x01, 0xDA, 0x00}, {0x00, 0x06, 0x00, 0x7C, 0x01, 0xDA, 0x00},
+      {0x01, 0x01, 0x00, 0x7C, 0x01, 0xDA, 0x00}, {0x01, 0x04, 0x00, 0x7C, 0x01, 0xDA, 0x00},
+      {0x00, 0x00, 0x00, 0x7E, 0x01, 0xDA, 0x00},
+  };
+  for (const std::vector<uint8_t> &value : pushed) {
+    EXPECT_FALSE(register_reply_is_no_value(DeviceRegister::ROOM_SENSORS, value));
+    IoDevice dev;
+    ASSERT_TRUE(store_room_sensors(dev, value));
+    EXPECT_NEAR(*reading_value(dev, DeviceReading::ROOM_HUMIDITY), 37.95F, 0.26F);
+    EXPECT_NEAR(*reading_value(dev, DeviceReading::ROOM_SENSOR_TEMPERATURE), 21.95F, 0.16F);
+    EXPECT_LE(*reading_value(dev, DeviceReading::ROOM_LIGHT_LEVEL), 10.0F);
+  }
+
+  IoDevice last;
+  ASSERT_TRUE(store_room_sensors(last, pushed.back()));
+  EXPECT_FLOAT_EQ(*reading_value(last, DeviceReading::ROOM_LIGHT_LEVEL), 0.0F) << "a light level of 0 is a value";
+  EXPECT_FLOAT_EQ(*reading_value(last, DeviceReading::ROOM_HUMIDITY), 38.2F);
+  EXPECT_FLOAT_EQ(*reading_value(last, DeviceReading::ROOM_SENSOR_TEMPERATURE), 21.8F);
+}
+
+TEST(DeviceReadings, TheRoomTemperatureIsSignedAndTheLightLevelUsesTheWholeWord) {
+  IoDevice dev;
+  EXPECT_TRUE(store_room_sensors(dev, {0x01, 0x34, 0x12, 0xE8, 0x01, 0x9C, 0xFF}));
+  EXPECT_FLOAT_EQ(*reading_value(dev, DeviceReading::ROOM_LIGHT_LEVEL), 4660.0F) << "0x1234";
+  EXPECT_FLOAT_EQ(*reading_value(dev, DeviceReading::ROOM_HUMIDITY), 48.8F);
+  EXPECT_FLOAT_EQ(*reading_value(dev, DeviceReading::ROOM_SENSOR_TEMPERATURE), -10.0F) << "a cold room";
+}
+
+TEST(DeviceReadings, ADryerWithoutRoomSensorsAnswersAPatternThatGivesNoReadingAValue) {
+  IoDevice dev;
+  ASSERT_TRUE(store_room_sensors(dev, {0x00, 0x0A, 0x00, 0x79, 0x01, 0xDD, 0x00}));
+
+  // The Allure's answer (issue #285): light 0, humidity 100.0 % and temperature 0 together. Nothing is stored, and the
+  // readings keep what they held until the poll marks them absent.
+  const std::vector<uint8_t> absent = {0x00, 0x00, 0x00, 0xE8, 0x03, 0x00, 0x00};
+  EXPECT_TRUE(register_reply_is_no_value(DeviceRegister::ROOM_SENSORS, absent));
+  EXPECT_FALSE(store_room_sensors(dev, absent));
+  EXPECT_FLOAT_EQ(*reading_value(dev, DeviceReading::ROOM_HUMIDITY), 37.7F);
+
+  IoDevice fresh;
+  EXPECT_FALSE(store_room_sensors(fresh, absent));
+  for (const DeviceReading reading :
+       {DeviceReading::ROOM_HUMIDITY, DeviceReading::ROOM_SENSOR_TEMPERATURE, DeviceReading::ROOM_LIGHT_LEVEL})
+    EXPECT_FALSE(reading_value(fresh, reading).has_value());
+}
+
+TEST(DeviceReadings, OnlyTheWholePatternMeansNoSensorsAndTheRoomsEachValueIsAValueOnItsOwn) {
+  const auto no_value = [](std::vector<uint8_t> bytes) {
+    return register_reply_is_no_value(DeviceRegister::ROOM_SENSORS, bytes);
+  };
+  EXPECT_TRUE(no_value({0x01, 0x00, 0x00, 0xE8, 0x03, 0x00, 0x00})) << "the presence byte is not part of the rule";
+  EXPECT_FALSE(no_value({0x00, 0x01, 0x00, 0xE8, 0x03, 0x00, 0x00})) << "light 1";
+  EXPECT_FALSE(no_value({0x00, 0x00, 0x00, 0xE7, 0x03, 0x00, 0x00})) << "99.9 %";
+  EXPECT_FALSE(no_value({0x00, 0x00, 0x00, 0xE8, 0x03, 0x01, 0x00})) << "0.1 degrees";
+  EXPECT_FALSE(no_value({0x00, 0x00, 0x00, 0xE8, 0x03, 0x00})) << "a cut-off answer is not the pattern";
+  EXPECT_FALSE(no_value({})) << "an empty answer is another case: no bytes at all";
+  EXPECT_FALSE(register_reply_is_no_value(DeviceRegister::ROOM_OCCUPANCY, std::vector<uint8_t>{0x00, 0x00}))
+      << "another register has no such pattern";
+}
+
+TEST(DeviceReadings, ACutOffRoomSensorsAnswerKeepsOnlyTheValuesItCarries) {
+  IoDevice dev;
+  EXPECT_TRUE(store_room_sensors(dev, {0x00, 0x0A, 0x00, 0x79, 0x01}));
+  EXPECT_FLOAT_EQ(*reading_value(dev, DeviceReading::ROOM_LIGHT_LEVEL), 10.0F);
+  EXPECT_FLOAT_EQ(*reading_value(dev, DeviceReading::ROOM_HUMIDITY), 37.7F);
+  EXPECT_FALSE(reading_value(dev, DeviceReading::ROOM_SENSOR_TEMPERATURE).has_value()) << "the word is cut off";
+}
+
+TEST(DeviceReadings, TheRoomSensorsRegisterIsOneReadHoweverManyOfTheThreeAreAsked) {
+  IoDevice towel_dryer;
+  test::set_kind(towel_dryer, DeviceType::ELECTRICAL_HEATER, 1, DeviceModel::TOWEL_DRYER);
+  IoDevice radiator;
+  test::set_kind(radiator, DeviceType::ELECTRICAL_HEATER, 1, DeviceModel::NONE);
+  const auto reads = [](const IoDevice &dev) {
+    const HeaterPollList list = device_poll_reads(dev, ReadingPoll::WHEN_ASKED);
+    return std::count(list.begin(), list.end(), DeviceRegister::ROOM_SENSORS);
+  };
+
+  EXPECT_EQ(reads(towel_dryer), 0) << "nothing asked for it";
+  ask_register_reading(towel_dryer, DeviceRegister::ROOM_SENSORS);
+  EXPECT_EQ(reads(towel_dryer), 1) << "three slices, one read";
+  ask_register_reading(radiator, DeviceRegister::ROOM_SENSORS);
+  EXPECT_EQ(reads(radiator), 0) << "a radiator has no room sensors, asked or not";
 }
 
 TEST(DeviceReadings, ASettingIsTheRegisterItWrites) {

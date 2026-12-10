@@ -117,6 +117,11 @@ class DiagnosticProbes {
   ///     resulting minimum, 1 = resulting maximum (any other index is rejected, a sweep reaching
   ///     past 1 is rejected whole). The reply is reported raw plus a decode labelled "assumed
   ///     layout" in `ManagementActionResult::decoded`; it is never applied to the device record.
+  ///   - "limitation_entry": create_limitation_entry_read() (CMD_LIMITATION_STATUS_REQ 0x25), `index` is the
+  ///     selector byte itself, 0, 1 or 0x40, the three a VELUX KLR 200 remote was heard sending; any other index
+  ///     is rejected. Not sweepable. The reply (7 data bytes when the window answers) is reported raw plus a
+  ///     decode labelled "assumed layout" in `ManagementActionResult::decoded`; it is never applied to the
+  ///     device record.
   ///   - "subscribe_event": create_subscribe_event() (CMD_SUBSCRIBE_EVENT 0x73), `index` 0 = battery
   ///     level event 0x2001, 1 = local sensor event 0x2005 (any other index is rejected). It changes
   ///     device state: it stores a subscription with no confirmed way to remove it, so it is not
@@ -152,8 +157,9 @@ class DiagnosticProbes {
   ///     untested; `0x01xx` is the one climate support reads.
   ///   - "execute_priority": create_execute_stop_at_priority(), a STOP at the ACEI level given as `index` (2 to 7).
   ///   - "priority_level": create_priority_level_request() (CMD_PRIORITY_LEVEL_REQ 0x19), `index` = the one data
-  ///     byte, a priority level 2 to 7 (0 and 1 are refused, as for "execute_priority"). Not sweepable: only
-  ///     devices with no lock active have answered it, with `FE 05`, so it is not known to be a pure read. The answer
+  ///     byte, a priority level 2 to 7 (0 and 1 are refused, as for "execute_priority"). Not sweepable: it has
+  ///     behaved as a read on the few devices that answered it (`FE 05` with no lock at that level, a
+  ///     CMD_PRIORITY_LEVEL_RESP from a motor locked at it), which is too few to sweep on. The answer
   ///     (CMD_PRIORITY_LEVEL_RESP, an error answer or silence) is reported raw and never decoded or applied to the
   ///     device record.
   ///
