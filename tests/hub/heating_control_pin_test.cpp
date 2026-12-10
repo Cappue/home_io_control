@@ -497,7 +497,7 @@ VerifiedRun run_with_replies(const std::string &function, const std::string &val
 constexpr uint8_t ECO_SETBACK_REGISTER = 0x04;
 constexpr const char *SETBACK_MESSAGE = "setback must be between 2.0 and 9.0 in steps of 0.5";
 
-/// The model name register and the name a Divali reports in it (US-010: "Divali H" on the Bureau).
+/// The model name register and the name a Divali H reports in it.
 constexpr uint8_t MODEL_NAME_REGISTER = 0x19;
 const std::vector<uint8_t> DIVALI_H = {'D', 'i', 'v', 'a', 'l', 'i', ' ', 'H'};
 
@@ -507,14 +507,14 @@ constexpr uint8_t RECORD_REGISTER = 0x1E;
 const std::vector<uint8_t> THU = {0x03};
 const std::vector<uint8_t> MON = {0x00};
 
-/// Thursday with no comfort period, as the Bureau answered a read of it on 2026-12-08.
+/// Thursday with no comfort period.
 const std::vector<uint8_t> THU_EMPTY_RECORD = {0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-/// Thursday 07:00-08:00 (half hours 14 to 16): the record the vendor app wrote to the Bureau on 2026-12-08.
+/// Thursday 07:00-08:00 (half hours 14 to 16): the record the vendor app was seen writing to a Divali H (ADR 0158).
 const std::vector<uint8_t> THU_MORNING_RECORD = {0x03, 0x0E, 0x10, 0x00, 0x00, 0x00, 0x00};
 
-/// Monday with no comfort period, then Monday 04:00-06:00 (half hours 8 to 12), as the Bureau answered on 2026-12-08.
+/// Monday with no comfort period, then Monday 06:30-08:00 (half hours 13 to 16).
 const std::vector<uint8_t> MONDAY_EMPTY_RECORD = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-const std::vector<uint8_t> MONDAY_EARLY_RECORD = {0x00, 0x08, 0x0C, 0x00, 0x00, 0x00, 0x00};
+const std::vector<uint8_t> MONDAY_MORNING_RECORD = {0x00, 0x0D, 0x10, 0x00, 0x00, 0x00, 0x00};
 
 }  // namespace
 
@@ -605,15 +605,15 @@ TEST(HeatingControlPin, AProgrammeDayIsSentAsTheFunctionNameIsTypedInAnyCase) {
 TEST(HeatingControlPin, MondayIsReadWithItsOwnDayAsTheParameter) {
   // A read of 0x011E without a parameter answers a day the hub does not choose; Monday is named like any other day.
   const VerifiedRun run = run_with_replies(
-      "set_programme_day", "mon 04:00-06:00",
+      "set_programme_day", "mon 06:30-08:00",
       {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H), register_reply(GET, RECORD_REGISTER, MONDAY_EMPTY_RECORD),
-       register_reply(SET, RECORD_REGISTER, MONDAY_EARLY_RECORD),
-       register_reply(GET, RECORD_REGISTER, MONDAY_EARLY_RECORD)});
+       register_reply(SET, RECORD_REGISTER, MONDAY_MORNING_RECORD),
+       register_reply(GET, RECORD_REGISTER, MONDAY_MORNING_RECORD)});
   EXPECT_TRUE(run.result.success) << run.result.message;
-  EXPECT_EQ(run.result.message, "programme mon 04:00-06:00 written and read back: [00 08 0C 00 00 00 00]");
+  EXPECT_EQ(run.result.message, "programme mon 06:30-08:00 written and read back: [00 0D 10 00 00 00 00]");
   ASSERT_EQ(run.payloads.size(), 4u);
   EXPECT_EQ(run.payloads[1], register_reply(GET, RECORD_REGISTER, MON));
-  EXPECT_EQ(run.payloads[2], register_reply(SET, RECORD_REGISTER, MONDAY_EARLY_RECORD));
+  EXPECT_EQ(run.payloads[2], register_reply(SET, RECORD_REGISTER, MONDAY_MORNING_RECORD));
   EXPECT_EQ(run.payloads[3], register_reply(GET, RECORD_REGISTER, MON));
 }
 
@@ -740,23 +740,23 @@ namespace {
 
 constexpr uint8_t COMFORT_SETPOINT_REGISTER = 0x03;
 
-/// The Bureau's week as read on 2026-12-08: Monday 04:00-06:00, Sunday 09:00-10:00, the other days empty.
+/// A week of Monday 06:30-08:00 and Sunday 10:00-11:00, the other days empty.
 std::vector<std::vector<uint8_t>> week_records() {
   std::vector<std::vector<uint8_t>> records;
   for (uint8_t day = 0; day < 7; day++)
     records.push_back({day, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
-  records[0] = MONDAY_EARLY_RECORD;
-  records[6] = {0x06, 0x12, 0x14, 0x00, 0x00, 0x00, 0x00};
+  records[0] = MONDAY_MORNING_RECORD;
+  records[6] = {0x06, 0x14, 0x16, 0x00, 0x00, 0x00, 0x00};
   return records;
 }
 
-/// The answers to a whole read: the model, the seven days, an eco setback of 3.5 K and a comfort setpoint of 19.0 °C.
+/// The answers to a whole read: the model, the seven days, an eco setback of 3.0 K and a comfort setpoint of 20.0 °C.
 std::vector<std::vector<uint8_t>> whole_read_replies() {
   std::vector<std::vector<uint8_t>> replies = {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)};
   for (const std::vector<uint8_t> &record : week_records())
     replies.push_back(register_reply(GET, RECORD_REGISTER, record));
-  replies.push_back(register_reply(GET, ECO_SETBACK_REGISTER, {0x23, 0x00}));
-  replies.push_back(register_reply(GET, COMFORT_SETPOINT_REGISTER, {0xBE, 0x00}));
+  replies.push_back(register_reply(GET, ECO_SETBACK_REGISTER, {0x1E, 0x00}));
+  replies.push_back(register_reply(GET, COMFORT_SETPOINT_REGISTER, {0xC8, 0x00}));
   return replies;
 }
 
@@ -775,11 +775,11 @@ TEST(HeatingControlPin, TheProgrammeIsReadDayByDayThenTheSetbackAndTheComfortSet
   const VerifiedRun run = run_with_replies("read_programme", "", whole_read_replies());
   EXPECT_TRUE(run.result.success) << run.result.message;
   EXPECT_FALSE(run.result.verified) << "a read writes nothing to verify";
-  EXPECT_EQ(run.result.message, "programme read: mon 04:00-06:00; tue; wed; thu; fri; sat; sun 09:00-10:00; "
-                                "eco_setback 3.5; comfort_setpoint 19.0");
+  EXPECT_EQ(run.result.message, "programme read: mon 06:30-08:00; tue; wed; thu; fri; sat; sun 10:00-11:00; "
+                                "eco_setback 3.0; comfort_setpoint 20.0");
   EXPECT_EQ(run.result.programme,
-            R"({"mon":["04:00-06:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["09:00-10:00"],)"
-            R"("eco_setback":3.5,"comfort_setpoint":19.0})");
+            R"({"mon":["06:30-08:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["10:00-11:00"],)"
+            R"("eco_setback":3.0,"comfort_setpoint":20.0})");
   ASSERT_EQ(run.payloads.size(), 10u) << "the model, seven days, the setback and the comfort setpoint";
   EXPECT_EQ(run.payloads[0], register_reply(GET, MODEL_NAME_REGISTER)) << "the model is read first";
   for (uint8_t day = 0; day < 7; day++)

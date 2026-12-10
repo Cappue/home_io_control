@@ -7,48 +7,49 @@
 ## Context
 
 [ADR 0156](0156-a-divalis-programme-and-eco-setback-are-written-and-read-back.md) decision 3 wrote a day by
-read-modify-write of the whole programme register. Its field results (2026-12-06) show that the radiator refuses every
-such write with `CMD_ERROR_RESP` result `0x80` (`COMMAND_REJECTED`). ADR 0156 then added a temporary diagnostic,
+read-modify-write of the whole programme register. Its field results show that the radiator refuses every such write
+with `CMD_ERROR_RESP` result `0x80` (`COMMAND_REJECTED`). ADR 0156 then added a temporary diagnostic,
 `probe_programme_record`, to look for a write that the radiator accepts.
 
-The facts below all come from one Atlantic Divali H, whose model register `0x0119` reads "Divali H". Times are UTC.
+The facts below all come from one Atlantic Divali H, whose model register `0x0119` reads "Divali H". The first four
+come from one session, in this order.
 
-- **The record alone, to its own register, is refused.** On 2026-12-06 at 23:08Z, the diagnostic wrote Thursday
-  07:00-08:00 as the 7-byte record alone (`03 0E 10 00 00 00 00`) to `0x0133`, twice. Both writes were refused with
-  `0x80 COMMAND_REJECTED`, and `0x0133` stayed unchanged.
-- **The record written to `0x011E` is accepted and filed by its day byte.** At 23:09Z, the same record was written
-  to `0x011E` and acknowledged. `0x0133` then read `03 0E 10 00 00 00 00 04 00 00 00 00 00 00`: Thursday in its
-  place and Friday unchanged. The display showed Thursday's comfort period from 07:00 to 08:00. `0x011E` read back
-  unchanged: `00 08 0C 00 00 00 00`, Monday's record.
-- **The second day of a register, 3 periods and 24:00.** At 23:15Z, Friday 06:00-07:00 12:00-13:00 22:00-24:00 was
-  written to `0x011E` and acknowledged. `0x0133` read `03 0E 10 00 00 00 00 04 0C 0E 18 1A 2C 30`: Friday is written
-  in place, Thursday is unchanged, and the end 24:00 is stored as half hour 48 (`0x30`) and reads back as such. The
-  display showed the 3 periods.
-- **Put back.** At 23:17Z, Thursday and Friday were written back empty through `0x011E`, and `0x0133` returned to
-  its original value.
-- **Monday.** On 2026-12-07 at 22:22Z, Monday 04:00-06:00 (`00 08 0C 00 00 00 00`) was written through `0x011E`,
-  acknowledged, and read back in `0x0131`.
-- **What `0x011E` reads.** On 2026-12-08, `0x011E` was read four times: while the display showed Wednesday, then
-  Friday, then Wednesday being edited, then no menu. Each read returned Monday's record `00 08 0C 00 00 00 00`. A read
-  of `0x011E` does not show the day last written, nor the day on the display. These four reads sent no parameter:
+- **The record alone, to its own register, is refused.** The diagnostic wrote Thursday 07:00-08:00 as the 7-byte
+  record alone (`03 0E 10 00 00 00 00`) to `0x0133`, twice. Both writes were refused with `0x80 COMMAND_REJECTED`, and
+  `0x0133` stayed unchanged.
+- **The record written to `0x011E` is accepted and filed by its day byte.** The same record was then written to
+  `0x011E` and acknowledged. `0x0133` then read `03 0E 10 00 00 00 00 04 00 00 00 00 00 00`: Thursday in its place
+  and Friday unchanged. The display showed Thursday's comfort period from 07:00 to 08:00. `0x011E` read back
+  unchanged, as Monday's record.
+- **The second day of a register, 3 periods and 24:00.** Friday 06:00-07:00 12:00-13:00 22:00-24:00 was written to
+  `0x011E` and acknowledged. `0x0133` read `03 0E 10 00 00 00 00 04 0C 0E 18 1A 2C 30`: Friday is written in place,
+  Thursday is unchanged, and the end 24:00 is stored as half hour 48 (`0x30`) and reads back as such. The display
+  showed the 3 periods.
+- **Put back.** Thursday and Friday were written back empty through `0x011E`, and `0x0133` returned to its original
+  value.
+- **Monday.** A record for Monday, with one comfort period, was written through `0x011E`, acknowledged, and read back
+  in `0x0131`.
+- **What `0x011E` reads.** `0x011E` was read four times: while the display showed Wednesday, then Friday, then
+  Wednesday being edited, then no menu. Each read returned Monday's record. A read of `0x011E` does not show the day
+  last written, nor the day on the display. These four reads sent no parameter:
   a read without a parameter answers a day the hub does not choose. [ADR 0158](0158-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md)
   shows that a read takes the day as a parameter and answers that day's record.
 - **A header byte of `0x0131` changes on its own.** ADR 0156 says that the 6 header bytes `00 00 00 01 00 00` were
   never seen to change. The fourth byte reads `00` or `01` from one read to the next on the same radiator, with no
   write. It seems to follow the presence register `0x0110`, with a delay: 10 of 13 reads that have both agree, and the
-  3 others came right after someone arrived or left. This is a hypothesis, not established.
-- **An open question.** Monday's record held 04:00-06:00 until 2026-12-06 at 23:17Z. It was found empty on
-  2026-12-07 at 21:39Z. Nobody changed it on the display, and the hub wrote nothing to the programme in between. The
-  cause is unknown. One hypothesis is that the last write to `0x011E` (Friday empty, at 23:17:40Z) was later applied
-  to Monday as well. On 2026-12-08, at midnight, a change from BASIC to PROG and a change from Off to PROG left Monday
-  intact. A field trial will test the hypothesis with this function: write Friday as it already is, then read Monday
-  at once, an hour later and the next morning.
+  3 others came right after that register changed. This is a hypothesis, not established.
+- **An open question.** Monday's record held its comfort period until the end of the session above, and was found
+  empty the next day. Nobody changed it on the display, and the hub wrote nothing to the programme in between. The
+  cause is unknown. One hypothesis is that the last write to `0x011E` of that session (Friday empty) was later applied
+  to Monday as well. A change from BASIC to PROG and a change from Off to PROG, both later, left Monday intact. A field
+  trial will test the hypothesis with this function: write Friday as it already is, then read Monday at once, an hour
+  later and the next morning.
 
 ## Options considered
 
 1. **What the read-back compares.**
    - Option (a): compare the whole register with the value read before the write, the day's record spliced in. It
-     fails whenever the header byte of `0x0131` moves between the two reads. On 2026-12-08 that byte went from `01`
+     fails whenever the header byte of `0x0131` moves between the two reads. That byte was once seen to go from `01`
      to `00` within about two minutes, with no write, so it can move between a read and its read-back.
    - Option (b), chosen: compare only the day's 7 bytes, at the day's place in the layout.
 2. **Whether to keep the diagnostic.** It was kept until the trials settled which write the radiator accepts. They
@@ -58,7 +59,7 @@ The facts below all come from one Atlantic Divali H, whose model register `0x011
 
 1. **The day is written as its record to `0x011E`.** `set_programme_day` sends the 7-byte record
    `<day> <start1> <end1> <start2> <end2> <start3> <end3>` to `0x011E`, as an 11-byte payload: `0C 61 01 1E` and the
-   record. For example, `mon 04:00-06:00` is sent as `0C 61 01 1E 00 08 0C 00 00 00 00`. The radiator files the record
+   record. For example, `mon 06:30-08:00` is sent as `0C 61 01 1E 00 0D 10 00 00 00 00`. The radiator files the record
    in the day's own register, by its first byte. The hub never writes `0x0131` to `0x0134`. This replaces ADR 0156
    decision 3, the read-modify-write of the whole register.
 2. **The checks before the write are those of ADR 0156 decision 2, unchanged.** The model name must start with

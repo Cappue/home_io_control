@@ -19,11 +19,11 @@ namespace {
 
 using Bytes = std::vector<uint8_t>;
 
-/// Answers of the Bureau's Divali H to reads of 0x011E on 2026-12-08, after the four header bytes: Monday
-/// 04:00-06:00, an empty Saturday and Sunday 09:00-10:00.
-const Bytes MONDAY_READ = {0x00, 0x08, 0x0C, 0x00, 0x00, 0x00, 0x00};
+/// Answers to reads of 0x011E by the day, after the four header bytes: Monday 06:30-08:00, an empty Saturday and
+/// Sunday 10:00-11:00.
+const Bytes MONDAY_READ = {0x00, 0x0D, 0x10, 0x00, 0x00, 0x00, 0x00};
 const Bytes SATURDAY_READ = {0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-const Bytes SUNDAY_READ = {0x06, 0x12, 0x14, 0x00, 0x00, 0x00, 0x00};
+const Bytes SUNDAY_READ = {0x06, 0x14, 0x16, 0x00, 0x00, 0x00, 0x00};
 
 ProgrammeDay parsed(const std::string &text) {
   std::string error;
@@ -108,15 +108,15 @@ TEST(HeatingProgrammeParse, EveryRefusalSaysWhy) {
 // === A day's record, and the record a read of the day answers ===
 
 TEST(HeatingProgrammeRecord, ARecordIsTheDayThenAStartAndAnEndPerPeriod) {
-  EXPECT_EQ(encode_programme_day(parsed("tue 10:30-11:30 13:00-16:00")),
-            (Record{0x01, 0x15, 0x17, 0x1A, 0x20, 0x00, 0x00}))
-      << "the Tuesday a Divali H showed as 10:30-11:30 and 13:00-16:00";
+  EXPECT_EQ(encode_programme_day(parsed("tue 06:30-08:00 18:00-22:30")),
+            (Record{0x01, 0x0D, 0x10, 0x24, 0x2D, 0x00, 0x00}))
+      << "Tuesday 06:30-08:00 and 18:00-22:30, in half hours since midnight";
 }
 
 TEST(HeatingProgrammeRecordIn, TheAnswerToAReadOfTheDayIsItsRecord) {
-  EXPECT_EQ(record_of(MONDAY_READ, 0), (Record{0x00, 0x08, 0x0C, 0x00, 0x00, 0x00, 0x00}));
+  EXPECT_EQ(record_of(MONDAY_READ, 0), (Record{0x00, 0x0D, 0x10, 0x00, 0x00, 0x00, 0x00}));
   EXPECT_EQ(record_of(SATURDAY_READ, 5), (Record{0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}));
-  EXPECT_EQ(record_of(SUNDAY_READ, 6), (Record{0x06, 0x12, 0x14, 0x00, 0x00, 0x00, 0x00}));
+  EXPECT_EQ(record_of(SUNDAY_READ, 6), (Record{0x06, 0x14, 0x16, 0x00, 0x00, 0x00, 0x00}));
 }
 
 TEST(HeatingProgrammeRecordIn, AnAnswerThatIsNotTheDaysRecordIsNeverTakenForIt) {
@@ -139,9 +139,9 @@ TEST(HeatingProgrammeRecordIn, AnAnswerThatIsNotTheDaysRecordIsNeverTakenForIt) 
 // === The write payload ===
 
 TEST(HeatingProgrammeWrite, ADayIsWrittenAsItsRecordTo011E) {
-  // The write that put the Bureau's Monday back on 2026-12-07, acknowledged and read back in 0x0131.
-  EXPECT_EQ(encode_programme_day_write(parsed("mon 04:00-06:00")),
-            (Bytes{0x0C, 0x61, 0x01, 0x1E, 0x00, 0x08, 0x0C, 0x00, 0x00, 0x00, 0x00}));
+  // The write header 0C 61 01 1E, then the day's 7-byte record (ADR 0157 decision 1).
+  EXPECT_EQ(encode_programme_day_write(parsed("mon 06:30-08:00")),
+            (Bytes{0x0C, 0x61, 0x01, 0x1E, 0x00, 0x0D, 0x10, 0x00, 0x00, 0x00, 0x00}));
   EXPECT_EQ(encode_programme_day_write(parsed("fri")),
             (Bytes{0x0C, 0x61, 0x01, 0x1E, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}))
       << "a day with no comfort period";
@@ -159,26 +159,26 @@ TEST(HeatingProgrammeFormat, ADayReadsAsTheActionTakesIt) {
 
 namespace {
 
-/// The Bureau's programme as read on 2026-12-08: Monday 04:00-06:00, Sunday 09:00-10:00, the other days empty; an eco
-/// setback of 3.5 K and a comfort setpoint of 19.0 °C.
-ProgrammeReading bureau_reading() {
+/// A programme of Monday 06:30-08:00 and Sunday 10:00-11:00, the other days empty; an eco setback of 3.0 K and a
+/// comfort setpoint of 20.0 °C.
+ProgrammeReading sample_reading() {
   ProgrammeReading reading;
   for (uint8_t day = 0; day < PROGRAMME_DAY_COUNT; day++)
     reading.days[day].day = day;
   reading.days[0] = decode_programme_day(record_of(MONDAY_READ, 0));
   reading.days[6] = decode_programme_day(record_of(SUNDAY_READ, 6));
-  reading.eco_setback_k = 3.5F;
-  reading.comfort_setpoint_c = 19.0F;
+  reading.eco_setback_k = 3.0F;
+  reading.comfort_setpoint_c = 20.0F;
   return reading;
 }
 
 }  // namespace
 
 TEST(HeatingProgrammeRead, ARecordDecodesToTheDayItsBytesHold) {
-  EXPECT_EQ(decode_programme_day(record_of(MONDAY_READ, 0)), parsed("mon 04:00-06:00"));
+  EXPECT_EQ(decode_programme_day(record_of(MONDAY_READ, 0)), parsed("mon 06:30-08:00"));
   EXPECT_EQ(decode_programme_day(record_of(SATURDAY_READ, 5)), parsed("sat"));
-  EXPECT_EQ(decode_programme_day(Record{0x01, 0x15, 0x17, 0x1A, 0x20, 0x00, 0x00}),
-            parsed("tue 10:30-11:30 13:00-16:00"));
+  EXPECT_EQ(decode_programme_day(Record{0x01, 0x0D, 0x10, 0x24, 0x2D, 0x00, 0x00}),
+            parsed("tue 06:30-08:00 18:00-22:30"));
   EXPECT_EQ(decode_programme_day(Record{0x04, 0x0A, 0x2E, 0x00, 0x00, 0x2A, 0x30}).periods[2],
             (ProgrammePeriod{0x2A, 0x30}))
       << "the periods stay in the record's order, unchecked";
@@ -191,16 +191,16 @@ TEST(HeatingProgrammeRead, EachDayHasTheNameTheActionGivesIt) {
 }
 
 TEST(HeatingProgrammeRead, TheMessageListsTheDaysThenTheSetbackAndTheComfortSetpoint) {
-  EXPECT_EQ(format_programme_reading(bureau_reading()),
-            "mon 04:00-06:00; tue; wed; thu; fri; sat; sun 09:00-10:00; eco_setback 3.5; comfort_setpoint 19.0");
+  EXPECT_EQ(format_programme_reading(sample_reading()),
+            "mon 06:30-08:00; tue; wed; thu; fri; sat; sun 10:00-11:00; eco_setback 3.0; comfort_setpoint 20.0");
 }
 
 TEST(HeatingProgrammeRead, TheProgrammeFieldIsOneJsonObject) {
-  EXPECT_EQ(programme_reading_json(bureau_reading()),
-            R"({"mon":["04:00-06:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["09:00-10:00"],)"
-            R"("eco_setback":3.5,"comfort_setpoint":19.0})");
+  EXPECT_EQ(programme_reading_json(sample_reading()),
+            R"({"mon":["06:30-08:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["10:00-11:00"],)"
+            R"("eco_setback":3.0,"comfort_setpoint":20.0})");
 
-  ProgrammeReading full = bureau_reading();
+  ProgrammeReading full = sample_reading();
   full.days[2] = parsed("wed 05:00-09:00 12:00-13:30 17:00-24:00");
   EXPECT_NE(programme_reading_json(full).find(R"("wed":["05:00-09:00","12:00-13:30","17:00-24:00"])"),
             std::string::npos)

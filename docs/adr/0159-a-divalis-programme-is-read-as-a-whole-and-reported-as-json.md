@@ -33,7 +33,7 @@ the setback.
    programme.
 3. **The result.** `success` is true only when all ten reads succeeded. `verified` is false, because nothing was
    written. `message` is `programme read: ` followed by the seven days, each formatted as `set_programme_day` formats
-   a day, separated by `; `, then `eco_setback 3.5; comfort_setpoint 19.0` (`format_programme_reading()`).
+   a day, separated by `; `, then `eco_setback 3.0; comfort_setpoint 20.0` (`format_programme_reading()`).
 4. **A new optional event field, `programme`.** `EVENT_FIELD_PROGRAMME` in `hub_event_fields.h` carries
    `ManagementActionResult::programme`. The field is present only for a complete read. It holds one JSON object built
    by `programme_reading_json()`: a key per day, `mon` to `sun`, holds the comfort periods as `"HH:MM-HH:MM"` strings
@@ -41,7 +41,7 @@ the setback.
    ends with `eco_setback` (kelvin) and `comfort_setpoint` (degrees Celsius), each with one decimal. For example:
 
    ```json
-   {"mon":["04:00-06:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["09:00-10:00"],"eco_setback":3.5,"comfort_setpoint":19.0}
+   {"mon":["06:30-08:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["10:00-11:00"],"eco_setback":3.0,"comfort_setpoint":20.0}
    ```
 
    The periods are reported as the radiator holds them: `decode_programme_day()` does not check them, so the reader

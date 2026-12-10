@@ -1019,7 +1019,7 @@ During the reads, a failure ends the action with one of these messages:
 
 `success` is `true` only when all ten reads succeeded. The result `message` then reads, for example:
 
-- `programme read: mon 04:00-06:00; tue; wed; thu; fri; sat; sun 09:00-10:00; eco_setback 3.5; comfort_setpoint 19.0`
+- `programme read: mon 06:30-08:00; tue; wed; thu; fri; sat; sun 10:00-11:00; eco_setback 3.0; comfort_setpoint 20.0`
 
 On success, the result event also carries a `programme` field. It is one JSON object, as a string. Each day, `mon`
 to `sun`, holds that day's comfort periods as `"HH:MM-HH:MM"` strings, in the order the record holds them. A day with
@@ -1028,7 +1028,7 @@ they are not checked. The object then holds `eco_setback` in kelvin and `comfort
 a number with one decimal:
 
 ```json
-{"mon":["04:00-06:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["09:00-10:00"],"eco_setback":3.5,"comfort_setpoint":19.0}
+{"mon":["06:30-08:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["10:00-11:00"],"eco_setback":3.0,"comfort_setpoint":20.0}
 ```
 
 In Home Assistant, the `from_json` filter parses the field. For example,

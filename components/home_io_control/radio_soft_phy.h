@@ -63,7 +63,7 @@ static constexpr uint8_t UART_PROBE_MAX_BIT_OFFSET = 10;
 /// A UART line rests high between characters, and a transmitter that hands its UART the next byte
 /// late leaves it there for a bit time or more. The Atlantic io-homecontrol pilot-wire interface
 /// (ref. 602 251) pauses one or two bit times inside most of its frames, most often right after the
-/// destination address (SX1262 logs, 2026-12-05). Read at a fixed 10-bit stride, each such frame was
+/// destination address, as received on an SX1262. Read at a fixed 10-bit stride, each such frame was
 /// lost from the pause on — `decoded_len=5` and a "did not parse as a frame" line for a frame whose
 /// CRC is valid. Skipping the idle bits resynchronizes on every start bit, as a hardware UART does.
 /// Two is the longest pause seen and three leaves a bit of margin; acceptance still rests on the frame

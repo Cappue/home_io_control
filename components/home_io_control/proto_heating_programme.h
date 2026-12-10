@@ -151,14 +151,14 @@ const char *programme_day_name(uint8_t day);
 std::string format_programme_day(const ProgrammeDay &day);
 
 /// @return The reading as the action's message shows it: the seven days separated by `; `, then
-///         `eco_setback 3.5; comfort_setpoint 19.0`.
+///         `eco_setback 3.0; comfort_setpoint 20.0`.
 std::string format_programme_reading(const ProgrammeReading &reading);
 
 /// @brief The reading as the `programme` field of the action's result event: one JSON object.
 /// @details A key per day, `mon` to `sun`, holding its comfort periods as `HH:MM-HH:MM` strings in the record's order
 ///          (an empty array for a day with none); then `eco_setback` in kelvin and `comfort_setpoint` in degrees
 ///          Celsius, each with one decimal. For example
-///          `{"mon":["05:00-09:00","17:00-23:00"],"tue":[],...,"eco_setback":3.5,"comfort_setpoint":19.0}`.
+///          `{"mon":["05:00-09:00","17:00-23:00"],"tue":[],...,"eco_setback":3.0,"comfort_setpoint":20.0}`.
 /// @param reading A complete reading.
 /// @return The JSON text.
 std::string programme_reading_json(const ProgrammeReading &reading);

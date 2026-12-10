@@ -13,8 +13,8 @@ write them. The evidence that stands in this repository comes from two Divali ra
 
 - **The programme.** It sits in registers `0x0131` to `0x0134`. A day is a 7-byte record
   `<day> <start1> <end1> <start2> <end2> <start3> <end3>`. Day 0 is Monday. Times count half hours since midnight, and
-  `00 00` is an empty period. Monday with comfort 05:30-06:00 reads `00 0B 0C 00 00 00 00`; Sunday 09:00-10:00 reads
-  `06 12 14 00 00 00 00`. The display offers at most 3 comfort periods a day, set to the half hour.
+  `00 00` is an empty period. For example, Monday with comfort 06:30-08:00 is `00 0D 10 00 00 00 00`, and Sunday
+  10:00-11:00 is `06 14 16 00 00 00 00`. The display offers at most 3 comfort periods a day, set to the half hour.
 - **The layout.** `0x0131` holds 13 bytes: 6 header bytes `00 00 00 01 00 00`, never seen to change, then Monday's
   record. `0x0132` holds Tuesday then Wednesday (14 bytes). `0x0133` holds Thursday then Friday (14 bytes). `0x0134`
   holds Saturday, Sunday and 2 more bytes (16 bytes), which read `00 00` while the radiator follows its internal
@@ -77,7 +77,7 @@ to another model could damage what it holds.
 
 ## Field results
 
-Field trial on 2026-12-06, on an Atlantic Divali H (`0x0119` reads "Divali H"), with a gateway built from this ADR.
+Field trial on an Atlantic Divali H (`0x0119` reads "Divali H"), with a gateway built from this ADR.
 
 - `set_eco_setback` 2.0, 2.5, then 2.0 was written, read back (`verified: true`) and shown on the display as
   -2.0, -2.5 and -2.0 °C.

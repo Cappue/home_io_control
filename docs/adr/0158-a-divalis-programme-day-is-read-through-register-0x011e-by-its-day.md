@@ -12,15 +12,12 @@ bytes, two days per register, and 6 header bytes before Monday in `0x0131`. One 
 own, with no write. ADR 0157 also says that a read of `0x011E` answers Monday's record whatever was written; those
 reads sent no parameter.
 
-On 2026-12-08 the hub's frame log (build flag `IOHOME_FRAME_LOG`) recorded the vendor's Cozytouch bridge talking to
-the same radiators. In each poll round the bridge reads all seven days of every radiator as `0C 60 01 1E <day>`. The
-day is a one-byte parameter after the register number: `00` for Monday to `06` for Sunday. The radiator answers
-`0C 60 01 1E` followed by that day's 7-byte record. The answers recorded were:
-
-- a Divali H, Monday `00 08 0C 00 00 00 00` (04:00-06:00);
-- a Divali H, Saturday `05 00 00 00 00 00 00`;
-- a Divali H, Sunday `06 12 14 00 00 00 00` (09:00-10:00);
-- a Divali V, Wednesday `02 0A 2E 00 00 00 00` (05:00-23:00).
+The hub's frame log (build flag `IOHOME_FRAME_LOG`) recorded the vendor's Cozytouch bridge talking to the same
+radiators. In each poll round the bridge reads all seven days of every radiator as `0C 60 01 1E <day>`. The day is a
+one-byte parameter after the register number: `00` for Monday to `06` for Sunday. The radiator answers `0C 60 01 1E`
+followed by that day's 7-byte record. Answers were recorded from a Divali H for Monday, Saturday and Sunday, and from
+a Divali V for Wednesday. Each record started with the day asked for, followed by that day's comfort periods in the
+record layout of ADR 0156. An empty Saturday answered `05 00 00 00 00 00 00`.
 
 The vendor app's programme edits on the Divali H were writes `0C 61 01 1E 03 0E 10 00 00 00 00` (Thursday 07:00-08:00
 added) and `0C 61 01 1E 03 00 00 00 00 00 00` (period removed). These are byte for byte the payload that

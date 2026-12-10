@@ -114,7 +114,7 @@ TEST(SyncWordDerivation, RegisterValueDoesNotItselfDecodeAsUart) {
 
 // === Idle bits between cells (UART_MAX_IDLE_BITS) ===
 // The Atlantic pilot-wire interface (ref. 602 251) pauses one or two bit times inside most of its
-// frames. Regression for the SX1262 logs of 2026-12-05, where a fixed 10-bit stride lost every such
+// frames. Regression for the frames received on an SX1262, where a fixed 10-bit stride lost every such
 // frame from the pause on although its CRC was valid.
 
 // Up to UART_MAX_IDLE_BITS idle bits between two cells are skipped; one more ends the decode there.
