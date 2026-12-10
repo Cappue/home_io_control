@@ -532,10 +532,11 @@ HeaterControllerHub IOHomeControlComponent::make_heater_controller_hub_() {
     switch (this->exchange_and_record_(device_id, request, response, {false, 0, max_tries})) {
       case RequestResult::REPLY:
         return HeaterExchangeResult::REPLY;
+      case RequestResult::ERROR_REPLY:
+        return HeaterExchangeResult::ERROR_REPLY;
       case RequestResult::FAILED:
       case RequestResult::ACCEPTED_NO_PAYLOAD:
       case RequestResult::UNCONFIRMED:
-      case RequestResult::ERROR_REPLY:
         break;
     }
     return HeaterExchangeResult::NO_REPLY;
@@ -600,6 +601,15 @@ ManagementActionsHub IOHomeControlComponent::make_management_actions_hub_() {
   hub.read_heating_register = [this](const std::string &device_id, DeviceRegister fn, float *value_out,
                                      uint8_t max_tries) {
     return this->heater_controller_.read_heating_register(device_id, fn, value_out, max_tries);
+  };
+  hub.write_heating_register_verified = [this](const std::string &device_id, DeviceRegister fn, float value) {
+    return this->heater_controller_.write_heating_register_verified(device_id, fn, value);
+  };
+  hub.write_programme_day = [this](const std::string &device_id, const ProgrammeDay &day) {
+    return this->heater_controller_.write_programme_day(device_id, day);
+  };
+  hub.read_programme = [this](const std::string &device_id) {
+    return this->heater_controller_.read_programme(device_id);
   };
   hub.pair_declared_device = [this](const std::string &device_id) { return this->pair_declared_device_(device_id); };
   hub.pull_key_from = [this](const uint8_t *controller) { return this->pull_key_from_(controller); };
@@ -1093,6 +1103,7 @@ void IOHomeControlComponent::dump_config() {
   ESP_LOGCONFIG(detail::TAG, "  Devices: %zu", this->registry_.size());
   this->dump_device_power_class_config_();
   this->dump_linked_remotes_config_();
+  this->dump_push_sub_nodes_config_();
 
   this->dump_oneway_controllers_config_();
 
@@ -1143,6 +1154,18 @@ void IOHomeControlComponent::dump_linked_remotes_config_() const {
             ESP_LOGCONFIG(detail::TAG, "    - remote %s -> device %s", remote_id.c_str(), device_id.c_str());
         });
   }
+}
+
+void IOHomeControlComponent::dump_push_sub_nodes_config_() const {
+  size_t count = 0;
+  this->registry_.for_each_push_sub_node(
+      [&count](const std::string & /*sub_id*/, const std::string & /*heater_id*/) { ++count; });
+  if (count == 0)
+    return;
+  ESP_LOGCONFIG(detail::TAG, "  Heater Push Sub-nodes: %zu", count);
+  this->registry_.for_each_push_sub_node([](const std::string &sub_id, const std::string &heater_id) {
+    ESP_LOGCONFIG(detail::TAG, "    - sub-node %s -> heater %s", sub_id.c_str(), heater_id.c_str());
+  });
 }
 
 bool IOHomeControlComponent::is_oneway_identity_address_(const std::string &node_id) const {

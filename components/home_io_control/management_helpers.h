@@ -55,6 +55,9 @@ struct ManagementActionResult {
                                       ///< different meaning).
   std::string response_hex;           ///< Probe reply's full raw wire hex, for pasting into
                                       ///< scripts/corpus/ingest.py.
+  std::string programme;              ///< A Divali's programme as JSON, from `heating_control` function
+                                      ///< `read_programme` when every part of it was read (programme_reading_json());
+                                      ///< empty otherwise.
   std::string decoded;                ///< Rendering of the probe reply for the replies this codebase can
                                       ///< decode (currently a limitation reply, labelled "assumed layout");
                                       ///< empty otherwise. Reported beside the raw hex, never instead of it.

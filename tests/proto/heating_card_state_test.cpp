@@ -137,6 +137,13 @@ TEST(HeatingCardReduce, AnOffHeaterIsNotIdleAndTheActionFollowsTheRegulator) {
   test::store_reading(r, DeviceReading::REGULATOR_STATE, static_cast<int16_t>(HeatingRegulatorState::STANDBY));
   EXPECT_EQ(reduced(test::radiator_profile(), r).action, HeatingAction::IDLE);
 
+  test::store_reading(r, DeviceReading::REGULATOR_STATE, static_cast<int16_t>(HeatingRegulatorState::HEATING));
+  EXPECT_EQ(reduced(test::radiator_profile(), r).action, HeatingAction::HEATING);
+
+  test::store_reading(r, DeviceReading::REGULATOR_STATE, static_cast<int16_t>(HeatingRegulatorState::NONE));
+  EXPECT_EQ(reduced(test::radiator_profile(), r).action, HeatingAction::OFF)
+      << "a regulator that regulates nothing (state 0) is inactive, not idle";
+
   test::store_reading(r, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::OFF));
   test::store_reading(r, DeviceReading::REGULATOR_STATE, static_cast<int16_t>(HeatingRegulatorState::HEATING));
   EXPECT_EQ(reduced(test::radiator_profile(), r).action, HeatingAction::OFF);
@@ -544,17 +551,28 @@ TEST(HeatingCard, TheRegisterAndLevelProfilesHaveBeenRunOnHardware) {
   EXPECT_EQ(heating_hardware_status(&unconfirmed_writes), HeatingHardwareStatus::WRITES_EXPERIMENTAL);
 }
 
-// === The target of a radiator in auto is the temperature in force ===
+// === The target of a radiator is 0x012A in PROG, and COMFORT_SETPOINT in AUTO and HEAT ===
 
-TEST(HeatingCard, ARadiatorInProgOrAutoShowsTheTemperatureInForceAsItsTargetAndInHeatTheComfortSetpoint) {
-  for (const HeatingMode mode : {HeatingMode::PROG, HeatingMode::AUTO}) {
-    IoDevice readings;
-    test::store_reading(readings, DeviceReading::MODE, static_cast<int16_t>(mode));
-    test::store_reading(readings, DeviceReading::SETPOINT, 19.0F);
-    test::store_reading(readings, DeviceReading::TEMPERATURE_IN_FORCE, 16.5F);
-    const HeatingCardState card = reduced(test::radiator_profile(), readings);
+TEST(HeatingCard, ARadiatorInProgShowsTheTemperatureInForceAndInAutoOrHeatTheComfortSetpoint) {
+  {
+    IoDevice prog;
+    test::store_reading(prog, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::PROG));
+    test::store_reading(prog, DeviceReading::SETPOINT, 19.0F);
+    test::store_reading(prog, DeviceReading::TEMPERATURE_IN_FORCE, 16.5F);
+    const HeatingCardState card = reduced(test::radiator_profile(), prog);
     EXPECT_EQ(card.mode, HeatingHvacMode::AUTO);
-    EXPECT_FLOAT_EQ(card.target_c, 16.5F) << static_cast<int>(mode);
+    EXPECT_FLOAT_EQ(card.target_c, 16.5F);
+  }
+  {
+    // Hardware vector (Atlantic Divali/Irisium in AUTO): screen shows COMFORT_SETPOINT 23.0 C while 0x012A modulates
+    // internally at 21.0 C (-2.0 C autonomous setback). The card must show 23.0 C, matching the radiator.
+    IoDevice auto_mode;
+    test::store_reading(auto_mode, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::AUTO));
+    test::store_reading(auto_mode, DeviceReading::SETPOINT, 23.0F);
+    test::store_reading(auto_mode, DeviceReading::TEMPERATURE_IN_FORCE, 21.0F);
+    const HeatingCardState card = reduced(test::radiator_profile(), auto_mode);
+    EXPECT_EQ(card.mode, HeatingHvacMode::AUTO);
+    EXPECT_FLOAT_EQ(card.target_c, 23.0F);
   }
   IoDevice heat;
   test::store_reading(heat, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::MANUAL));

@@ -1002,7 +1002,9 @@ void IOHomeControlComponent::drain_overheard_oneway_frames_() {
 
 void IOHomeControlComponent::log_heard_controller_(const IoFrame &frame) {
   const std::string src_id = node_id_to_string(frame.src);
-  if (!decisions::names_foreign_controller(frame, this->node_id_, this->registry_.get(src_id) != nullptr))
+  const bool known_source =
+      this->registry_.get(src_id) != nullptr || !this->registry_.resolve_push_heater(src_id).empty();
+  if (!decisions::names_foreign_controller(frame, this->node_id_, known_source))
     return;
   if (!this->heard_sources_.should_log(frame.src, millis()))
     return;
@@ -1036,6 +1038,62 @@ void IOHomeControlComponent::handle_overheard_status_(const IoFrame &frame, uint
   ESP_LOGD(detail::TAG, "rx %s cmd=%s(0x%02X) src=%s dst=%s len=%u data_len=%u not applied",
            to_us ? "unsolicited_status" : "overheard_status", command_name(frame.cmd), frame.cmd, src_id.c_str(),
            dst_id.c_str(), len, frame.data_len);
+}
+
+bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame, uint32_t rx_freq_hz) {
+  if ((frame.ctrl0 & CTRL0_PROTOCOL_1W) != 0 || frame.cmd != CMD_WRITE_PRIVATE)
+    return false;
+  if (std::memcmp(frame.dst, this->node_id_, NODE_ID_SIZE) != 0)
+    return false;
+
+  const std::string src_id = node_id_to_string(frame.src);
+  const std::string heater_id = this->registry_.resolve_push_heater(src_id);
+  if (heater_id.empty())
+    return false;
+
+  IoDevice *dev = this->registry_.get(heater_id);
+  if (dev == nullptr || !device_uses_heating_registers(dev->type, dev->subtype))
+    return false;
+
+  // Only the first push of a burst arms the authenticated read: re-arming the per-device timer on every push would
+  // let a repeated (possibly spoofed) push move that read back forever and keep an unverified value alive.
+  // Returns whether this push armed the read: false while one is pending or once the shared budget is spent.
+  const auto arm_verify_poll = [this, &heater_id]() {
+    if (!this->push_verify_gate_.should_arm(heater_id, millis(), HEATER_PUSH_VERIFY_POLL_DELAY_MS))
+      return false;
+    this->schedule_status_poll_(heater_id, HEATER_PUSH_VERIFY_POLL_DELAY_MS);
+    return true;
+  };
+
+  const std::optional<HeaterPushWrite> push = classify_heater_push_write(frame, this->node_id_, dev->features);
+  if (!push.has_value()) {
+    if (!is_heater_push_write_envelope(frame, this->node_id_))
+      return false;
+    const bool armed = arm_verify_poll();
+    ESP_LOGD(detail::TAG, "Device %s: local panel push reg=0x01%02X from %s (not applied); %s", heater_id.c_str(),
+             static_cast<unsigned>(frame.data[3]), src_id.c_str(),
+             armed ? "authenticated poll armed" : "authenticated poll already pending or over budget");
+    return true;
+  }
+
+  bool ack_sent = false;
+  if (!this->radio_work_running() && this->radio_ != nullptr && !this->radio_->is_failed() &&
+      this->push_ack_limiter_.allow_ack(frame.src, millis())) {
+    IoFrame ack{};
+    if (build_heater_push_ack(ack, this->node_id_, frame.src)) {
+      const uint32_t tx_freq = ChannelSet::all().contains(rx_freq_hz) ? rx_freq_hz : FREQ_CH2;
+      ack_sent = this->transmit_frame_(ack, tx_freq, this->radio_->response_preamble());  // holds busy_ itself
+    }
+  }
+
+  if (store_register_reply(*dev, push->fn, push->value_bytes)) {
+    const std::optional<float> decoded = register_value(*dev, push->fn);
+    ESP_LOGI(detail::TAG, "Device %s: push %s=%.1f from %s (ack=%s)", heater_id.c_str(), device_register_name(push->fn),
+             static_cast<double>(decoded.value_or(0.0F)), src_id.c_str(), YESNO(ack_sent));
+    this->notify_device_update_(heater_id);
+  }
+  (void) arm_verify_poll();
+  return true;
 }
 
 void IOHomeControlComponent::process_received_packet_(const RadioRxPacket &packet) {
@@ -1124,6 +1182,10 @@ void IOHomeControlComponent::process_received_packet_(const RadioRxPacket &packe
     this->handle_overheard_status_(frame, packet.len);
     return;
   }
+
+  // An allowlisted telemetry push (0x20 : 0C 61 01 <reg>) from an opted-in heater sub-node (`sub_node_id:`).
+  if (this->try_handle_heater_push_write_(frame, packet.freq_hz))
+    return;
 
   // A device telling the hub's own node id that a register changed (ADR 0151): a hint for a read, never applied.
   if (this->read_after_pushed_register_write_(frame))

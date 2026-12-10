@@ -142,6 +142,9 @@ class DeviceBoundEntity {
   /// @brief Set the declared product model below the subtype (YAML `io_model:`).
   /// @param model Model; the codegen only emits a model the declared (type, subtype) offers.
   void set_device_model(DeviceModel model) { this->model_ = model; }
+  /// @brief Bind an auxiliary 2W push sub-node (`sub_node_id:` on a register heater) to this device.
+  /// @param id Hexadecimal node ID string (6 uppercase hex characters).
+  void set_push_sub_node_id(const std::string &id) { this->push_sub_node_id_ = id; }
   /// @brief Mark this device as a low-power / duty-cycled receiver. Directed frames to it then set
   /// CTRL1_LOW_POWER and use the long wake-up preamble; an always-alive device (the default) gets
   /// neither. Radio property of the device, shared by all four platforms.
@@ -223,6 +226,7 @@ class DeviceBoundEntity {
     config.has_system_key = this->has_system_key_;
     if (this->has_system_key_)
       memcpy(config.system_key, this->system_key_, AES_KEY_SIZE);
+    config.push_sub_node_id = this->push_sub_node_id_;
     if (configure)
       configure(config);
     this->device_port_->add_device(this->device_id_, config);
@@ -307,6 +311,7 @@ class DeviceBoundEntity {
   std::optional<bool> low_power_;  ///< Set only when the YAML declares `low_power:`; empty takes the band's default.
   bool has_system_key_{false};
   uint8_t system_key_[AES_KEY_SIZE]{};  ///< Key material: never logged.
+  std::string push_sub_node_id_;
 };
 
 /// @brief Mixin holding the parent + device-id binding shared by per-device entities that are

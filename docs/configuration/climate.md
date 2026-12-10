@@ -81,6 +81,10 @@ The keys every entity platform shares (`name`, `io_device_id`, `io_device_type`,
   `time_id:` on `home_io_control:`. Confirmed on a Thermor Allure 3 G, experimental on every other heater. Accepted on a
   radiator, `io_model: towel_dryer` and `io_model: heater_with_light`, and needs `time_id:` on the hub. See
   [Setting the clock of a heater](#setting-the-clock-of-a-heater).
+- `sub_node_id` (Optional): The 6-hex-digit radio address of the auxiliary sub-node of a radiator. The sub-node
+  pushes changes made at the heater's panel and by its sensors, and the hub accepts them only when this option
+  is set. Accepted on the heaters `sync_clock` accepts: a radiator, `io_model: towel_dryer` and
+  `io_model: heater_with_light`. See [Pushes from a radiator's sub-node](#pushes-from-a-radiators-sub-node).
 - `night_light` (Optional): A light entity for the heater's night light. Accepted on
   `io_model: heater_with_light` only. See the section "Heaters with a night light" below.
 - `min_temperature`, `max_temperature` (Optional): The range a thermostat encodes its temperature
@@ -205,7 +209,7 @@ generated as for the other platforms.
 | Entity | Generated for | Notes |
 |---|---|---|
 | `Window` binary sensor (`device_class: window`) | `io_device_type: "electrical_heater"` with `io_subtype: 1`, without `io_model: towel_dryer` | The heater's own window sensor. Reported to work on an AGILIA IO and on a Sauter Hekla (issue #222) |
-| `Open Window Detection` switch | The same entries | Experimental, disabled by default. The setting is read on every poll, so a change made at the heater's panel or in the vendor app appears at the next poll (issue #222). A poll that misses the setting keeps the switch as it was. A change made with the switch shows a moment after the command, once the heater has accepted it and the hub has read the setting back |
+| `Open Window Detection` switch | The same entries | Experimental, enabled by default. The setting is read on every poll, so a change made at the heater's panel or in the vendor app appears at the next poll (issue #222). A poll that misses the setting keeps the switch as it was. A change made with the switch shows a moment after the command, once the heater has accepted it and the hub has read the setting back |
 | Night light | An entry with a `night_light:` block | See the section "Heaters with a night light" below |
 | `Heating level` text sensor | An entry with a `heating_level:` block, on a plain electrical heater or a towel dryer | See the section "Heating level sensor" below |
 | Central heating mode binary sensor | An entry with a `central_heating_mode:` block | Experimental. See the section "Central-heating mode sensor" below |
@@ -219,6 +223,64 @@ generated as for the other platforms.
 
 A towel dryer has no window function, so it gets neither window entity. A heater declared without
 `io_device_type` gets none either, because nothing in the YAML says what it is.
+
+## Pushes from a radiator's sub-node
+
+Some radiators have an auxiliary radio sub-node: Luminous Atlantic, Thermor and Sauter radiators do. It
+pushes changes made at the heater's panel and by its sensors to the hub, as addressed 2W `CMD_WRITE_PRIVATE`
+(`0x20`) frames, and expects an immediate `0x21` acknowledgement. Declare its address with `sub_node_id:`:
+
+```yaml
+climate:
+  - platform: home_io_control
+    name: "Office radiator"
+    io_device_id: "A1B2C3"
+    io_device_type: "electrical_heater"
+    io_subtype: 1
+    sub_node_id: "BD684B"
+```
+
+- Without `sub_node_id:`, no push is accepted for that heater.
+- The address must differ from the entry's `io_device_id`. The whole-YAML check also rejects an address
+  equal to the hub's `node_id`, a `oneway_controllers` identity, any declared `io_device_id`, any
+  `linked_remotes` entry, or another heater's `sub_node_id:`.
+- `000000` and `FFFFFF` pass the YAML check, but the hub ignores them at boot and logs
+  "Ignoring invalid or colliding push sub_node_id ... for device ...".
+- To find the address, leave `sub_node_id:` out and press a button on the heater's panel. The hub then logs a
+  warning such as `rx issue=unhandled_cmd cmd=WRITE_PRIVATE(0x20) src=<address> dst=<hub node_id>`. The `src`
+  is the sub-node.
+
+### What the hub does with a push
+
+- **Telemetry registers.** Four registers are applied from a push, without AES authentication: occupancy
+  `0x0110`, open-window sensor `0x010E`, night-light on or off `0x0144` and night-light brightness `0x0142`.
+  Each one is applied only when the heater declares the matching feature (`OCCUPANCY`,
+  `WINDOW_COMPANIONS`, `NIGHT_LIGHT`) and the payload has the exact length.
+- **Acknowledgement.** The hub answers an applied push with a `0x21` ACK on the channel the push arrived on.
+  If that is not one of the three io-homecontrol channels, it answers on channel 2. The ACK is skipped while
+  the radio is busy or failed.
+- **Other registers.** Mode `0x0100`, setpoint `0x0103`, override `0x011D` and every other register are never
+  applied from a push and get no ACK. They are set only by the AES-128 authenticated exchanges
+  ([ADR 0022](../adr/0022-unauthenticated-status-frames-are-never-applied.md)). The four telemetry registers
+  are the only bounded exception.
+- **Verify read.** A push, applied or not, arms one authenticated read of the heater 5 s later
+  (`HEATER_PUSH_VERIFY_POLL_DELAY_MS`), within the limits below. So a change made at the panel shows in about
+  5 s, and an unauthenticated value is read again within 5 s. The first push of a burst arms the read; later
+  pushes do not move it back.
+- **Limits against floods of pushes.** They bound what a stream of pushes, spoofed or not, can trigger:
+  - at most 4 ACKs per sub-node per 2 s, and at most 12 ACKs across all sub-nodes per 60 s;
+  - at most one verify read per heater per 5 s burst, and at most 6 verify reads per 60 s across all heaters.
+  A telemetry push over these limits is still applied: only its ACK or its extra read is skipped. Once the
+  shared read budget is spent, its value stands until the heater's next regular poll.
+
+The hub logs an applied push at INFO, `Device <id>: push <register>=<value> from <sub-node> (ack=YES|NO)`. A
+push that is not applied is logged at DEBUG, `Device <id>: local panel push reg=0x01xx from <sub-node> (not
+applied); authenticated poll armed`, or `… authenticated poll already pending or over budget` when it arms no
+new read.
+
+A push from a declared `sub_node_id:` is handled as this section describes, before anything else looks at it. The
+read hint of [ADR 0151](../adr/0151-a-devices-unsolicited-write-to-the-hub-is-a-hint-for-a-read.md), an immediate
+read with no acknowledgement, applies to the other devices that write to the hub's node id.
 
 ## Heaters with a night light
 
@@ -832,9 +894,11 @@ refused on a kind of heater without that part, and nothing is sent: the duration
 `io_model: towel_dryer` only, and presence, open-window detection and
 the window sensor on every other heater with a setpoint, not on a towel dryer. These are the kinds
 that accept the matching YAML keys. A bare `set_comfort_setpoint` takes effect without a prior mode
-write (confirmed on an AGILIA IO). `verified` is always `false`: an
-acknowledged write means the heater took the frame, and the climate entity reads the register back to
-show the result.
+write (confirmed on an AGILIA IO). `verified` is `false` for every function except `set_eco_setback` and
+`set_programme_day`: an acknowledged write means the heater took the frame, and the climate entity reads the
+register back to show the result. Those two functions read back what they write and set `verified` from the
+result; see [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback).
+`read_programme` writes nothing, so its `verified` is `false`; it reports the programme in the result's `programme` field.
 
 A function is named after the register it runs: `set_` plus the register's name for a register the
 action writes, `read_` plus the name for one it reads. The name is also the register's label in the
@@ -850,7 +914,10 @@ device log.
 | `set_open_window_detection` | `on` \| `off` | Switches the heater's open-window detection on or off (register `0x0106`). |
 | `set_boost_duration` | whole minutes, `1`–`60` | Sets the time left of a towel dryer's running boost by writing one byte of minutes to register `0x013A`, the one the dryer counts a boost down in. Experimental: on an ADELIS 2 M it is dropped while no boost runs, and it keeps no length for later runs (the [`boost_duration_setting:`](#setting-the-durations) number does). Refused until the dryer has reported its maximum, and for a value above it. |
 | `set_drying_duration` | whole minutes, `1`–`120` | Sets the time left of a running drying run the same way, through register `0x013C`. Experimental. |
+| `set_eco_setback` | kelvin, `2.0`–`9.0` in steps of `0.5` | Sets the eco setback, how far below the comfort setpoint an eco period heats (register `0x0104`). Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
+| `set_programme_day` | a day and up to 3 comfort periods | Writes one day of an Atlantic Divali radiator's weekly programme. The day is written through register `0x011E` and kept in the day's own register, within `0x0131` to `0x0134`. Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](#writing-an-atlantic-divalis-programme-and-eco-setback). |
 | `read_window_open` | *(ignored)* | Reads the heater's window sensor (register `0x010E`) and reports `window open` or `window closed` in the result `message`. |
+| `read_programme` | *(ignored)* | Experimental. Reads an Atlantic Divali's weekly programme, eco setback and comfort setpoint, and reports them as JSON in the result's `programme` field. It writes nothing. See [Reading an Atlantic Divali's programme](#reading-an-atlantic-divalis-programme). |
 | `read_setpoint_block` | *(ignored)* | Reads register `0x0130` (the comfort/eco/auto setpoint block). The payload is a `0x60` **read**; the device's clock register is `0x010F`, which the hub writes only for a heater with `sync_clock: true` (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)). Provided for protocol exploration; the ACK payload is logged at DEBUG. |
 
 ```yaml
@@ -867,6 +934,166 @@ its decoded result code in `result_code` / `result_code_name`. For `read_paired_
 `read_setpoint_block` the `0x21` ACK payload is written to the DEBUG log; a `read_setpoint_block`
 read returns the ~17-byte setpoint block, which can help settle the 25.5-vs-28 °C question on real
 hardware.
+
+### Writing an Atlantic Divali's programme and eco setback
+
+Both functions are experimental. Each one writes, reads the register back and reports the result in
+`verified`. The eco setback is confirmed on an Atlantic Divali H: 2.0, 2.5 and then 2.0 were each written,
+read back (`verified: true`) and shown on the radiator's display. The programme is not written as a whole
+register: a Divali H refuses a write of a whole programme register (`0x0133`, 14 bytes) with
+`0x80 COMMAND_REJECTED` in its PROG, BASIC and external pilot modes, and refuses a day's record written alone to its own register in the same way. It
+accepts a day's 7-byte record written to `0x011E`, and keeps it in the day's own register. Field checks of
+this write on one Divali H showed Thursday, Friday and Monday each written and read back. `set_programme_day`
+in this form then wrote and read back Thursday on that radiator. One caution stays open: on that radiator,
+Monday's record was once found empty with no known cause, and a field trial is checking whether a write through
+`0x011E` can affect another day.
+
+`set_eco_setback` sets how far below the comfort setpoint an eco period heats (register `0x0104`). It is
+the "Abaissement T° ECO" of an Atlantic Divali's display, shown there as −2.0 to −9.0. Give the amount as a
+positive number of kelvin, from `2.0` to `9.0` in steps of `0.5`. It is offered on every heater that uses
+the private register protocol; the range and the step are the Divali's.
+
+`set_programme_day` writes one day of an Atlantic Divali radiator's weekly programme (registers `0x0131`
+to `0x0134`). The value is a day, then 0 to 3 comfort periods:
+
+- The day is `mon`, `tue`, `wed`, `thu`, `fri`, `sat` or `sun`, in any case.
+- A period reads `HH:MM-HH:MM`. Separate periods with spaces or commas. A day with no period (`sat`
+  alone) leaves that day without a comfort period.
+- Times are on the hour or the half hour, from `00:00` to `24:00`. `24:00` is allowed as an end only.
+- A period must end after it starts. Periods may come in any order.
+- Periods must not overlap or touch. Write `07:00-09:00`, not `07:00-08:00 08:00-09:00`.
+
+Before writing, the hub reads the heater's model name (register `0x0119`) and writes only to a model whose
+name starts with `Divali`. It then reads the day through register `0x011E`, with the day as a one-byte
+parameter: `0C 60 01 1E <day>`, where `<day>` is `00` for Monday to `06` for Sunday. The radiator answers with
+that day's 7-byte record. The answer must be exactly 7 bytes and must start with the day asked; otherwise
+nothing is written. The action does not read registers `0x0131` to `0x0134`.
+
+The hub sends the day's 7-byte record, `<day> <start1> <end1> <start2> <end2> <start3> <end3>`, to register
+`0x011E` (`0C 61 01 1E` and the record). No other byte is written: not the header of `0x0131`, not the other day
+of the register, and not the trailing bytes of `0x0134`. The radiator keeps the record in the day's own register,
+by the day byte it starts with. Writing a day does not change the operating mode: the radiator follows the
+programme in its PROG mode (`set_operating_mode` with `prog`). A week takes seven calls, one per day.
+
+After the write, the hub reads the day again through `0x011E` with the same `0C 60 01 1E <day>` read. `success`
+and `verified` are `true` only when that answer equals the record written. A write that is not acknowledged, or
+whose read-back is silent or does not hold the record, is sent again, three writes at most. A write the radiator
+refuses with an error reply is not sent again; the message names the result code. A success after a retry says so (`after 2 writes`).
+
+The result `message` reads, for example:
+
+- `heating eco_setback 2.5 written and read back`
+- `programme thu 07:00-08:00 written and read back: [03 0E 10 00 00 00 00]`, the day's record as the radiator
+  reads it back
+- `the read-back shows 2.0 instead of 2.5 (3 writes)`
+- `the read-back of 0x011E shows [03 00 00 00 00 00 00] instead of the record [03 0E 10 00 00 00 00] (3 writes)`
+- `the programme write was acknowledged but its read-back got no answer`
+- `device did not acknowledge the programme write (3 writes)`
+- `the device refused the programme write (result 0x80 COMMAND_REJECTED)`
+
+The read before the write fails without writing anything, with one of these messages, for example for `thu`:
+
+- `the programme read for thu holds 6 bytes instead of 7: not the Divali layout; nothing was written`
+- `the programme read for thu answers another day's record: not the Divali layout; nothing was written`
+
+A failure gives the last reason and the number of writes.
+
+Refused before anything is sent:
+
+- `setback must be between 2.0 and 9.0 in steps of 0.5`
+- `setback must be a number in degrees Celsius`
+- `the value must start with a day: mon, tue, wed, thu, fri, sat or sun`
+- `a comfort period must read HH:MM-HH:MM`
+- `a time must be on the hour or the half hour, from 00:00 to 24:00`
+- `a comfort period must end after it starts`
+- `a day holds at most 3 comfort periods`
+- `comfort periods must not overlap or touch; write touching periods as one`
+- `a towel dryer keeps its programme in another layout; nothing was written`
+- `device is commanded with heating levels, not private registers`
+
+Refused after the read of the model name, with nothing written:
+
+- `the programme layout is known on an Atlantic Divali only, and the device reports model "<name>"; nothing was written`
+
+```yaml
+action: esphome.hioc_heltec_v2_heating_control
+data:
+  device_id: "FEEB22"
+  function: set_programme_day
+  value: "thu 06:30-08:00 17:00-22:30"
+```
+
+```yaml
+action: esphome.hioc_heltec_v2_heating_control
+data:
+  device_id: "FEEB22"
+  function: set_eco_setback
+  value: "3.5"
+```
+
+The evidence for both writes is in
+[ADR 0156](../adr/0156-a-divalis-programme-and-eco-setback-are-written-and-read-back.md), [ADR 0157](../adr/0157-a-divalis-programme-day-is-written-through-register-0x011e.md) and [ADR 0158](../adr/0158-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md).
+
+### Reading an Atlantic Divali's programme
+
+`read_programme` reads an Atlantic Divali radiator's whole weekly programme, its eco setback and its comfort
+setpoint. It is experimental and writes nothing: `verified` is always `false`. The value is ignored, and the
+function name is matched in any case, ignoring surrounding spaces. The action sends ten reads, one exchange
+each, in this order:
+
+1. The model name, register `0x0119`.
+2. Monday to Sunday, through register `0x011E`. Each day is named in its read, `0C 60 01 1E <day>`, with `<day>`
+   `00` for Monday to `06` for Sunday. This is the read that `set_programme_day` makes of a day before it
+   writes it. Each answer must be that day's 7-byte record.
+3. The eco setback, register `0x0104`.
+4. The comfort setpoint, register `0x0103`.
+
+It stops at the first read that fails, and then reports no programme at all. Before anything is sent, it refuses:
+
+- `device is not a climate device`
+- `device is commanded with heating levels, not private registers`
+- `a towel dryer keeps its programme in another layout; nothing was read`
+
+After the read of the model name, it refuses a device that is not an Atlantic Divali, with nothing read further:
+
+- `device did not answer the read of its model name; nothing was read`
+- `the programme layout is known on an Atlantic Divali only, and the device reports model "<name>"; nothing was read`
+
+During the reads, a failure ends the action with one of these messages:
+
+- `device did not answer the read of <day>'s programme`, with `<day>` from `mon` to `sun`
+- `the programme read for <day> holds N bytes instead of 7: not the Divali layout`
+- `the programme read for <day> answers another day's record: not the Divali layout`
+- `the read of eco_setback got no value`
+- `the read of comfort_setpoint got no value`
+
+`success` is `true` only when all ten reads succeeded. The result `message` then reads, for example:
+
+- `programme read: mon 06:30-08:00; tue; wed; thu; fri; sat; sun 10:00-11:00; eco_setback 3.0; comfort_setpoint 20.0`
+
+On success, the result event also carries a `programme` field. It is one JSON object, as a string. Each day, `mon`
+to `sun`, holds that day's comfort periods as `"HH:MM-HH:MM"` strings, in the order the record holds them. A day with
+no period has an empty array, and unused periods are left out. The periods are reported as the radiator holds them;
+they are not checked. The object then holds `eco_setback` in kelvin and `comfort_setpoint` in degrees Celsius, each
+a number with one decimal:
+
+```json
+{"mon":["06:30-08:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["10:00-11:00"],"eco_setback":3.0,"comfort_setpoint":20.0}
+```
+
+In Home Assistant, the `from_json` filter parses the field. For example,
+`{{ trigger.event.data.programme | from_json }}` in a template.
+
+```yaml
+action: esphome.hioc_heltec_v2_heating_control
+data:
+  device_id: "FEEB22"
+  function: read_programme
+  value: ""
+```
+
+The reasoning is in [ADR 0159](../adr/0159-a-divalis-programme-is-read-as-a-whole-and-reported-as-json.md). This
+read has not yet been run on hardware.
 
 ### Old function names
 

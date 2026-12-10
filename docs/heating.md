@@ -64,7 +64,8 @@ program, is a separate sensor (section "The level a heater applies" below).
   next poll. The poll interval is the entry's
   [`status_poll_interval`](configuration/climate.md#polling-and-read-back).
 - **`heating`, `idle` and `off`** under the mode are the heater's own report: `heating` while its
-  regulator or element runs, `idle` while it does not, `off` while the mode is off. A room-temperature
+  regulator or element runs, `idle` while it does not, `off` while the mode is off or a radiator's
+  regulator regulates nothing. A room-temperature
   sensor fault leaves the room temperature empty.
 - **A heater that reports nothing** shows the mode or preset last sent from the hub, and `off`
   after a restart until the first command. A change made at the heater or in the vendor's app does
@@ -129,7 +130,14 @@ The display words below are the AGILIA IO's, from its
 - The target runs from 7.0 °C to the radiator's own maximum (28.0 °C until it reports one) in steps
   of 0.5 °C. The [setpoint range](configuration/climate.md#setpoint-range-of-a-radiator-or-towel-dryer)
   explains the band below 12 °C.
-- `heating` and `idle` come from the radiator's regulator.
+- In AUTO the hub reads and writes the comfort temperature (`0x0103`) directly, as in `heat`. It never
+  writes the override (`0x011D`). The radiator's own screen shows `0x0103` while it modulates `0x012A`
+  internally (for example a −2 °C setback on Atlantic Divali/Irisium), and it ignores writes to `0x011D`.
+  The program counts as running only in PROG (`0x02`).
+- `heating`, `idle` and `off` come from the radiator's regulator: state 2 heats (`heating`), state 1
+  holds the temperature without heating (`idle`) and state 0 regulates nothing (`off`). An Atlantic
+  Divali's screen reads "Montée en température" while `heating` and "Maintien en température" while
+  `idle`.
 - The entry also gets a `Window` sensor and an `Open Window Detection` switch, and a Sauter Hekla a
   night light; see [Companion entities](configuration/climate.md#companion-entities-of-a-heater). An
   optional switch and sensor show the heater's
@@ -144,7 +152,7 @@ confirmed on a Sauter Hekla (issue #222) and the target on a Thermor EMOTION 3 H
 EMOTION 3 H the temperature in force reads correctly (register `0x012A`: the comfort temperature in
 AUTO, the eco temperature in an eco period of PROG). It takes the temporary override in an eco period
 of PROG, and `0` ends it. It refuses the override in AUTO and in a comfort period of PROG, so the hub
-writes the comfort temperature there; see
+writes the comfort temperature there (in AUTO directly, without the period reads); see
 [A target set while the heater's program runs](#a-target-set-while-the-heaters-program-runs). That
 rule follows the EMOTION 3 H's results and is experimental on every radiator until one confirms it. A
 Hekla in AUTO refused the override and took it in an eco period of PROG (issue #222); on an AGILIA
@@ -288,9 +296,10 @@ check it.
 
 *Both a towel dryer (issue #202) and a Thermor EMOTION 3 H radiator (issue #228) refuse the override in a comfort period. The towel dryer's rule is confirmed; the radiator's rule follows the EMOTION 3 H's results and is experimental until it runs on one, and on other radiators.*
 
-A heater with its own weekly program shows `auto` while that program runs: PROG on a towel dryer,
-PROG and AUTO on a radiator with a setpoint. A target you set then is a temporary override of the
-program. *Dérogation* is the French word for such an exception, which is where the action's
+A heater with its own weekly program shows `auto` while that program runs: PROG on a towel dryer
+and on a radiator with a setpoint. A radiator in AUTO shows `auto` too, but runs no program. A
+target you set while the program runs is a temporary override of the program. *Dérogation* is the
+French word for such an exception, which is where the action's
 `set_derogated_setpoint` function gets its name.
 
 - **While the program runs** a target is written to the heater's override register (`0x011D`) and
@@ -304,13 +313,15 @@ program. *Dérogation* is the French word for such an exception, which is where 
   the write. A towel dryer reports it as its level. A radiator does not, so the hub reads its override,
   its temperature in force and its comfort temperature: a running override or a temperature in force
   below the comfort temperature is an eco period, a temperature in force equal to it is a comfort
-  period. AUTO counts as a comfort period, which is what both radiators showed there. During a boost
-  or a drying run the target is the comfort temperature too.
+  period. In AUTO the program does not run: the hub writes the comfort temperature directly and
+  reads no period. During a boost or a drying run the target is the comfort temperature too.
 - **In `heat`** a target is the comfort temperature, as on the heater's own display. So is a target
   set while a towel dryer runs a boost or a drying run on top of its program.
 - **The card's target in `auto`** is the temperature the heater holds right now, read at every poll
-  (register `0x0137` on a towel dryer, `0x012A` on a radiator). When you switch the card to `auto`,
-  the hub reads it right after the heater confirms the mode, so the card shows it straight away. If
+  (register `0x0137` on a towel dryer, `0x012A` on a radiator in PROG). A radiator in AUTO shows its
+  comfort temperature (`0x0103`) instead. When the heater starts its program (`auto` on a towel dryer,
+  the `Program` preset on a radiator), the hub reads that temperature right after the heater confirms
+  the mode, so the card shows it straight away. If
   the heater does not answer that read, the next poll shows it.
 - **A target first asks the heater what it runs.** Which register a target belongs in depends on what
   the heater runs at that moment, and the heater can change that on its own: you switch it on its
@@ -319,7 +330,8 @@ program. *Dérogation* is the French word for such an exception, which is where 
   program runs and the heater has not reported a temperature in force since the restart, the hub
   reads that too. A towel dryer in its program is then asked for its level, and a radiator for its
   override, temperature in force and comfort temperature, which tell a comfort from an eco period. The
-  card shows what these reads found. Presets and mode changes are sent without a read.
+  card shows what these reads found. In AUTO a radiator reads only its mode, as a target in `heat` does,
+  because the target goes to the comfort temperature. Presets and mode changes are sent without a read.
 - **If the heater does not answer these reads**, a towel dryer in its program gives no comfort or
   eco level, or a radiator's values fit neither period (a temperature in force above the comfort
   temperature), the hub changes nothing and logs a warning with the device id. The entity's

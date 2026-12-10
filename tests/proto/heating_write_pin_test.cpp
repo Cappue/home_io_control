@@ -55,14 +55,13 @@ void expect_cases(DeviceRegister fn, const std::vector<WriteCase> &cases) {
 
 TEST(HeatingWritePin, ARegisterThatIsReadOnlyNeverEncodesAWrite) {
   const std::vector<DeviceRegister> read_only = {
-      DeviceRegister::PAIRED_DEVICES,   DeviceRegister::SETPOINT_BLOCK,
-      DeviceRegister::ROOM_TEMPERATURE, DeviceRegister::REGULATOR_STATE,
-      DeviceRegister::MAX_SETPOINT,     DeviceRegister::WINDOW_OPEN,
-      DeviceRegister::WORKING_RATE,     DeviceRegister::TOWEL_TEMPERATURE_IN_FORCE,
-      DeviceRegister::ECO_SETBACK,      DeviceRegister::TEMPERATURE_IN_FORCE,
-      DeviceRegister::ENERGY_TOTAL,     DeviceRegister::BOOST_DURATION,
-      DeviceRegister::DRYING_DURATION,  DeviceRegister::ROOM_OCCUPANCY,
-      DeviceRegister::ROOM_SENSORS,
+      DeviceRegister::PAIRED_DEVICES,       DeviceRegister::SETPOINT_BLOCK,
+      DeviceRegister::ROOM_TEMPERATURE,     DeviceRegister::REGULATOR_STATE,
+      DeviceRegister::MAX_SETPOINT,         DeviceRegister::WINDOW_OPEN,
+      DeviceRegister::WORKING_RATE,         DeviceRegister::TOWEL_TEMPERATURE_IN_FORCE,
+      DeviceRegister::TEMPERATURE_IN_FORCE, DeviceRegister::ENERGY_TOTAL,
+      DeviceRegister::BOOST_DURATION,       DeviceRegister::DRYING_DURATION,
+      DeviceRegister::ROOM_OCCUPANCY,       DeviceRegister::ROOM_SENSORS,
   };
   for (const DeviceRegister fn : read_only) {
     EXPECT_FALSE(device_register_is_writable(fn)) << device_register_name(fn);
@@ -74,6 +73,7 @@ TEST(HeatingWritePin, ARegisterThatIsReadOnlyNeverEncodesAWrite) {
 TEST(HeatingWritePin, TheWritableRegistersAreExactlyTheListedOnes) {
   const std::vector<DeviceRegister> writable = {
       DeviceRegister::COMFORT_SETPOINT,
+      DeviceRegister::ECO_SETBACK,
       DeviceRegister::OPERATING_MODE,
       DeviceRegister::PRESENCE,
       DeviceRegister::OPEN_WINDOW_DETECTION,
@@ -163,6 +163,26 @@ TEST(HeatingWritePin, AnOverrideIsASetpointOrZeroWhichCancelsIt) {
                                                        {INF_F, {}},
                                                        {-INF_F, {}},
                                                    });
+}
+
+TEST(HeatingWritePin, TheEcoSetbackIsTenthsOfAKelvinFromTwoToNineInHalfSteps) {
+  // The Divali settings menu offers 2.0 to 9.0 K in steps of 0.5 (ADR 0156); a value between two steps is refused
+  // rather than rounded, so the radiator never shows a setback the user did not ask for.
+  expect_cases(DeviceRegister::ECO_SETBACK, {
+                                                {2.0F, set_request(0x04, {0x14, 0x00})},
+                                                {2.5F, set_request(0x04, {0x19, 0x00})},
+                                                {3.5F, set_request(0x04, {0x23, 0x00})},
+                                                {9.0F, set_request(0x04, {0x5A, 0x00})},
+                                                {1.5F, {}},
+                                                {9.5F, {}},
+                                                {2.3F, {}},
+                                                {2.25F, {}},
+                                                {0.0F, {}},
+                                                {-2.0F, {}},
+                                                {NAN_F, {}},
+                                                {INF_F, {}},
+                                                {-INF_F, {}},
+                                            });
 }
 
 TEST(HeatingWritePin, TheModeRegisterTakesEveryModeButTheExternalSetpoint) {
@@ -437,7 +457,7 @@ TEST(HeatingRegisterPin, EveryRegisterKeepsItsNumberItsLabelAndItsPlaceInTheActi
       {DeviceRegister::TEMPORARY_STATE, H, 0x3E, "temporary_state", false},
       {DeviceRegister::WORKING_RATE, H, 0x26, "working_rate", false},
       {DeviceRegister::TOWEL_TEMPERATURE_IN_FORCE, H, 0x37, "towel_temperature_in_force", false},
-      {DeviceRegister::ECO_SETBACK, H, 0x04, "eco_setback", false},
+      {DeviceRegister::ECO_SETBACK, H, 0x04, "eco_setback", true},
       {DeviceRegister::DEROGATED_SETPOINT, H, 0x1D, "derogated_setpoint", true},
       {DeviceRegister::TEMPERATURE_IN_FORCE, H, 0x2A, "temperature_in_force", false},
       {DeviceRegister::NIGHT_LIGHT, H, 0x44, "night_light", false},

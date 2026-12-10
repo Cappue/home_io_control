@@ -19,7 +19,7 @@
 namespace esphome {
 namespace home_io_control {
 
-/// @brief Largest request payload: the header plus a 16-bit value.
+/// @brief Largest request payload: the header plus a 16-bit value (or a read parameter).
 constexpr size_t PRIVATE_REGISTER_PAYLOAD_MAX_SIZE = 6;
 
 /// @brief Length of the request header: prefix, direction, register high byte, register low byte.
@@ -58,6 +58,19 @@ void write_private_register_header(uint8_t direction, uint8_t reg_hi, uint8_t re
 /// @param out Output buffer of PRIVATE_REGISTER_PAYLOAD_MAX_SIZE bytes.
 /// @return Always PRIVATE_REGISTER_HEADER_SIZE.
 size_t encode_private_register_read(uint8_t reg_hi, uint8_t reg_lo, uint8_t out[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE]);
+
+/// @brief Encode a read of one register that takes a one-byte parameter: `0C 60 <reg_hi> <reg_lo> <parameter>`.
+///
+/// An Atlantic Divali answers a read of register 0x011E with the record of the day its parameter names, as a vendor
+/// bridge reads it (ADR 0158). The direction byte is PRIVATE_REGISTER_DIRECTION_GET, as in the read without a
+/// parameter, and no argument can change it.
+/// @param reg_hi High byte of the 16-bit register number.
+/// @param reg_lo Low byte of the 16-bit register number.
+/// @param parameter The byte that follows the register number.
+/// @param out Output buffer of PRIVATE_REGISTER_PAYLOAD_MAX_SIZE bytes.
+/// @return Always PRIVATE_REGISTER_HEADER_SIZE + 1.
+size_t encode_private_register_read(uint8_t reg_hi, uint8_t reg_lo, uint8_t parameter,
+                                    uint8_t out[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE]);
 
 /// @brief Is this frame a register reply that echoes a request for this register?
 /// @details A CMD_WRITE_PRIVATE_ACK whose data starts with `0C 60 <reg_hi> <reg_lo>` (a read) or

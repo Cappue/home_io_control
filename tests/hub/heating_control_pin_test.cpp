@@ -354,7 +354,8 @@ TEST(HeatingControlPin, AnUnknownFunctionIsNamedAsTypedAndSendsNothing) {
                            "read_comfort_setpoint",
                            "set_window_open",
                            "set_paired_devices",
-                           "read_room_temperature"}) {
+                           "read_room_temperature",
+                           "probe_programme_record"}) {
     const ActionRun run = run_action(name, "1");
     EXPECT_FALSE(run.result.success) << name;
     EXPECT_EQ(run.result.message, std::string("unknown heating function '") + name + "'") << name;
@@ -412,4 +413,445 @@ TEST(HeatingControlPin, AnUnansweredRequestIsReportedAsNotAcknowledged) {
   EXPECT_EQ(retired.message,
             "device did not acknowledge the comfort_setpoint command; heating_control function 'set_temperature' is "
             "deprecated and stops working after June 2027; use 'set_comfort_setpoint'");
+}
+
+// === Writes the action reads back (ADR 0156) ===
+
+namespace {
+
+constexpr uint8_t GET = 0x60;  ///< A register read, and the echo of one.
+constexpr uint8_t SET = 0x61;  ///< A register write, and the echo of one.
+
+/// A heater's answer to one register request: `0C <direction> 01 <register>` and the value bytes.
+std::vector<uint8_t> register_reply(uint8_t direction, uint8_t register_low, const std::vector<uint8_t> &value = {}) {
+  std::vector<uint8_t> reply = {0x0C, direction, 0x01, register_low};
+  reply.insert(reply.end(), value.begin(), value.end());
+  return reply;
+}
+
+/// What one run of the action did, every frame it sent included.
+struct VerifiedRun {
+  ManagementActionResult result;
+  std::vector<std::vector<uint8_t>> payloads;  ///< The data of every frame sent, in order.
+};
+
+/// One frame the heater answers a request with.
+struct HeaterAnswer {
+  uint8_t cmd;                ///< CMD_WRITE_PRIVATE_ACK, or CMD_ERROR_RESP for a refusal.
+  std::vector<uint8_t> data;  ///< The frame's data.
+};
+
+/// The acknowledgement of a register request.
+HeaterAnswer acknowledged(const std::vector<uint8_t> &reply) { return {CMD_WRITE_PRIVATE_ACK, reply}; }
+
+/// A refusal of the request, with its result code.
+HeaterAnswer refused_with(uint8_t result_code) { return {CMD_ERROR_RESP, {result_code}}; }
+
+/// Run the action on a rig; the heater answers the requests with `answers`, one each, in order, then falls silent.
+VerifiedRun run_with_answers(const std::string &function, const std::string &value,
+                             const std::vector<HeaterAnswer> &answers, Rig rig = Rig::RADIATOR) {
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  IoDevice *dev = component.get_device("ABC123");
+  EXPECT_NE(dev, nullptr);
+  switch (rig) {
+    case Rig::RADIATOR:
+      test::set_kind(*dev, DeviceType::ELECTRICAL_HEATER, 1);
+      break;
+    case Rig::TOWEL_DRYER:
+      test::set_kind(*dev, DeviceType::ELECTRICAL_HEATER, 1, DeviceModel::TOWEL_DRYER);
+      break;
+    case Rig::LEVELS:
+      test::set_kind(*dev, DeviceType::ELECTRICAL_HEATER, 0);
+      break;
+    case Rig::SHUTTER:
+      test::set_kind(*dev, DeviceType::ROLLER_SHUTTER);
+      break;
+  }
+  for (const HeaterAnswer &answer : answers) {
+    radio.queue_rx(
+        frame_to_packet(test::make_device_reply(component.node_id_, answer.cmd, answer.data, test::DEVICE_ABC123_ID)));
+  }
+  VerifiedRun run;
+  run.result = component.management_actions_.heating_control("ABC123", function, value);
+  for (const auto &tx : radio.get_sent_data()) {
+    IoFrame sent{};
+    EXPECT_TRUE(parse(tx.data(), static_cast<uint8_t>(tx.size()), sent));
+    EXPECT_EQ(sent.cmd, CMD_WRITE_PRIVATE);
+    run.payloads.emplace_back(sent.data, sent.data + sent.data_len);
+  }
+  return run;
+}
+
+/// Run the action on a rig; the heater acknowledges the requests with `replies`, one each, in order, then falls silent.
+VerifiedRun run_with_replies(const std::string &function, const std::string &value,
+                             const std::vector<std::vector<uint8_t>> &replies, Rig rig = Rig::RADIATOR) {
+  std::vector<HeaterAnswer> answers;
+  answers.reserve(replies.size());
+  for (const std::vector<uint8_t> &reply : replies)
+    answers.push_back(acknowledged(reply));
+  return run_with_answers(function, value, answers, rig);
+}
+
+constexpr uint8_t ECO_SETBACK_REGISTER = 0x04;
+constexpr const char *SETBACK_MESSAGE = "setback must be between 2.0 and 9.0 in steps of 0.5";
+
+/// The model name register and the name a Divali H reports in it.
+constexpr uint8_t MODEL_NAME_REGISTER = 0x19;
+const std::vector<uint8_t> DIVALI_H = {'D', 'i', 'v', 'a', 'l', 'i', ' ', 'H'};
+
+/// The register a day's record is written to (ADR 0157) and read from, the day as the read's parameter (ADR 0158).
+constexpr uint8_t RECORD_REGISTER = 0x1E;
+/// The parameter of a read of Thursday, and of Monday.
+const std::vector<uint8_t> THU = {0x03};
+const std::vector<uint8_t> MON = {0x00};
+
+/// Thursday with no comfort period.
+const std::vector<uint8_t> THU_EMPTY_RECORD = {0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+/// Thursday 07:00-08:00 (half hours 14 to 16): the record the vendor app was seen writing to a Divali H (ADR 0158).
+const std::vector<uint8_t> THU_MORNING_RECORD = {0x03, 0x0E, 0x10, 0x00, 0x00, 0x00, 0x00};
+
+/// Monday with no comfort period, then Monday 06:30-08:00 (half hours 13 to 16).
+const std::vector<uint8_t> MONDAY_EMPTY_RECORD = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+const std::vector<uint8_t> MONDAY_MORNING_RECORD = {0x00, 0x0D, 0x10, 0x00, 0x00, 0x00, 0x00};
+
+}  // namespace
+
+TEST(HeatingControlPin, TheEcoSetbackIsWrittenThenReadBackAndOnlyThenReportedDone) {
+  const VerifiedRun run = run_with_replies("set_eco_setback", "2.5",
+                                           {register_reply(SET, ECO_SETBACK_REGISTER, {0x19, 0x00}),
+                                            register_reply(GET, ECO_SETBACK_REGISTER, {0x19, 0x00})});
+  EXPECT_TRUE(run.result.success) << run.result.message;
+  EXPECT_TRUE(run.result.verified) << "the value was read back";
+  EXPECT_EQ(run.result.message, "heating eco_setback 2.5 written and read back");
+  ASSERT_EQ(run.payloads.size(), 2u);
+  EXPECT_EQ(run.payloads[0], register_reply(SET, ECO_SETBACK_REGISTER, {0x19, 0x00}));
+  EXPECT_EQ(run.payloads[1], register_reply(GET, ECO_SETBACK_REGISTER));
+}
+
+TEST(HeatingControlPin, AnEcoSetbackReadBackWithAnotherValueIsWrittenAgainAndTheWritesAreCounted) {
+  const VerifiedRun again = run_with_replies(
+      "set_eco_setback", "2.5",
+      {register_reply(SET, ECO_SETBACK_REGISTER, {0x19, 0x00}), register_reply(GET, ECO_SETBACK_REGISTER, {0x14, 0x00}),
+       register_reply(SET, ECO_SETBACK_REGISTER, {0x19, 0x00}),
+       register_reply(GET, ECO_SETBACK_REGISTER, {0x19, 0x00})});
+  EXPECT_TRUE(again.result.success) << again.result.message;
+  EXPECT_EQ(again.result.message, "heating eco_setback 2.5 written and read back after 2 writes");
+  EXPECT_EQ(again.payloads.size(), 4u);
+
+  std::vector<std::vector<uint8_t>> never;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    never.push_back(register_reply(SET, ECO_SETBACK_REGISTER, {0x19, 0x00}));
+    never.push_back(register_reply(GET, ECO_SETBACK_REGISTER, {0x14, 0x00}));
+  }
+  const VerifiedRun failed = run_with_replies("set_eco_setback", "2.5", never);
+  EXPECT_FALSE(failed.result.success);
+  EXPECT_FALSE(failed.result.verified);
+  EXPECT_EQ(failed.result.message, "the read-back shows 2.0 instead of 2.5 (3 writes)");
+  EXPECT_EQ(failed.payloads.size(), 6u) << "three writes, each read back, and no fourth";
+}
+
+TEST(HeatingControlPin, ACopyOfTheWritesAcknowledgementIsNoReadBack) {
+  // A late copy of the acknowledgement carries the written value without showing the radiator kept it.
+  std::vector<std::vector<uint8_t>> copies;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    copies.push_back(register_reply(SET, ECO_SETBACK_REGISTER, {0x19, 0x00}));
+    copies.push_back(register_reply(SET, ECO_SETBACK_REGISTER, {0x19, 0x00}));
+  }
+  const VerifiedRun run = run_with_replies("set_eco_setback", "2.5", copies);
+  EXPECT_FALSE(run.result.success);
+  EXPECT_FALSE(run.result.verified);
+  EXPECT_EQ(run.result.message, "the eco_setback write was acknowledged but its read-back got no value (3 writes)");
+}
+
+TEST(HeatingControlPin, AnEcoSetbackOffTheHalfStepsOrOutsideTwoToNineIsRefusedAndNothingIsSent) {
+  for (const char *value : {"1.5", "9.5", "2.3", "2.25", "0", "-2", "20"}) {
+    const VerifiedRun run = run_with_replies("set_eco_setback", value, {});
+    EXPECT_FALSE(run.result.success) << value;
+    EXPECT_EQ(run.result.message, SETBACK_MESSAGE) << value;
+    EXPECT_TRUE(run.payloads.empty()) << value;
+  }
+  const VerifiedRun words = run_with_replies("set_eco_setback", "lots", {});
+  EXPECT_EQ(words.result.message, "setback must be a number in degrees Celsius");
+  EXPECT_TRUE(words.payloads.empty());
+}
+
+TEST(HeatingControlPin, AProgrammeDayIsWrittenAsItsRecordTo011EAndReadBackThereByItsDay) {
+  const VerifiedRun run = run_with_replies(
+      "set_programme_day", "thu 07:00-08:00",
+      {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H), register_reply(GET, RECORD_REGISTER, THU_EMPTY_RECORD),
+       register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD),
+       register_reply(GET, RECORD_REGISTER, THU_MORNING_RECORD)});
+  EXPECT_TRUE(run.result.success) << run.result.message;
+  EXPECT_TRUE(run.result.verified);
+  EXPECT_EQ(run.result.message, "programme thu 07:00-08:00 written and read back: [03 0E 10 00 00 00 00]");
+  ASSERT_EQ(run.payloads.size(), 4u);
+  EXPECT_EQ(run.payloads[0], register_reply(GET, MODEL_NAME_REGISTER)) << "the model is read first";
+  EXPECT_EQ(run.payloads[1], register_reply(GET, RECORD_REGISTER, THU)) << "then the day, named in the read";
+  EXPECT_EQ(run.payloads[2], register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD)) << "the record alone";
+  EXPECT_EQ(run.payloads[3], register_reply(GET, RECORD_REGISTER, THU)) << "the day is read back the same way";
+}
+
+TEST(HeatingControlPin, AProgrammeDayIsSentAsTheFunctionNameIsTypedInAnyCase) {
+  const VerifiedRun run = run_with_replies(
+      "  Set_Programme_Day ", "THU 07:00-08:00",
+      {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H), register_reply(GET, RECORD_REGISTER, THU_EMPTY_RECORD),
+       register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD),
+       register_reply(GET, RECORD_REGISTER, THU_MORNING_RECORD)});
+  EXPECT_TRUE(run.result.success) << run.result.message;
+}
+
+TEST(HeatingControlPin, MondayIsReadWithItsOwnDayAsTheParameter) {
+  // A read of 0x011E without a parameter answers a day the hub does not choose; Monday is named like any other day.
+  const VerifiedRun run = run_with_replies(
+      "set_programme_day", "mon 06:30-08:00",
+      {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H), register_reply(GET, RECORD_REGISTER, MONDAY_EMPTY_RECORD),
+       register_reply(SET, RECORD_REGISTER, MONDAY_MORNING_RECORD),
+       register_reply(GET, RECORD_REGISTER, MONDAY_MORNING_RECORD)});
+  EXPECT_TRUE(run.result.success) << run.result.message;
+  EXPECT_EQ(run.result.message, "programme mon 06:30-08:00 written and read back: [00 0D 10 00 00 00 00]");
+  ASSERT_EQ(run.payloads.size(), 4u);
+  EXPECT_EQ(run.payloads[1], register_reply(GET, RECORD_REGISTER, MON));
+  EXPECT_EQ(run.payloads[2], register_reply(SET, RECORD_REGISTER, MONDAY_MORNING_RECORD));
+  EXPECT_EQ(run.payloads[3], register_reply(GET, RECORD_REGISTER, MON));
+}
+
+TEST(HeatingControlPin, AProgrammeDayThatNeverReadsBackFailsAfterThreeWrites) {
+  std::vector<std::vector<uint8_t>> replies = {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H),
+                                               register_reply(GET, RECORD_REGISTER, THU_EMPTY_RECORD)};
+  for (int attempt = 0; attempt < 3; attempt++) {
+    replies.push_back(register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD));
+    replies.push_back(register_reply(GET, RECORD_REGISTER, THU_EMPTY_RECORD));
+  }
+  const VerifiedRun run = run_with_replies("set_programme_day", "thu 07:00-08:00", replies);
+  EXPECT_FALSE(run.result.success);
+  EXPECT_FALSE(run.result.verified);
+  EXPECT_EQ(run.result.message, "the read-back of 0x011E shows [03 00 00 00 00 00 00] instead of the record "
+                                "[03 0E 10 00 00 00 00] (3 writes)");
+  EXPECT_EQ(run.payloads.size(), 8u) << "the model, the day, then three writes each read back";
+}
+
+TEST(HeatingControlPin, AReadBackOfAnotherDayNeverCountsAsTheDayWritten) {
+  // The same periods under Friday's day byte: the comfort hours match, the day does not.
+  const std::vector<uint8_t> friday_morning = {0x04, 0x0E, 0x10, 0x00, 0x00, 0x00, 0x00};
+  std::vector<std::vector<uint8_t>> replies = {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H),
+                                               register_reply(GET, RECORD_REGISTER, THU_EMPTY_RECORD)};
+  for (int attempt = 0; attempt < 3; attempt++) {
+    replies.push_back(register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD));
+    replies.push_back(register_reply(GET, RECORD_REGISTER, friday_morning));
+  }
+  const VerifiedRun run = run_with_replies("set_programme_day", "thu 07:00-08:00", replies);
+  EXPECT_FALSE(run.result.success);
+  EXPECT_FALSE(run.result.verified);
+}
+
+TEST(HeatingControlPin, ABadProgrammeDayIsRefusedBeforeAnyFrameIsSent) {
+  struct Case {
+    const char *value;
+    const char *message;
+  };
+  for (const Case &c : {
+           Case{"", "the value must start with a day: mon, tue, wed, thu, fri, sat or sun"},
+           Case{"thursday 07:00-08:00", "the value must start with a day: mon, tue, wed, thu, fri, sat or sun"},
+           Case{"thu 07:15-08:00", "a time must be on the hour or the half hour, from 00:00 to 24:00"},
+           Case{"thu 24:00-24:00", "a time must be on the hour or the half hour, from 00:00 to 24:00"},
+           Case{"thu 08:00-07:00", "a comfort period must end after it starts"},
+           Case{"thu 07:00", "a comfort period must read HH:MM-HH:MM"},
+           Case{"thu 06:00-07:00 08:00-09:00 10:00-11:00 12:00-13:00", "a day holds at most 3 comfort periods"},
+           Case{"thu 06:00-08:00 07:00-09:00",
+                "comfort periods must not overlap or touch; write touching periods as one"},
+       }) {
+    const VerifiedRun run = run_with_replies("set_programme_day", c.value, {}, Rig::SHUTTER);
+    EXPECT_FALSE(run.result.success) << c.value;
+    EXPECT_EQ(run.result.message, c.message) << c.value;
+    EXPECT_TRUE(run.payloads.empty()) << c.value;
+  }
+}
+
+TEST(HeatingControlPin, AProgrammeDayOnAnotherKindOfDeviceIsRefusedAndNothingIsSent) {
+  struct Case {
+    Rig rig;
+    const char *message;
+  };
+  for (const Case &c : {
+           Case{Rig::SHUTTER, "device is not a climate device"},
+           Case{Rig::LEVELS, "device is commanded with heating levels, not private registers"},
+           Case{Rig::TOWEL_DRYER, "a towel dryer keeps its programme in another layout; nothing was written"},
+       }) {
+    const VerifiedRun run = run_with_replies("set_programme_day", "thu 07:00-08:00", {}, c.rig);
+    EXPECT_FALSE(run.result.success) << c.message;
+    EXPECT_EQ(run.result.message, c.message);
+    EXPECT_TRUE(run.payloads.empty()) << c.message;
+  }
+}
+
+TEST(HeatingControlPin, AProgrammeIsWrittenOnADivaliOnlyAndAnotherModelIsReadNeverWritten) {
+  const std::vector<uint8_t> adelis = {'A', 'D', 'E', 'L', 'I', 'S', ' ', '2', ' ', 'D', 'I', 'G', 'I', 'T'};
+  const VerifiedRun run =
+      run_with_replies("set_programme_day", "thu 07:00-08:00", {register_reply(GET, MODEL_NAME_REGISTER, adelis)});
+  EXPECT_FALSE(run.result.success);
+  EXPECT_EQ(run.result.message,
+            "the programme layout is known on an Atlantic Divali only, and the device reports model \"ADELIS 2 "
+            "DIGIT\"; nothing was written");
+  ASSERT_EQ(run.payloads.size(), 1u) << "only the read of the model";
+  EXPECT_EQ(run.payloads[0], register_reply(GET, MODEL_NAME_REGISTER));
+}
+
+TEST(HeatingControlPin, AProgrammeReadThatIsNotTheDaysRecordMeansNothingIsWritten) {
+  // Six bytes where a record holds seven, then a record of Friday where Thursday was asked for.
+  const std::vector<uint8_t> short_value(THU_EMPTY_RECORD.begin(), THU_EMPTY_RECORD.end() - 1);
+  std::vector<uint8_t> other_day = THU_EMPTY_RECORD;
+  other_day[0] = 0x04;
+  struct Case {
+    std::vector<uint8_t> value;
+    const char *message;
+  };
+  for (const Case &c : {
+           Case{short_value, "the programme read for thu holds 6 bytes instead of 7: not the Divali layout; nothing "
+                             "was written"},
+           Case{other_day, "the programme read for thu answers another day's record: not the Divali layout; nothing "
+                           "was written"},
+       }) {
+    const VerifiedRun run = run_with_replies(
+        "set_programme_day", "thu 07:00-08:00",
+        {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H), register_reply(GET, RECORD_REGISTER, c.value)});
+    EXPECT_FALSE(run.result.success);
+    EXPECT_EQ(run.result.message, c.message);
+    EXPECT_EQ(run.payloads.size(), 2u) << "the model and the day are read; nothing is written";
+  }
+}
+
+TEST(HeatingControlPin, AProgrammeWriteTheDeviceRefusesIsReportedWithItsCodeAndNotSentAgain) {
+  const VerifiedRun run = run_with_answers(
+      "set_programme_day", "thu 07:00-08:00",
+      {acknowledged(register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)),
+       acknowledged(register_reply(GET, RECORD_REGISTER, THU_EMPTY_RECORD)), refused_with(RESULT_COMMAND_REJECTED)});
+  EXPECT_FALSE(run.result.success);
+  EXPECT_FALSE(run.result.verified);
+  EXPECT_EQ(run.result.message, "the device refused the programme write (result 0x80 COMMAND_REJECTED)");
+  ASSERT_EQ(run.payloads.size(), 3u) << "the model, the day, then one write: a refusal is not sent again";
+  EXPECT_EQ(run.payloads[2], register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD));
+}
+
+// === The whole programme read, nothing written (ADR 0159) ===
+
+namespace {
+
+constexpr uint8_t COMFORT_SETPOINT_REGISTER = 0x03;
+
+/// A week of Monday 06:30-08:00 and Sunday 10:00-11:00, the other days empty.
+std::vector<std::vector<uint8_t>> week_records() {
+  std::vector<std::vector<uint8_t>> records;
+  for (uint8_t day = 0; day < 7; day++)
+    records.push_back({day, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+  records[0] = MONDAY_MORNING_RECORD;
+  records[6] = {0x06, 0x14, 0x16, 0x00, 0x00, 0x00, 0x00};
+  return records;
+}
+
+/// The answers to a whole read: the model, the seven days, an eco setback of 3.0 K and a comfort setpoint of 20.0 °C.
+std::vector<std::vector<uint8_t>> whole_read_replies() {
+  std::vector<std::vector<uint8_t>> replies = {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)};
+  for (const std::vector<uint8_t> &record : week_records())
+    replies.push_back(register_reply(GET, RECORD_REGISTER, record));
+  replies.push_back(register_reply(GET, ECO_SETBACK_REGISTER, {0x1E, 0x00}));
+  replies.push_back(register_reply(GET, COMFORT_SETPOINT_REGISTER, {0xC8, 0x00}));
+  return replies;
+}
+
+/// True when no frame of the run writes a register.
+bool writes_nothing(const VerifiedRun &run) {
+  for (const std::vector<uint8_t> &payload : run.payloads) {
+    if (payload.size() > 1 && payload[1] == SET)
+      return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+TEST(HeatingControlPin, TheProgrammeIsReadDayByDayThenTheSetbackAndTheComfortSetpointAndNothingIsWritten) {
+  const VerifiedRun run = run_with_replies("read_programme", "", whole_read_replies());
+  EXPECT_TRUE(run.result.success) << run.result.message;
+  EXPECT_FALSE(run.result.verified) << "a read writes nothing to verify";
+  EXPECT_EQ(run.result.message, "programme read: mon 06:30-08:00; tue; wed; thu; fri; sat; sun 10:00-11:00; "
+                                "eco_setback 3.0; comfort_setpoint 20.0");
+  EXPECT_EQ(run.result.programme,
+            R"({"mon":["06:30-08:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["10:00-11:00"],)"
+            R"("eco_setback":3.0,"comfort_setpoint":20.0})");
+  ASSERT_EQ(run.payloads.size(), 10u) << "the model, seven days, the setback and the comfort setpoint";
+  EXPECT_EQ(run.payloads[0], register_reply(GET, MODEL_NAME_REGISTER)) << "the model is read first";
+  for (uint8_t day = 0; day < 7; day++)
+    EXPECT_EQ(run.payloads[1 + day], register_reply(GET, RECORD_REGISTER, {day})) << "each day named in its read";
+  EXPECT_EQ(run.payloads[8], register_reply(GET, ECO_SETBACK_REGISTER));
+  EXPECT_EQ(run.payloads[9], register_reply(GET, COMFORT_SETPOINT_REGISTER));
+  EXPECT_TRUE(writes_nothing(run));
+}
+
+TEST(HeatingControlPin, AProgrammeReadIgnoresItsValueAndTakesTheFunctionNameInAnyCase) {
+  const VerifiedRun run = run_with_replies("  Read_Programme ", "anything", whole_read_replies());
+  EXPECT_TRUE(run.result.success) << run.result.message;
+  EXPECT_FALSE(run.result.programme.empty());
+}
+
+TEST(HeatingControlPin, AProgrammeReadStopsAtTheFirstSilentReadAndNamesIt) {
+  std::vector<std::vector<uint8_t>> replies = {register_reply(GET, MODEL_NAME_REGISTER, DIVALI_H)};
+  const std::vector<std::vector<uint8_t>> records = week_records();
+  replies.push_back(register_reply(GET, RECORD_REGISTER, records[0]));
+  replies.push_back(register_reply(GET, RECORD_REGISTER, records[1]));
+  const VerifiedRun silent_day = run_with_replies("read_programme", "", replies);
+  EXPECT_FALSE(silent_day.result.success);
+  EXPECT_EQ(silent_day.result.message, "device did not answer the read of wed's programme");
+  EXPECT_TRUE(silent_day.result.programme.empty()) << "a partial programme is never reported";
+  EXPECT_TRUE(writes_nothing(silent_day));
+
+  std::vector<std::vector<uint8_t>> no_setback = whole_read_replies();
+  no_setback.resize(8);
+  const VerifiedRun silent_setback = run_with_replies("read_programme", "", no_setback);
+  EXPECT_FALSE(silent_setback.result.success);
+  EXPECT_EQ(silent_setback.result.message, "the read of eco_setback got no value");
+  EXPECT_TRUE(silent_setback.result.programme.empty());
+
+  std::vector<std::vector<uint8_t>> no_comfort = whole_read_replies();
+  no_comfort.resize(9);
+  const VerifiedRun silent_comfort = run_with_replies("read_programme", "", no_comfort);
+  EXPECT_FALSE(silent_comfort.result.success);
+  EXPECT_EQ(silent_comfort.result.message, "the read of comfort_setpoint got no value");
+}
+
+TEST(HeatingControlPin, AProgrammeReadAnsweredWithAnotherDaysRecordStopsThereWithNoProgramme) {
+  std::vector<std::vector<uint8_t>> replies = whole_read_replies();
+  replies[2] = register_reply(GET, RECORD_REGISTER, {0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+  const VerifiedRun run = run_with_replies("read_programme", "", replies);
+  EXPECT_FALSE(run.result.success);
+  EXPECT_EQ(run.result.message, "the programme read for tue answers another day's record: not the Divali layout");
+  EXPECT_TRUE(run.result.programme.empty());
+  EXPECT_EQ(run.payloads.size(), 3u) << "the read stops at the record that is not Tuesday's";
+}
+
+TEST(HeatingControlPin, AProgrammeReadOnAnotherDeviceOrModelIsRefusedAndNothingIsRead) {
+  struct Case {
+    Rig rig;
+    const char *message;
+  };
+  for (const Case &c : {
+           Case{Rig::SHUTTER, "device is not a climate device"},
+           Case{Rig::LEVELS, "device is commanded with heating levels, not private registers"},
+           Case{Rig::TOWEL_DRYER, "a towel dryer keeps its programme in another layout; nothing was read"},
+       }) {
+    const VerifiedRun run = run_with_replies("read_programme", "", {}, c.rig);
+    EXPECT_FALSE(run.result.success) << c.message;
+    EXPECT_EQ(run.result.message, c.message);
+    EXPECT_TRUE(run.payloads.empty()) << c.message;
+  }
+
+  const std::vector<uint8_t> adelis = {'A', 'D', 'E', 'L', 'I', 'S', ' ', '2', ' ', 'D', 'I', 'G', 'I', 'T'};
+  const VerifiedRun other_model =
+      run_with_replies("read_programme", "", {register_reply(GET, MODEL_NAME_REGISTER, adelis)});
+  EXPECT_FALSE(other_model.result.success);
+  EXPECT_EQ(other_model.result.message,
+            "the programme layout is known on an Atlantic Divali only, and the device reports model \"ADELIS 2 "
+            "DIGIT\"; nothing was read");
+  EXPECT_EQ(other_model.payloads.size(), 1u) << "only the read of the model";
 }

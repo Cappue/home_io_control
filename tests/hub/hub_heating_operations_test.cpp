@@ -1064,9 +1064,9 @@ TEST(HubOperations, ARadiatorPollReadsRegister012AOnlyWhileTheProgrammeRunsAndAs
   MockRadio radio;
   IoDevice *dev = make_settled_radiator(comp, radio);
 
-  for (const HeatingMode mode : {HeatingMode::PROG, HeatingMode::AUTO}) {
+  {
     const size_t before = radio.get_sent_data().size();
-    queue_radiator_core(comp, radio, mode);
+    queue_radiator_core(comp, radio, HeatingMode::PROG);
     queue_register_reply(comp, radio, {0x0C, 0x60, 0x01, 0x2A, 0xAF, 0x00});  // 17.5 C
     queue_radiator_detection(comp, radio);
     EXPECT_TRUE(comp.request_device_status_("ABC123"));
@@ -1076,13 +1076,15 @@ TEST(HubOperations, ARadiatorPollReadsRegister012AOnlyWhileTheProgrammeRunsAndAs
     EXPECT_TRUE(heating_device_facts(dev, true).programme_runs);
   }
 
-  const size_t before = radio.get_sent_data().size();
-  queue_radiator_core(comp, radio, HeatingMode::MANUAL);
-  queue_radiator_detection(comp, radio);
-  EXPECT_TRUE(comp.request_device_status_("ABC123"));
-  EXPECT_EQ(sent_steps_since(radio, before), (std::vector<uint8_t>{0x15, 0x03, 0x00, 0x17, 0x0E, 0x06}))
-      << "heat: the temperature in force is not asked";
-  EXPECT_FALSE(test::has_reading(*dev, DeviceRegister::TEMPERATURE_IN_FORCE)) << "and the earlier value is dropped";
+  for (const HeatingMode mode : {HeatingMode::AUTO, HeatingMode::MANUAL}) {
+    const size_t before = radio.get_sent_data().size();
+    queue_radiator_core(comp, radio, mode);
+    queue_radiator_detection(comp, radio);
+    EXPECT_TRUE(comp.request_device_status_("ABC123"));
+    EXPECT_EQ(sent_steps_since(radio, before), (std::vector<uint8_t>{0x15, 0x03, 0x00, 0x17, 0x0E, 0x06}))
+        << "outside PROG: the temperature in force is not asked";
+    EXPECT_FALSE(test::has_reading(*dev, DeviceRegister::TEMPERATURE_IN_FORCE)) << "and the earlier value is dropped";
+  }
 }
 
 TEST(HubOperations, ARadiatorThatAnswers012AEmptyIsNotAskedAgain) {
@@ -1162,7 +1164,7 @@ TEST(HubOperations, ARadiatorThatReported012AKeepsTheOverrideRuleWhenALaterReadI
   queue_radiator_core(comp, radio, HeatingMode::MANUAL);
   queue_radiator_detection(comp, radio);
   EXPECT_TRUE(comp.request_device_status_("ABC123"));
-  queue_radiator_core(comp, radio, HeatingMode::AUTO);
+  queue_radiator_core(comp, radio, HeatingMode::PROG);
   comp.request_device_status_("ABC123");
   ASSERT_FALSE(test::has_reading(*dev, DeviceRegister::TEMPERATURE_IN_FORCE));
   EXPECT_EQ(test::in_force_of(*dev), InForceSupport::REPORTED) << "a missed read changes nothing";

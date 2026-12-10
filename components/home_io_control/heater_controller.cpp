@@ -31,6 +31,7 @@
 #include "esphome/core/log.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
@@ -370,8 +371,12 @@ HeatingExchangeEnd HeaterController::exchange_heating_(const std::string &device
   }
   const bool acknowledged = replied && response.cmd == CMD_WRITE_PRIVATE_ACK;
 
+  // A refusal is an answer, not a lost frame: the hub's exchange has logged its result code and stored it.
+  if (result == HeaterExchangeResult::ERROR_REPLY) {
+    ESP_LOGW(detail::TAG, "Heating %s %s: refused by device %s", direction, label, device_id.c_str());
+    return HeatingExchangeEnd::REJECTED;
+  }
   if (!acknowledged) {
-    this->engine_.log_debug(device_id.c_str());
     ESP_LOGW(detail::TAG, "Heating %s %s: no CMD_WRITE_PRIVATE_ACK from device %s", direction, label,
              device_id.c_str());
     return HeatingExchangeEnd::NOT_ACKNOWLEDGED;
@@ -468,8 +473,8 @@ HeaterWriteStepResult HeaterController::send_heating_command(const std::string &
 }
 
 bool HeaterController::read_private_register(const std::string &device_id, uint8_t reg_hi, uint8_t reg_lo,
-                                             const char *label, IoFrame &response, uint8_t max_tries,
-                                             AckNotify notify) {
+                                             const char *label, IoFrame &response, uint8_t max_tries, AckNotify notify,
+                                             std::optional<uint8_t> parameter) {
   const IoDevice *dev = this->registry_.get(device_id);
   if (dev == nullptr || !*this->initialized_)
     return false;
@@ -481,7 +486,8 @@ bool HeaterController::read_private_register(const std::string &device_id, uint8
   }
 
   uint8_t payload[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE];
-  const size_t payload_len = encode_private_register_read(reg_hi, reg_lo, payload);
+  const size_t payload_len = parameter.has_value() ? encode_private_register_read(reg_hi, reg_lo, *parameter, payload)
+                                                   : encode_private_register_read(reg_hi, reg_lo, payload);
   IoFrame request;
   if (!create_write_private(request, this->node_id_, dev->node_id, dev->low_power, payload, payload_len)) {
     ESP_LOGW(detail::TAG, "Heating read %s for device %s: failed to build frame", label, device_id.c_str());
@@ -1371,6 +1377,249 @@ void HeaterController::set_heater_clock_(const std::string &device_id, ClockSync
            format_heater_clock(before.clock).c_str(), format_heater_clock(after.clock).c_str());
   state.next_check_ms = millis() + decisions::HEATER_CLOCK_CHECK_INTERVAL_MS;
   state.sets_in_a_row++;
+}
+
+namespace {
+
+/// The value bytes as spaced hex, for a result message.
+std::string hex_of(std::span<const uint8_t> bytes) {
+  char text[FRAME_LOG_HEX_BUFFER_SIZE];
+  bytes_to_hex(bytes.data(), static_cast<uint8_t>(bytes.size()), text, sizeof(text));
+  std::string hex(text);
+  // bytes_to_hex() ends every byte with a space, the last one too.
+  if (!hex.empty() && hex.back() == ' ')
+    hex.pop_back();
+  return hex;
+}
+
+/// A refusal: nothing was written.
+VerifiedWriteResult refused_write(std::string message) {
+  return VerifiedWriteResult{.outcome = VerifiedWriteOutcome::REFUSED, .writes = 0, .message = std::move(message)};
+}
+
+/// "0x011E": a register of the heater family, as the result messages name it.
+std::string register_text(uint8_t register_low) {
+  const std::array<uint8_t, 2> bytes = {HEATING_REGISTER_HIGH_BYTE, register_low};
+  std::string hex = hex_of(bytes);
+  std::erase(hex, ' ');
+  return "0x" + hex;
+}
+
+/// " (result 0x80 COMMAND_REJECTED)": the result code an error reply carries, as the result messages name it.
+std::string rejection_text(const IoFrame &response) {
+  if (response.data_len == 0)
+    return "";
+  const std::array<uint8_t, 1> code = {response.data[0]};
+  return " (result 0x" + hex_of(code) + " " + command_result_name(code[0]) + ")";
+}
+
+}  // namespace
+
+bool HeaterController::read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
+                                           std::vector<uint8_t> &value, std::optional<uint8_t> parameter) {
+  IoFrame reply;
+  if (!this->read_private_register(device_id, HEATING_REGISTER_HIGH_BYTE, register_low, label, reply,
+                                   EXCHANGE_RETRY_COUNT, AckNotify::NOW, parameter))
+    return false;
+  if (reply.data_len <= PRIVATE_REGISTER_VALUE_OFFSET || reply.data[1] != PRIVATE_REGISTER_DIRECTION_GET)
+    return false;
+  value.assign(reply.data + PRIVATE_REGISTER_VALUE_OFFSET, reply.data + reply.data_len);
+  return true;
+}
+
+std::optional<std::string> HeaterController::programme_refusal_(const std::string &device_id, const char *consequence) {
+  const IoDevice *dev = this->registry_.get(device_id);
+  if (dev == nullptr || !*this->initialized_)
+    return "device is not known to the hub";
+  if (!device_uses_heating_registers(dev->type, dev->subtype))
+    return "device is commanded with heating levels, not private registers";
+  if (dev->model == DeviceModel::TOWEL_DRYER)
+    return std::string("a towel dryer keeps its programme in another layout; ") + consequence;
+
+  // The layout is the Divali's: any other heater has its model name read, nothing more.
+  IoFrame name_reply;
+  if (!this->read_private_register(device_id, HEATING_REGISTER_HIGH_BYTE, HEATING_REGISTER_MODEL_NAME, "model_name",
+                                   name_reply, EXCHANGE_RETRY_COUNT))
+    return std::string("device did not answer the read of its model name; ") + consequence;
+  const std::string model =
+      name_reply.data_len > PRIVATE_REGISTER_VALUE_OFFSET
+          ? decisions::format_heater_model_name(name_reply.data + PRIVATE_REGISTER_VALUE_OFFSET,
+                                                name_reply.data_len - PRIVATE_REGISTER_VALUE_OFFSET)
+          : std::string();
+  if (!is_divali_model_name(model)) {
+    return "the programme layout is known on an Atlantic Divali only, and the device reports model \"" + model +
+           "\"; " + consequence;
+  }
+  return std::nullopt;
+}
+
+std::optional<float> HeaterController::read_register_value_(const std::string &device_id, DeviceRegister fn) {
+  uint8_t register_high = 0;
+  uint8_t register_low = 0;
+  if (!device_register_bytes(fn, register_high, register_low) || register_high != HEATING_REGISTER_HIGH_BYTE ||
+      !device_register_is_readable(fn))
+    return std::nullopt;
+  std::vector<uint8_t> bytes;
+  if (!this->read_register_back_(device_id, register_low, device_register_name(fn), bytes))
+    return std::nullopt;
+  return decode_register_value(fn, bytes);
+}
+
+ProgrammeReadResult HeaterController::read_programme(const std::string &device_id) {
+  ProgrammeReadResult result;
+  if (std::optional<std::string> refusal = this->programme_refusal_(device_id, "nothing was read")) {
+    result.message = std::move(*refusal);
+    return result;
+  }
+  // Each day is named in its read, as a vendor bridge reads it (ADR 0158).
+  for (uint8_t day = 0; day < PROGRAMME_DAY_COUNT; day++) {
+    std::vector<uint8_t> value;
+    if (!this->read_register_back_(device_id, PROGRAMME_RECORD_REGISTER, "programme", value, day)) {
+      result.message = std::string("device did not answer the read of ") + programme_day_name(day) + "'s programme";
+      return result;
+    }
+    std::string layout_error;
+    const std::optional<std::array<uint8_t, PROGRAMME_RECORD_SIZE>> record =
+        programme_day_record(value, day, layout_error);
+    if (!record) {
+      result.message = layout_error;
+      return result;
+    }
+    result.reading.days[day] = decode_programme_day(*record);
+  }
+  const std::optional<float> setback = this->read_register_value_(device_id, DeviceRegister::ECO_SETBACK);
+  if (!setback) {
+    result.message = "the read of eco_setback got no value";
+    return result;
+  }
+  const std::optional<float> comfort = this->read_register_value_(device_id, DeviceRegister::COMFORT_SETPOINT);
+  if (!comfort) {
+    result.message = "the read of comfort_setpoint got no value";
+    return result;
+  }
+  result.reading.eco_setback_k = *setback;
+  result.reading.comfort_setpoint_c = *comfort;
+  result.read = true;
+  result.message = "programme read: " + format_programme_reading(result.reading);
+  ESP_LOGI(detail::TAG, "Device %s: %s", device_id.c_str(), result.message.c_str());
+  return result;
+}
+
+VerifiedWriteResult HeaterController::write_programme_day(const std::string &device_id, const ProgrammeDay &day) {
+  if (day.day >= PROGRAMME_DAY_COUNT)
+    return refused_write("no such day of the week");
+  if (std::optional<std::string> refusal = this->programme_refusal_(device_id, "nothing was written"))
+    return refused_write(std::move(*refusal));
+
+  // The day is read first, as a vendor bridge reads it (ADR 0158): an answer that is not the day's record means the
+  // programme is kept elsewhere.
+  std::vector<uint8_t> current;
+  if (!this->read_register_back_(device_id, PROGRAMME_RECORD_REGISTER, "programme", current, day.day))
+    return refused_write("device did not answer the read of the programme; nothing was written");
+  std::string layout_error;
+  if (!programme_day_record(current, day.day, layout_error))
+    return refused_write(layout_error + "; nothing was written");
+  // The radiator refuses a write of 0x0131-0x0134; it takes the record alone through 0x011E (ADR 0157).
+  const std::array<uint8_t, PROGRAMME_RECORD_SIZE> record = encode_programme_day(day);
+  const std::vector<uint8_t> payload = encode_programme_day_write(day);
+  // The reads block and the registry may have been touched by a callback meanwhile, so the record is looked up after.
+  const IoDevice *dev = this->registry_.get(device_id);
+  IoFrame request;
+  if (dev == nullptr ||
+      !create_write_private(request, this->node_id_, dev->node_id, dev->low_power, payload.data(), payload.size()))
+    return refused_write("the programme write could not be built; nothing was written");
+
+  const std::string day_text = format_programme_day(day);
+  VerifiedWriteResult result;
+  for (uint8_t attempt = 1; attempt <= VERIFIED_WRITE_ATTEMPTS; attempt++) {
+    result.writes = attempt;
+    IoFrame response;
+    const HeatingExchangeEnd end =
+        this->exchange_heating_(device_id, "programme", request, response, EXCHANGE_RETRY_COUNT);
+    if (end == HeatingExchangeEnd::REJECTED) {
+      // The device's answer, not a lost frame: the same write would be refused again.
+      result.outcome = VerifiedWriteOutcome::REJECTED;
+      result.message = "the device refused the programme write" + rejection_text(response);
+      break;
+    }
+    if (end != HeatingExchangeEnd::ACKNOWLEDGED) {
+      result.outcome = VerifiedWriteOutcome::NOT_ACKNOWLEDGED;
+      result.message = "device did not acknowledge the programme write";
+      continue;
+    }
+    std::vector<uint8_t> read_back;
+    if (!this->read_register_back_(device_id, PROGRAMME_RECORD_REGISTER, "programme", read_back, day.day)) {
+      result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
+      result.message = "the programme write was acknowledged but its read-back got no answer";
+      continue;
+    }
+    std::string read_back_error;
+    const std::optional<std::array<uint8_t, PROGRAMME_RECORD_SIZE>> held =
+        programme_day_record(read_back, day.day, read_back_error);
+    if (!held || *held != record) {
+      result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
+      result.message = "the read-back of " + register_text(PROGRAMME_RECORD_REGISTER) + " shows [" + hex_of(read_back) +
+                       "] instead of the record [" + hex_of(record) + "]";
+      continue;
+    }
+    result.outcome = VerifiedWriteOutcome::VERIFIED;
+    result.message = "programme " + day_text + " written and read back: [" + hex_of(read_back) + "]";
+    ESP_LOGI(detail::TAG, "Device %s: %s", device_id.c_str(), result.message.c_str());
+    return result;
+  }
+  ESP_LOGW(detail::TAG, "Device %s: programme %s not written (writes sent: %u): %s", device_id.c_str(),
+           day_text.c_str(), static_cast<unsigned>(result.writes), result.message.c_str());
+  return result;
+}
+
+VerifiedWriteResult HeaterController::write_heating_register_verified(const std::string &device_id, DeviceRegister fn,
+                                                                      float value) {
+  // Half the smallest step a tenths register holds: a read-back within it is the value written.
+  constexpr float read_back_tolerance = 0.05F;
+  uint8_t register_high = 0;
+  uint8_t register_low = 0;
+  if (!device_register_bytes(fn, register_high, register_low) || register_high != HEATING_REGISTER_HIGH_BYTE ||
+      !device_register_is_readable(fn))
+    return refused_write(std::string(device_register_name(fn)) + " cannot be read back; nothing was written");
+  VerifiedWriteResult result;
+  for (uint8_t attempt = 1; attempt <= VERIFIED_WRITE_ATTEMPTS; attempt++) {
+    result.writes = attempt;
+    const HeaterWriteStepResult sent = this->send_heating_command(device_id, fn, value);
+    if (sent == HeaterWriteStepResult::NOT_SENT)
+      return refused_write(std::string(device_register_name(fn)) + " was not sent; nothing was written");
+    if (sent != HeaterWriteStepResult::ACCEPTED) {
+      result.outcome = VerifiedWriteOutcome::NOT_ACKNOWLEDGED;
+      result.message = std::string("device did not acknowledge the ") + device_register_name(fn) + " write";
+      continue;
+    }
+    std::vector<uint8_t> bytes;
+    const std::optional<float> decoded =
+        this->read_register_back_(device_id, register_low, device_register_name(fn), bytes)
+            ? decode_register_value(fn, bytes)
+            : std::nullopt;
+    if (!decoded) {
+      result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
+      result.message = std::string("the ") + device_register_name(fn) + " write was acknowledged but its read-back " +
+                       "got no value";
+      continue;
+    }
+    const float read_back = *decoded;
+    char text[sizeof("heating eco_setback: read back -1234.5 instead of -1234.5")] = {};
+    if (std::fabs(read_back - value) > read_back_tolerance) {
+      snprintf(text, sizeof(text), "the read-back shows %.1f instead of %.1f", static_cast<double>(read_back),
+               static_cast<double>(value));
+      result.outcome = VerifiedWriteOutcome::NOT_READ_BACK;
+      result.message = text;
+      continue;
+    }
+    snprintf(text, sizeof(text), "%.1f", static_cast<double>(read_back));
+    result.outcome = VerifiedWriteOutcome::VERIFIED;
+    result.message = std::string("heating ") + device_register_name(fn) + " " + text + " written and read back";
+    return result;
+  }
+  ESP_LOGW(detail::TAG, "Device %s: %s not written after %u writes: %s", device_id.c_str(), device_register_name(fn),
+           static_cast<unsigned>(result.writes), result.message.c_str());
+  return result;
 }
 
 void HeaterController::poll_temperature_in_force_(const std::string &device_id, const HeatingProfile &profile,

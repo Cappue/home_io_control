@@ -134,6 +134,7 @@ CONF_DIAGNOSTIC_PROBES = "diagnostic_probes"
 # from it (ADR 0144).
 CONF_TIME_ID = "time_id"
 CONF_SYNC_CLOCK = "sync_clock"
+CONF_SUB_NODE_ID = "sub_node_id"
 CONF_LR1121_FIRMWARE_UPDATE = "lr1121_firmware_update"
 CONF_BRIDGE_FIRMWARE_UPDATE = "bridge_firmware_update"
 CONF_BOARD = "board"
