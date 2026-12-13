@@ -337,7 +337,8 @@ void HeaterController::enable_device_reading(const std::string &device_id, Devic
   if (dev == nullptr || row == nullptr || !device_has_reading_capability(*dev, *row))
     return;
   // Only a reading that is read when asked has an asked flag to set. A derived reading is asked through the registers
-  // it needs, which are such rows themselves; every other policy reads without an entity asking.
+  // it needs: such rows themselves, or a row every poll reads anyway (the setpoint behind comfort_setpoint), whose flag
+  // changes nothing; every other policy reads without an entity asking.
   if (row->poll != ReadingPoll::WHEN_ASKED && !std::holds_alternative<DerivedSource>(row->source))
     return;
   for (const DeviceRegister fn : reading_polled_registers(*row))
