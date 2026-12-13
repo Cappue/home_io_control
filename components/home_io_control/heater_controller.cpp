@@ -590,10 +590,10 @@ HeaterController::HeatingRead HeaterController::read_and_store_heating_register_
   }
 
   const HeatingProfile *profile = find_heating_profile(*dev);
-  // The read-back of an override carries the temperature in force along, so the card shows the new target
-  // now instead of after the next poll of that register.
+  // The read-back of an override or of a comfort-period setpoint carries the temperature in force along, so the card
+  // shows the new target now instead of after the next poll of that register.
   const std::optional<float> in_force = follow_override && profile != nullptr && has_value
-                                            ? in_force_from_override_read(*profile, fn, value)
+                                            ? in_force_from_read_back(*profile, *dev, fn, value)
                                             : std::nullopt;
   // The register of a heater that has no temperature in force (reading absent) stays unstored: the store would lift it.
   if (in_force.has_value()) {
@@ -1499,6 +1499,12 @@ ProgrammeReadResult HeaterController::read_programme(const std::string &device_i
   }
   result.reading.eco_setback_k = *setback;
   result.reading.comfort_setpoint_c = *comfort;
+  // The comfort setpoint just read is the one every poll reads: keep it, so the card in `heat` and the
+  // comfort_setpoint sensor show it now.
+  if (IoDevice *current = this->registry_.get(device_id); current != nullptr) {
+    store_reading(*current, DeviceReading::SETPOINT, *comfort);
+    this->registry_.notify(device_id);
+  }
   result.read = true;
   result.message = "programme read: " + format_programme_reading(result.reading);
   ESP_LOGI(detail::TAG, "Device %s: %s", device_id.c_str(), result.message.c_str());

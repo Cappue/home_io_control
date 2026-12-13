@@ -484,7 +484,8 @@ TEST(DeviceReadings, ADeviceHoldsARegisterWhenAnyRowOfTheRegisterAppliesToIt) {
   EXPECT_FALSE(device_can_have_register(radiator, DeviceRegister::CENTRAL_HEATING_MODE));
   EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::CENTRAL_HEATING_MODE));
   EXPECT_FALSE(device_can_have_register(dryer, DeviceRegister::OPEN_WINDOW_DETECTION));
-  EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::DEROGATED_SETPOINT)) << "a row without a capability";
+  EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::DEROGATED_SETPOINT));
+  EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::TEMPERATURE_IN_FORCE)) << "a row without a capability";
   EXPECT_TRUE(device_can_have_register(radiator, DeviceRegister::PAIRED_DEVICES)) << "no reading is the register";
 }
 
@@ -1116,6 +1117,18 @@ TEST(DeviceReadings, TheTimeLeftOfARunIsDueOnlyWhileThatRunIsOn) {
   const IoDevice unread;
   EXPECT_FALSE(heating_register_due(DeviceRegister::BOOST_REMAINING, unread)) << "an unread state is no run";
   EXPECT_FALSE(heating_register_due(DeviceRegister::DRYING_REMAINING, unread));
+
+  IoDevice radiator;
+  test::set_kind(radiator, DeviceType::ELECTRICAL_HEATER, 1);
+  EXPECT_FALSE(heating_register_due(DeviceRegister::DEROGATED_SETPOINT, radiator))
+      << "an unread mode is not the programme";
+  test::store_reading(radiator, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::MANUAL));
+  EXPECT_FALSE(heating_register_due(DeviceRegister::DEROGATED_SETPOINT, radiator));
+  test::store_reading(radiator, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::PROG));
+  EXPECT_TRUE(heating_register_due(DeviceRegister::DEROGATED_SETPOINT, radiator));
+
+  test::store_reading(radiator, DeviceReading::SETPOINT, 20.5F);
+  EXPECT_EQ(reading_value(radiator, DeviceReading::COMFORT_SETPOINT), std::optional<float>{20.5F});
 }
 
 TEST(DeviceReadings, ARegisterWithoutAConditionIsAlwaysDue) {

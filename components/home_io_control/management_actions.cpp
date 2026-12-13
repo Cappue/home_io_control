@@ -785,7 +785,33 @@ void ManagementActions::run_heating_function_(const IoDevice &dev, DeviceRegiste
         std::string("heating ") + device_register_name(fn) + ": window " + (read_value != 0.0F ? "open" : "closed");
   } else {
     result.message = std::string("heating ") + device_register_name(fn) + " acknowledged by device";
+    this->refresh_after_setpoint_write_(result.device_id, fn);
   }
+}
+
+void ManagementActions::refresh_after_setpoint_write_(const std::string &device_id, DeviceRegister fn) {
+  const IoDevice *dev = registry_.get(device_id);
+  const HeatingProfile *profile = dev != nullptr ? find_heating_profile(*dev) : nullptr;
+  if (profile == nullptr)
+    return;
+  const HeatingProgrammePeriod *period = profile->programme_period;
+  const bool override_write = period != nullptr && fn == period->derogation_fn;
+  if (fn != DeviceRegister::COMFORT_SETPOINT && !override_write)
+    return;
+  const auto read_again = [this, &device_id](DeviceRegister read_fn) {
+    this->call_hub_([&] { return hub_.read_heating_register(device_id, read_fn, nullptr, EXCHANGE_RETRY_COUNT); });
+  };
+  if (fn == DeviceRegister::COMFORT_SETPOINT && reading_reported(*dev, DeviceReading::SETPOINT))
+    read_again(fn);
+  // A read stores into the registry: look the record up again after each one.
+  dev = registry_.get(device_id);
+  if (dev == nullptr || period == nullptr || !programme_period_active(*profile, *dev))
+    return;
+  if (override_write && register_reading_wanted(*dev, fn))
+    read_again(fn);
+  dev = registry_.get(device_id);
+  if (dev != nullptr && in_force_support(*profile, *dev) == InForceSupport::REPORTED)
+    read_again(period->in_force_fn);
 }
 
 void ManagementActions::run_programme_day_(const IoDevice &dev, const std::string &value,

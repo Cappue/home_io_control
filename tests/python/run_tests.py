@@ -1704,6 +1704,8 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "hot_water",
         "hot_water_boost",
         "heating",
+        "comfort_setpoint",
+        "derogated_setpoint",
     }
     # A key belongs to one platform: the heater's `energy:` and the water heater's are two rows of two platforms. Two
     # rows of one platform share a key as the rows of one reading for two models (a water heater's energy, read under
@@ -2556,7 +2558,7 @@ def device_features_fall_back_like_the_cpp_lookup():
         assert v.device_features(t[binary_kind]) == frozenset(), binary_kind
         assert "EXTENDED_POSITION_FRAME" not in v.device_features(t[binary_kind], 1), binary_kind
     assert v.device_features(t["light"], 1) == {"LEVELS"}
-    assert v.device_features(t["electrical_heater"], 1) == {"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK"}
+    assert v.device_features(t["electrical_heater"], 1) == {"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK", "PROGRAMME_SETPOINTS"}
     assert v.device_features(t["electrical_heater"], 0) == {"REPORTS_HEATING_LEVEL"}
     assert v.device_features(0x14) == frozenset(), "a raw type with no name has no capabilities"
     assert v.device_features(0x14, 58) == {"MAIN_PARAMETER_ONLY"}
@@ -2609,7 +2611,7 @@ def a_model_row_is_offered_only_by_its_kind_and_replaces_its_word():
     assert v.device_models(t["roller_shutter"]) == []
     assert v.device_models(0x14, 1) == [], "a raw type with no name has no models"
     assert "WINDOW_COMPANIONS" not in v.device_features(t["electrical_heater"], 1, towel)
-    assert v.device_features(t["electrical_heater"], 1) == {"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK"}, "no model: the radiator"
+    assert v.device_features(t["electrical_heater"], 1) == {"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK", "PROGRAMME_SETPOINTS"}, "no model: the radiator"
     assert v.device_features(t["roller_shutter"], 0, towel) == v.device_features(t["roller_shutter"])
     assert not v.kind_is_experimental(t["electrical_heater"], 1)
     assert p.config_model({"io_model": "towel_dryer"}) == towel

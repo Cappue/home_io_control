@@ -921,6 +921,7 @@ TEST(HeaterControllerRadiatorPeriod, ATargetInAComfortPeriodIsTheComfortSetpoint
                                   COMFORT_REGISTER, COMFORT_REGISTER, COMFORT_REGISTER}))
       << "the control read of the mode register and the second comfort read come before the write";
   EXPECT_FLOAT_EQ(test::number_read(*dev, DeviceReading::SETPOINT), 21.0F);
+  EXPECT_FLOAT_EQ(stored_in_force(*dev), 21.0F) << "the comfort read-back moves the temperature in force at once";
 }
 
 TEST(HeaterControllerRadiatorPeriod, ATargetInAutoWritesTheComfortSetpointDirectlyWithoutPeriodReads) {

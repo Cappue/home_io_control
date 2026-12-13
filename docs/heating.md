@@ -308,13 +308,15 @@ French word for such an exception, which is where the action's
   next item.
 - **A towel dryer or a radiator in a comfort period** ignores the override, as its own panel changes the
   comfort temperature there. So a target you set while the program is in a comfort period is written
-  as the new comfort temperature, and it stays until you change it again. The same gesture is
-  temporary in an eco period and lasting in a comfort period. The hub works out the period just before
-  the write. A towel dryer reports it as its level. A radiator does not, so the hub reads its override,
-  its temperature in force and its comfort temperature: a running override or a temperature in force
-  below the comfort temperature is an eco period, a temperature in force equal to it is a comfort
-  period. In AUTO the program does not run: the hub writes the comfort temperature directly and
-  reads no period. During a boost or a drying run the target is the comfort temperature too.
+  as the new comfort temperature, and it stays until you change it again. Its read-back also moves the
+  card's target at once, unless the heater has not reported a temperature in force yet or its window
+  sensor reports an open window: the next poll shows it then. The same gesture is temporary in an eco
+  period and lasting in a comfort period. The hub works out the period just before the write. A towel
+  dryer reports it as its level. A radiator does not, so the hub reads its override, its temperature in
+  force and its comfort temperature: a running override or a temperature in force below the comfort
+  temperature is an eco period, a temperature in force equal to it is a comfort period. In AUTO the
+  program does not run: the hub writes the comfort temperature directly and reads no period. During a
+  boost or a drying run the target is the comfort temperature too.
 - **In `heat`** a target is the comfort temperature, as on the heater's own display. So is a target
   set while a towel dryer runs a boost or a drying run on top of its program.
 - **The card's target in `auto`** is the temperature the heater holds right now, read at every poll
@@ -350,17 +352,22 @@ French word for such an exception, which is where the action's
   comfort temperature there.
 - **To end an override early**, call the
   [`heating_control` action](configuration/climate.md#the-heating_control-action) with
-  `set_derogated_setpoint` and `0`. An override also ends by itself, as the heater decides. Home Assistant
-  sends no call when you select the mode the card already shows, so selecting `auto` again cannot
-  end it.
+  `set_derogated_setpoint` and `0`. While the program runs, an acknowledged `set_derogated_setpoint`
+  (or `set_comfort_setpoint`) reads the temperature in force again at once, so the card shows the
+  program's temperature a moment later instead of at the next poll. An override also ends by itself,
+  as the heater decides. Home Assistant sends no call when you select the mode the card already shows,
+  so selecting `auto` again cannot end it.
 
 To change a program's comfort temperature, select `heat`, set the target there and select `auto`
-again, or change it on the heater. The weekly program itself is edited on the heater; the hub
-cannot change it. To schedule from your home automation system instead, use `heat` and change the
-target or the mode from an automation.
+again, or change it on the heater. The weekly program itself is edited on the heater, except on an
+Atlantic Divali radiator where the [`heating_control` action](configuration/climate.md#the-heating_control-action)
+can read and write it (`read_programme`, `set_programme_day`). To schedule from your home automation
+system instead, use `heat` and change the target or the mode from an automation.
 
 The rule and the reasons for it are recorded in
-[ADR 0092](adr/0092-a-target-set-in-auto-is-a-temporary-override.md).
+[ADR 0092](adr/0092-a-target-set-in-auto-is-a-temporary-override.md),
+[ADR 0094](adr/0094-a-towel-dryer-target-in-a-comfort-period-changes-the-comfort-temperature.md) and
+[ADR 0160](adr/0160-a-heaters-programme-setpoints-get-sensors-and-are-read-again-after-a-write.md).
 
 ## The level a heater applies
 
@@ -391,13 +398,13 @@ why the level is a sensor and not a preset.
 | AUTO | AGILIA IO display: learns when the room is used | `auto` with the `Auto` preset |
 | AUTO | Calypso display: the heater adapts to your consumption | `eco` |
 | ECO on, ECO off | Calypso display, in manual mode: whether the electric element may assist | `heat_pump`, `performance` |
-| Comfort (Confort) | The temperature a heater holds in normal use, and a pilot-wire order | The target in `heat`; the `comfort` preset of a level heater; `comfort` on the level sensor |
+| Comfort (Confort) | The temperature a heater holds in normal use, and a pilot-wire order | The target in `heat`; the optional `comfort_setpoint:` sensor; the `comfort` preset of a level heater; `comfort` on the level sensor |
 | Comfort -1, Comfort -2 | Pilot-wire orders: one or two degrees below comfort | The `Comfort -1` and `Comfort -2` presets |
 | Eco | The lower temperature of a program, and a pilot-wire order | `eco` on the level sensor; the `eco` preset of a level heater |
 | Frost protection (hors-gel, `H.Gel` on a Thermor display) | The lowest heating level | The `away` preset of a level heater; `frost protection` on the level sensor |
 | Boost | A timed run on a towel dryer or a water heater; a level on a level heater | The `boost` preset; on a water heater the `boost` switch |
 | Drying | Adelis display: a timed run | The `Drying` preset |
-| Dérogation | A temporary change to the running program | A target set in `auto`; `set_derogated_setpoint` in the `heating_control` action |
+| Dérogation | A temporary change to the running program | A target set in `auto`; the optional `derogated_setpoint:` sensor; `set_derogated_setpoint` in the `heating_control` action |
 | Secured | A level a heater reports and a controller cannot set | `secured` on the level sensor; no preset |
 | Holiday, absence | Calypso display | The water heater card's away mode |
 

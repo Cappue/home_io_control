@@ -449,6 +449,26 @@ TEST(HeatingPeriodFromRegisters, AMissingValueIsNoPeriod) {
       << "a running override alone is not enough: every read of the request must have been answered";
 }
 
+TEST(HeatingInForceFromReadBack, AComfortReadBackMovesTheTemperatureInForceWhileTheProgrammeRunsWithNoOpenWindow) {
+  const HeatingProfile &radiator = test::profile_of(DeviceType::ELECTRICAL_HEATER, 1);
+  IoDevice dev = heater_record(DeviceModel::NONE, static_cast<int16_t>(HeatingMode::PROG), 19.0F);
+
+  EXPECT_EQ(in_force_from_read_back(radiator, dev, DeviceRegister::COMFORT_SETPOINT, 21.5F),
+            std::optional<float>{21.5F});
+  EXPECT_EQ(in_force_from_read_back(radiator, dev, DeviceRegister::DEROGATED_SETPOINT, 18.0F),
+            std::optional<float>{18.0F})
+      << "an override's read-back carries it along as before";
+
+  test::store_reading(dev, DeviceReading::WINDOW_OPEN, 1.0F);
+  EXPECT_EQ(in_force_from_read_back(radiator, dev, DeviceRegister::COMFORT_SETPOINT, 21.5F), std::nullopt)
+      << "an open window may hold another temperature: the next poll shows it";
+
+  test::store_reading(dev, DeviceReading::WINDOW_OPEN, 0.0F);
+  test::store_reading(dev, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::MANUAL));
+  EXPECT_EQ(in_force_from_read_back(radiator, dev, DeviceRegister::COMFORT_SETPOINT, 21.5F), std::nullopt)
+      << "outside the programme no temperature in force is held";
+}
+
 TEST(HeatingWritePlan, DeviceFactsCarryWhetherTheProgrammeStateReadWasAnswered) {
   IoDevice dryer = heater_record(DeviceModel::TOWEL_DRYER, static_cast<int16_t>(TowelDryerMode::PROG), 16.5F);
   EXPECT_TRUE(heating_device_facts(&dryer, true).programme_state_answered);

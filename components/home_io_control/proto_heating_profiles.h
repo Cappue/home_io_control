@@ -435,8 +435,9 @@ std::optional<DeviceRegister> timed_run_register(const HeatingProfile &profile, 
 ///         the register has not been read.
 float programme_temperature_in_force(const HeatingProfile &profile, const IoDevice &dev);
 
-/// @brief Drop the temperature in force from the device's readings when the programme does not run.
-/// @details Keeps a value from an earlier run of the programme from being shown when the heater returns to it.
+/// @brief Drop the programme's temporary readings from the device's record when the programme does not run.
+/// @details Keeps a temperature in force or a derogated setpoint from an earlier run of the programme from being shown
+///          once the heater leaves it.
 /// @param profile The device's profile.
 /// @param[in,out] dev The device record.
 void clear_inactive_programme_reading(const HeatingProfile &profile, IoDevice &dev);
@@ -451,6 +452,19 @@ void clear_inactive_programme_reading(const HeatingProfile &profile, IoDevice &d
 /// @return The temperature in force, or std::nullopt when `fn` is not the override register of a profile with a
 ///         programme, or the override is not a temperature.
 std::optional<float> in_force_from_override_read(const HeatingProfile &profile, DeviceRegister fn, float value);
+
+/// @brief The temperature in force a read-back of a register brings along after an accepted planned write.
+/// @details Extends in_force_from_override_read() to a comfort-setpoint write made while the programme runs in a
+///          comfort period (ADR 0094) on a heater that has already reported its temperature in force and whose window
+///          sensor does not report an open window: in a comfort period the temperature in force follows the comfort
+///          setpoint, so the card shows the new target at once instead of waiting for the post-write poll.
+/// @param profile The device's profile.
+/// @param dev The device record, holding the current mode, window state and reported flags.
+/// @param fn The register that was read back.
+/// @param value What it held.
+/// @return The temperature in force to store, or std::nullopt when the read-back implies none.
+std::optional<float> in_force_from_read_back(const HeatingProfile &profile, const IoDevice &dev, DeviceRegister fn,
+                                             float value);
 
 /// @brief The reading that holds the setpoint a profile's card shows as its target.
 /// @param profile The device's profile.

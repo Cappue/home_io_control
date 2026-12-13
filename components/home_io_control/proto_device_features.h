@@ -233,6 +233,12 @@ enum class DeviceFeature : uint8_t {
   /// \todo Experimental: an INTEGRA CVP 060090 window took the commands from the hub and closed again by itself after
   ///       the time (issue #272); a capture of the hub's commands and the window's replies is not in the corpus yet.
   RAIN_OVERRIDE,
+  /// A register heater with a weekly programme that holds a comfort setpoint in register 0x0103 and a temporary
+  /// programme override ("derogated setpoint", 0 while none runs) in register 0x011D (proto_heating.h). Gates the
+  /// climate entry's opt-in `comfort_setpoint:` and `derogated_setpoint:` sensors: `comfort_setpoint:` exposes the
+  /// comfort setpoint every poll already reads (masked on the climate card while the programme runs), and
+  /// `derogated_setpoint:` polls register 0x011D while the programme runs.
+  PROGRAMME_SETPOINTS,
   COUNT,  ///< Not a capability: the number of capabilities, for the storage check of DeviceFeatures.
 };
 

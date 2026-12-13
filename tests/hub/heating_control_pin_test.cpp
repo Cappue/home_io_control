@@ -9,6 +9,7 @@
 #include "proto_frame.h"
 
 #include "management_test_fixture.h"
+#include "reading_store.h"
 #include "test_helpers.h"
 #include "stubs/radio_test_common.h"
 
@@ -854,4 +855,27 @@ TEST(HeatingControlPin, AProgrammeReadOnAnotherDeviceOrModelIsRefusedAndNothingI
             "the programme layout is known on an Atlantic Divali only, and the device reports model \"ADELIS 2 "
             "DIGIT\"; nothing was read");
   EXPECT_EQ(other_model.payloads.size(), 1u) << "only the read of the model";
+}
+
+TEST(HeatingControlPin, CancellingAnOverrideOnARadiatorRunningItsProgrammeRefreshesTemperatureInForceAtOnce) {
+  TestableManagementComponent component;
+  MockRadio radio;
+  setup_component(component, radio);
+  IoDevice *dev = component.get_device("ABC123");
+  ASSERT_NE(dev, nullptr);
+  test::set_kind(*dev, DeviceType::ELECTRICAL_HEATER, 1);
+  test::store_reading(*dev, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::PROG));
+  test::store_reading(*dev, DeviceReading::TEMPERATURE_IN_FORCE, 22.0F);
+
+  radio.queue_rx(frame_to_packet(test::make_device_reply(
+      component.node_id_, CMD_WRITE_PRIVATE_ACK, {0x0C, 0x61, 0x01, 0x1D, 0x00, 0x00}, test::DEVICE_ABC123_ID)));
+  radio.queue_rx(frame_to_packet(test::make_device_reply(
+      component.node_id_, CMD_WRITE_PRIVATE_ACK, {0x0C, 0x60, 0x01, 0x2A, 0xBE, 0x00}, test::DEVICE_ABC123_ID)));
+
+  const ManagementActionResult result =
+      component.management_actions_.heating_control("ABC123", "set_derogated_setpoint", "0");
+
+  EXPECT_TRUE(result.success) << result.message;
+  ASSERT_EQ(radio.get_sent_data().size(), 2u) << "the write of 0x011D=0, then an immediate read of 0x012A";
+  EXPECT_FLOAT_EQ(test::number_read(*dev, DeviceReading::TEMPERATURE_IN_FORCE), 19.0F);
 }

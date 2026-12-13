@@ -542,6 +542,15 @@ class ManagementActions {
   void run_heating_function_(const IoDevice &dev, DeviceRegister fn, float encoded_value,
                              ManagementActionResult &result);
 
+  /// @brief After an acknowledged write of the comfort setpoint or of the override, read again what it changed.
+  /// @details The comfort setpoint is read again once the heater has reported it. While the programme runs, so is the
+  ///          override when a `derogated_setpoint:` sensor asks for it, and the temperature in force once the heater
+  ///          has reported it: the climate card and the setpoint sensors follow at once instead of at the post-write
+  ///          poll. Any other register reads nothing.
+  /// @param device_id The device written.
+  /// @param fn The register written.
+  void refresh_after_setpoint_write_(const std::string &device_id, DeviceRegister fn);
+
   /// @brief Run `set_programme_day` on a device and fill `result` with the outcome (ADR 0156, ADR 0157).
   ///
   /// The value is read first (parse_programme_day()), so a malformed day is refused before any device check; then the

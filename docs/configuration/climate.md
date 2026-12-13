@@ -61,6 +61,10 @@ The keys every entity platform shares (`name`, `io_device_id`, `io_device_type`,
 - `energy` (Optional): A sensor with the energy the heater has used, in kWh, for the energy dashboard.
   Confirmed on a Sauter Tahual, Hekla and Alutu, experimental on other heaters. Accepted on a radiator,
   `io_model: towel_dryer` or `io_model: heater_with_light` only. See the section "Energy sensor" below.
+- `comfort_setpoint`, `derogated_setpoint` (Optional): Sensors for the permanent comfort setpoint and the
+  temporary program override, in °C. Experimental. Accepted on a radiator, `io_model: towel_dryer` or
+  `io_model: heater_with_light` only. See
+  [Comfort and derogated setpoint sensors](#comfort-and-derogated-setpoint-sensors).
 - `remaining_time` (Optional): A sensor with the minutes left of the boost or drying run in progress.
   Experimental, except on a Sauter Alutu. Accepted on `io_model: towel_dryer` only. See the section
   "Boost and drying times" below.
@@ -161,8 +165,8 @@ at a later poll:
 
 | Heater kind | One poll reads | The first poll also reads |
 |---|---|---|
-| Radiator with a setpoint | Five registers: room temperature, setpoint, mode, regulator state, window sensor. While its program runs, also the temperature in force. Then the open-window-detection setting, and with `io_model: heater_with_light` the light's state and brightness; a read of these that gets no answer leaves the entity as it was and is asked again at the next poll. With an `occupancy_detection:`, `occupancy:` or `energy:` block, one more register each, read after these on the same terms. With `sync_clock: true`, at most once an hour, the clock register (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)) | The maximum setpoint, and for the declaration check the model name and the towel dryer's mode register |
-| Towel dryer | Five registers: room temperature, setpoint, mode, temporary state, working rate. While its program runs with no boost or drying, also the temperature in force. Then one status read, which names the level the dryer applies, in every mode and whether or not a `heating_level:` sensor is configured. With a `central_heating_mode:`, `occupancy:`, `energy:`, `boost_duration:` or `drying_duration:` sensor, or a `boost_duration_setting:` or `drying_duration_setting:` number, one more register each (the sensor and the number of one duration share it), or a `weather_min_temperature:`, `weather_max_temperature:` or `weather_condition:` entity, one more register each, and with any of `humidity:`, `room_temperature:` and `light_level:` one register for all three, read before the status read; with `remaining_time:`, one more register while a boost or drying run is on. With `sync_clock: true`, at most once an hour, the clock register (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)) | The maximum setpoint and the model name |
+| Radiator with a setpoint | Five registers: room temperature, setpoint, mode, regulator state, window sensor. While its program runs, also the temperature in force. Then the open-window-detection setting, and with `io_model: heater_with_light` the light's state and brightness; a read of these that gets no answer leaves the entity as it was and is asked again at the next poll. With an `occupancy_detection:`, `occupancy:` or `energy:` block, one more register each, read after these on the same terms; with `derogated_setpoint:`, one more register while the program runs; `comfort_setpoint:` adds no read, as it reuses the setpoint already read. With `sync_clock: true`, at most once an hour, the clock register (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)) | The maximum setpoint, and for the declaration check the model name and the towel dryer's mode register |
+| Towel dryer | Five registers: room temperature, setpoint, mode, temporary state, working rate. While its program runs with no boost or drying, also the temperature in force. Then one status read, which names the level the dryer applies, in every mode and whether or not a `heating_level:` sensor is configured. With a `central_heating_mode:`, `occupancy:`, `energy:`, `boost_duration:` or `drying_duration:` sensor, or a `boost_duration_setting:` or `drying_duration_setting:` number, one more register each (the sensor and the number of one duration share it), or a `weather_min_temperature:`, `weather_max_temperature:` or `weather_condition:` entity, one more register each, and with any of `humidity:`, `room_temperature:` and `light_level:` one register for all three, read before the status read; with `remaining_time:`, one more register while a boost or drying run is on; with `derogated_setpoint:`, one more register while the program runs with no boost or drying; `comfort_setpoint:` adds no read, as it reuses the setpoint already read. With `sync_clock: true`, at most once an hour, the clock register (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)) | The maximum setpoint and the model name |
 | Plain electrical heater | One status read | |
 | Pilot-wire interface | Nothing: the hub sends it commands only, and `status_poll_interval` has no effect | |
 | Thermostat, heat pump | One status read | |
@@ -216,6 +220,7 @@ generated as for the other platforms.
 | `Occupancy detection` switch, `Occupancy` binary sensor | An entry with an `occupancy_detection:` or `occupancy:` block | See the sections "Occupancy detection" and "Presence sensor of a towel dryer" below |
 | Humidity, room temperature and light level sensors | An entry with a `humidity:`, `room_temperature:` or `light_level:` block | Experimental. See the section "Room sensors of a towel dryer" below |
 | Energy sensor | An entry with an `energy:` block | See the section "Energy sensor" below |
+| Comfort setpoint and derogated setpoint sensors | An entry with a `comfort_setpoint:` or `derogated_setpoint:` block | Experimental. Accepted on a radiator, `io_model: towel_dryer` and `io_model: heater_with_light`. See [Comfort and derogated setpoint sensors](#comfort-and-derogated-setpoint-sensors) |
 | Remaining time, boost duration and drying duration sensors | An entry with a `remaining_time:`, `boost_duration:` or `drying_duration:` block | Experimental. See the section "Boost and drying times" below |
 | Boost duration and drying duration numbers | An entry with a `boost_duration_setting:` or `drying_duration_setting:` block | Confirmed on an Atlantic ADELIS 2 M, experimental on every other towel dryer. See the section "Setting the durations" below |
 | (none: the clock is set in the background) | An entry with `sync_clock: true` | Confirmed on a Thermor Allure 3 G, experimental on every other heater. The hub reads and, when it is off, sets the heater's clock. See [Setting the clock of a heater](#setting-the-clock-of-a-heater) |
@@ -569,6 +574,41 @@ climate:
 > nobody has compared their total with the display; neither has the owner of a Thermor Symphonik towel dryer
 > ([issue #263](https://github.com/laberning/home_io_control/issues/263)). A vendor app
 > may show a different total than the heater's own counter. Please compare yours and report the result.
+
+## Comfort and derogated setpoint sensors
+
+While a heater's weekly program runs (`PROG`), the climate card's target shows the temperature in force
+(`0x012A` on a radiator, `0x0137` on a towel dryer). Two optional sensors expose the permanent comfort
+setpoint and the temporary override alongside it.
+
+```yaml
+climate:
+  - platform: home_io_control
+    name: "Living room radiator"
+    io_device_id: "65F57F"
+    io_device_type: "electrical_heater"
+    io_subtype: 1
+    comfort_setpoint:
+      name: "Living room comfort setpoint"
+    derogated_setpoint:
+      name: "Living room derogated setpoint"
+```
+
+- **`comfort_setpoint:`** shows the permanent comfort temperature (register `0x0103`, in °C with one decimal,
+  device class `temperature`, state class `measurement`). It derives from the setpoint that every poll,
+  write read-back and `read_programme` call already reads, so it adds no radio exchange.
+- **`derogated_setpoint:`** shows the temporary override register (`0x011D`, same unit and classes): `0.0 °C`
+  while no override runs, or the active override temperature. The hub polls the register only while the weekly
+  program runs (with no boost or drying on top on a towel dryer), costing one extra read per poll there and
+  zero reads in `heat`, `off`, `Auto`, boost or drying. Once the heater leaves its program, the stored reading
+  is cleared.
+- Both blocks take every [sensor](https://esphome.io/components/sensor/) option. They are accepted on a
+  radiator (`io_subtype: 1` with no `io_model`), on `io_model: towel_dryer` and on
+  `io_model: heater_with_light`, and rejected on every other device and on an entry without `io_device_type`.
+
+> [!NOTE]
+> Experimental. Both sensors read registers the hub already reads at every poll (`0x0103`) or after a
+> write (`0x011D`), but they have not run on a heater yet. Please report what yours show.
 
 ## Boost and drying times
 

@@ -483,6 +483,7 @@ FEATURES = (
     "HOT_WATER_BOOST_FLAG",
     "HOT_WATER_AWAY_FLAG",
     "RAIN_OVERRIDE",
+    "PROGRAMME_SETPOINTS",
 )
 
 # Python's mirror of the table of named device readings (proto_device_readings.cpp), by the enumerator name of
@@ -540,6 +541,7 @@ DEVICE_READINGS = {
     "BOOST_REMAINING": {"feature": "RUN_TIMERS", "source": "register", "platform": "climate", "registers": ("BOOST_REMAINING",), "key": None, "entity": None},
     "DRYING_REMAINING": {"feature": "RUN_TIMERS", "source": "register", "platform": "climate", "registers": ("DRYING_REMAINING",), "key": None, "entity": None},
     "REMAINING_TIME": {"feature": "RUN_TIMERS", "source": "derived", "platform": "climate", "registers": ("BOOST_REMAINING", "DRYING_REMAINING"), "key": "remaining_time", "entity": "sensor", "unit": "min", "accuracy": 0, "device_class": "duration", "state_class": "measurement"},
+    "COMFORT_SETPOINT": {"feature": "PROGRAMME_SETPOINTS", "source": "derived", "platform": "climate", "registers": ("COMFORT_SETPOINT",), "key": "comfort_setpoint", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement"},
     "ROOM_TEMPERATURE": {"feature": None, "source": "register", "platform": "climate", "registers": ("ROOM_TEMPERATURE",), "key": None, "entity": None},
     "SETPOINT": {"feature": None, "source": "register", "platform": "climate", "registers": ("COMFORT_SETPOINT",), "key": None, "entity": None},
     "MAX_SETPOINT": {"feature": None, "source": "register", "platform": "climate", "registers": ("MAX_SETPOINT",), "key": None, "entity": None},
@@ -551,7 +553,7 @@ DEVICE_READINGS = {
     "WORKING_RATE": {"feature": None, "source": "register", "platform": "climate", "registers": ("WORKING_RATE",), "key": None, "entity": None},
     "TOWEL_TEMPERATURE_IN_FORCE": {"feature": None, "source": "register", "platform": "climate", "registers": ("TOWEL_TEMPERATURE_IN_FORCE",), "key": None, "entity": None},
     "TEMPERATURE_IN_FORCE": {"feature": None, "source": "register", "platform": "climate", "registers": ("TEMPERATURE_IN_FORCE",), "key": None, "entity": None},
-    "DEROGATED_SETPOINT": {"feature": None, "source": "register", "platform": "climate", "registers": ("DEROGATED_SETPOINT",), "key": None, "entity": None},
+    "DEROGATED_SETPOINT": {"feature": "PROGRAMME_SETPOINTS", "source": "register", "platform": "climate", "registers": ("DEROGATED_SETPOINT",), "key": "derogated_setpoint", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement"},
     "NIGHT_LIGHT": {"feature": "NIGHT_LIGHT", "source": "register", "platform": "climate", "registers": ("NIGHT_LIGHT",), "key": None, "entity": None},
     "NIGHT_LIGHT_BRIGHTNESS": {"feature": "NIGHT_LIGHT", "source": "register", "platform": "climate", "registers": ("NIGHT_LIGHT_BRIGHTNESS",), "key": None, "entity": None},
     "HEATING_LEVEL": {"feature": "REPORTS_HEATING_LEVEL", "source": "status", "platform": "climate", "registers": (), "key": "heating_level", "entity": "text_sensor"},
@@ -626,6 +628,7 @@ READING_FEATURE_HINTS = {
     "ATLANTIC_TEMPERATURES": "an Atlantic heat pump or boiler: set io_device_type: heat_pump and io_subtype: 1 or 2",
     "BOILER_TEMPERATURES": "an Atlantic boiler: set io_device_type: heat_pump and io_subtype: 2",
     "BOILER_ENERGY": "an Atlantic boiler: set io_device_type: heat_pump and io_subtype: 2",
+    "PROGRAMME_SETPOINTS": "a register heater with a programme: set io_device_type: electrical_heater, io_subtype: 1 and either no io_model (a radiator), io_model: towel_dryer or io_model: heater_with_light",
 }
 
 # What to do when a key of DEVICE_READINGS is used on a kind of a device type that has the capability on other kinds,
@@ -687,9 +690,9 @@ DEVICE_FEATURES = {
     "domestic_hot_water/0/explorer_v4": frozenset({"WATER_HEATER", "HOT_WATER_TARGET_20_70", "HOT_WATER_BOOST_FP16_INVERTED", "HOT_WATER_AWAY_MAIN_PARAMETER", "HOT_WATER_REGISTERS_CALYPSO", "HOT_WATER_OPERATING_MODE_WORD"}),
     "domestic_hot_water/0/electric_water_heater": frozenset({"WATER_HEATER", "HOT_WATER_TARGET_SHOWER_STEPS", "HOT_WATER_BOOST_FLAG", "HOT_WATER_AWAY_FLAG", "HOT_WATER_REGISTERS_GUELMA"}),
     "electrical_heater": frozenset({"REPORTS_HEATING_LEVEL"}),
-    "electrical_heater/1": frozenset({"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK"}),
-    "electrical_heater/1/towel_dryer": frozenset({"CENTRAL_HEATING_MODE", "ENERGY_METER", "RUN_TIMERS", "REPORTS_HEATING_LEVEL", "ROOM_OCCUPANCY", "ROOM_SENSORS", "WEATHER_DISPLAY", "HEATER_CLOCK"}),
-    "electrical_heater/1/heater_with_light": frozenset({"WINDOW_COMPANIONS", "NIGHT_LIGHT", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK"}),
+    "electrical_heater/1": frozenset({"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK", "PROGRAMME_SETPOINTS"}),
+    "electrical_heater/1/towel_dryer": frozenset({"CENTRAL_HEATING_MODE", "ENERGY_METER", "RUN_TIMERS", "REPORTS_HEATING_LEVEL", "ROOM_OCCUPANCY", "ROOM_SENSORS", "WEATHER_DISPLAY", "HEATER_CLOCK", "PROGRAMME_SETPOINTS"}),
+    "electrical_heater/1/heater_with_light": frozenset({"WINDOW_COMPANIONS", "NIGHT_LIGHT", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK", "PROGRAMME_SETPOINTS"}),
     "electrical_heater/0/pilot_wire_interface": frozenset({"NO_STATUS_READ"}),
     "heat_pump/1": frozenset({"HEAT_PUMP_ENERGY", "HEAT_PUMP_OUTDOOR_TEMPERATURE", "ATLANTIC_TEMPERATURES", "NO_STATUS_READ"}),
     "heat_pump/2": frozenset({"ATLANTIC_TEMPERATURES", "BOILER_TEMPERATURES", "BOILER_ENERGY", "NO_STATUS_READ"}),

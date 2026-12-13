@@ -633,8 +633,10 @@ float programme_temperature_in_force(const HeatingProfile &profile, const IoDevi
 }
 
 void clear_inactive_programme_reading(const HeatingProfile &profile, IoDevice &dev) {
-  if (profile.programme_period != nullptr && !programme_period_active(profile, dev))
+  if (profile.programme_period != nullptr && !programme_period_active(profile, dev)) {
     clear_register_reading(dev, profile.programme_period->in_force_fn);
+    clear_register_reading(dev, profile.programme_period->derogation_fn);
+  }
 }
 
 std::optional<float> in_force_from_override_read(const HeatingProfile &profile, DeviceRegister fn, float value) {
@@ -644,6 +646,19 @@ std::optional<float> in_force_from_override_read(const HeatingProfile &profile, 
   // is one.
   const std::optional<ValueRange> range = heating_write_range(fn);
   return range && value >= range->min ? std::optional<float>{value} : std::nullopt;
+}
+
+std::optional<float> in_force_from_read_back(const HeatingProfile &profile, const IoDevice &dev, DeviceRegister fn,
+                                             float value) {
+  if (const std::optional<float> from_override = in_force_from_override_read(profile, fn, value))
+    return from_override;
+  if (profile.programme_period == nullptr || fn != DeviceRegister::COMFORT_SETPOINT ||
+      !programme_period_active(profile, dev) || in_force_support(profile, dev) != InForceSupport::REPORTED ||
+      reading_wire(dev, DeviceReading::WINDOW_OPEN) == 1) {
+    return std::nullopt;
+  }
+  const std::optional<ValueRange> range = heating_write_range(fn);
+  return range && value >= range->min && value <= range->max ? std::optional<float>{value} : std::nullopt;
 }
 
 DeviceReading heating_setpoint_reading(const HeatingProfile &profile) {

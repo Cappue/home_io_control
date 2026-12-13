@@ -1026,3 +1026,27 @@ TEST(HeaterPollPin, ATowelDryerInItsProgrammeReadsTheTemperatureInForceThenAsksF
             (Registers{0x15, 0x03, 0x36, 0x3E, 0x26, 0x37, 0x53, 0x16, 0x3B, 0x3D}));
   EXPECT_EQ(fx.status_reads.size(), 2u) << "every poll asks for the level";
 }
+
+TEST(HeaterPollPin, ComfortSetpointAddsNoExtraReadAndDerogatedSetpointIsPolledOnlyInProgrammeMode) {
+  HeaterControllerFixture fx;
+  IoDevice *dev = make_pinned_heater(fx, DeviceModel::NONE);
+  fx.controller.enable_device_reading("ABC123", DeviceReading::COMFORT_SETPOINT);
+  fx.controller.enable_device_reading("ABC123", DeviceReading::DEROGATED_SETPOINT);
+
+  // First poll in manual mode: 0x03 feeds comfort_setpoint with zero extra read, and 0x1D is skipped outside PROG.
+  EXPECT_EQ(run_pinned_poll(fx, {0x15, 0x03, 0x00, 0x17, 0x0E, 0x06, 0x02, 0x19, 0x36}, {{0x03, {0xD2, 0x00}}}),
+            (Registers{0x15, 0x03, 0x00, 0x17, 0x0E, 0x06, 0x02, 0x19, 0x36}));
+  EXPECT_EQ(reading_value(*dev, DeviceReading::COMFORT_SETPOINT), std::optional<float>{21.0F});
+  EXPECT_FALSE(reading_value(*dev, DeviceReading::DEROGATED_SETPOINT).has_value());
+
+  // Second poll in PROG mode: 0x2A and 0x1D are read; an active 22.0 C override is stored.
+  EXPECT_EQ(run_pinned_poll(fx, {0x15, 0x03, 0x00, 0x17, 0x0E, 0x2A, 0x06, 0x1D},
+                            {{0x00, {0x02}}, {0x2A, {0xDC, 0x00}}, {0x1D, {0xDC, 0x00}}}),
+            (Registers{0x15, 0x03, 0x00, 0x17, 0x0E, 0x2A, 0x06, 0x1D}));
+  EXPECT_EQ(reading_value(*dev, DeviceReading::DEROGATED_SETPOINT), std::optional<float>{22.0F});
+
+  // Third poll back in manual mode: 0x1D is not read and its stale override value is cleared.
+  EXPECT_EQ(run_pinned_poll(fx, {0x15, 0x03, 0x00, 0x17, 0x0E, 0x06}, {{0x00, {0x01}}}),
+            (Registers{0x15, 0x03, 0x00, 0x17, 0x0E, 0x06}));
+  EXPECT_FALSE(reading_value(*dev, DeviceReading::DEROGATED_SETPOINT).has_value());
+}
