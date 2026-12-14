@@ -525,7 +525,8 @@ TEST(DeviceReadings, ADeviceHoldsARegisterWhenAnyRowOfTheRegisterAppliesToIt) {
   EXPECT_FALSE(device_can_have_register(radiator, DeviceRegister::CENTRAL_HEATING_MODE));
   EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::CENTRAL_HEATING_MODE));
   EXPECT_FALSE(device_can_have_register(dryer, DeviceRegister::OPEN_WINDOW_DETECTION));
-  EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::DEROGATED_SETPOINT)) << "a row without a capability";
+  EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::DEROGATED_SETPOINT));
+  EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::TEMPERATURE_IN_FORCE)) << "a row without a capability";
   EXPECT_TRUE(device_can_have_register(radiator, DeviceRegister::PAIRED_DEVICES)) << "no reading is the register";
 }
 
@@ -648,12 +649,27 @@ TEST(DeviceReadings, TheHubKeepsEveryRegisterItReadsAndTheRowsThatReadThem) {
 }
 
 TEST(DeviceReadings, ADerivedReadingPollsOnlyRegistersThatAreRowsOfTheirOwnWithItsPolicyAndCapability) {
+  std::vector<DeviceTypeInfo> kinds;
+  test::for_each_table_row([&kinds](const DeviceTypeInfo &info) { kinds.push_back(info); });
+  test::for_each_model_row([&kinds](const DeviceTypeInfo &info) { kinds.push_back(info); });
   for (const DeviceReadingRow &row : device_readings()) {
     if (!std::holds_alternative<DerivedSource>(row.source))
       continue;
     for (const DeviceRegister fn : reading_polled_registers(row)) {
       const DeviceReadingRow *own = find_register_reading(fn);
       ASSERT_NE(own, nullptr) << row.name << " needs " << device_register_name(fn) << " as a row";
+      if (row.feature.has_value() && own->poll == ReadingPoll::EVERY_POLL && !own->feature.has_value()) {
+        // A row the heater's profile reads at every poll (the setpoint behind comfort_setpoint) needs no policy or
+        // capability of the reading's own: every kind with the reading's capability must have a profile that reads it.
+        for (const DeviceTypeInfo &kind : kinds) {
+          if (!has_feature(kind.features, *row.feature))
+            continue;
+          const HeatingProfile *profile = find_heating_profile(kind.type, kind.subtype, kind.model);
+          ASSERT_NE(profile, nullptr) << row.name << " on " << kind.name;
+          EXPECT_TRUE(heating_profile_reads(*profile, own->reading)) << row.name << " on " << kind.name;
+        }
+        continue;
+      }
       EXPECT_EQ(own->poll, row.poll) << row.name;
       EXPECT_EQ(own->feature, row.feature) << row.name;
     }
@@ -1159,6 +1175,18 @@ TEST(DeviceReadings, TheTimeLeftOfARunIsDueOnlyWhileThatRunIsOn) {
   const IoDevice unread;
   EXPECT_FALSE(heating_register_due(DeviceRegister::BOOST_REMAINING, unread)) << "an unread state is no run";
   EXPECT_FALSE(heating_register_due(DeviceRegister::DRYING_REMAINING, unread));
+
+  IoDevice radiator;
+  test::set_kind(radiator, DeviceType::ELECTRICAL_HEATER, 1);
+  EXPECT_FALSE(heating_register_due(DeviceRegister::DEROGATED_SETPOINT, radiator))
+      << "an unread mode is not the programme";
+  test::store_reading(radiator, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::MANUAL));
+  EXPECT_FALSE(heating_register_due(DeviceRegister::DEROGATED_SETPOINT, radiator));
+  test::store_reading(radiator, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::PROG));
+  EXPECT_TRUE(heating_register_due(DeviceRegister::DEROGATED_SETPOINT, radiator));
+
+  test::store_reading(radiator, DeviceReading::SETPOINT, 20.5F);
+  EXPECT_EQ(reading_value(radiator, DeviceReading::COMFORT_SETPOINT), std::optional<float>{20.5F});
 }
 
 TEST(DeviceReadings, ARegisterWithoutAConditionIsAlwaysDue) {

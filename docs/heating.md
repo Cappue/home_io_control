@@ -64,7 +64,8 @@ program, is a separate sensor (section "The level a heater applies" below).
   next poll. The poll interval is the entry's
   [`status_poll_interval`](configuration/climate.md#polling-and-read-back).
 - **`heating`, `idle` and `off`** under the mode are the heater's own report: `heating` while its
-  regulator or element runs, `idle` while it does not, `off` while the mode is off. A room-temperature
+  regulator or element runs, `idle` while it does not, `off` while the mode is off or a radiator's
+  regulator regulates nothing. A room-temperature
   sensor fault leaves the room temperature empty.
 - **A heater that reports nothing** shows the mode or preset last sent from the hub, and `off`
   after a restart until the first command. A change made at the heater or in the vendor's app does
@@ -130,7 +131,14 @@ The display words below are the AGILIA IO's, from its
 - The target runs from 7.0 °C to the radiator's own maximum (28.0 °C until it reports one) in steps
   of 0.5 °C. The [setpoint range](configuration/climate.md#setpoint-range-of-a-radiator-or-towel-dryer)
   explains the band below 12 °C.
-- `heating` and `idle` come from the radiator's regulator.
+- In AUTO the hub reads and writes the comfort temperature (`0x0103`) directly, as in `heat`. It never
+  writes the override (`0x011D`). The radiator's own screen shows `0x0103` while it modulates `0x012A`
+  internally (for example a −2 °C setback on Atlantic Divali/Irisium), and it ignores writes to `0x011D`.
+  The program counts as running only in PROG (`0x02`).
+- `heating`, `idle` and `off` come from the radiator's regulator: state 2 heats (`heating`), state 1
+  holds the temperature without heating (`idle`) and state 0 regulates nothing (`off`). An Atlantic
+  Divali's screen reads "Montée en température" while `heating` and "Maintien en température" while
+  `idle`.
 - The entry also gets a `Window` sensor and an `Open Window Detection` switch, and a Sauter Hekla a
   night light; see [Companion entities](configuration/climate.md#companion-entities-of-a-heater). An
   optional switch and sensor show the heater's
@@ -145,7 +153,7 @@ confirmed on a Sauter Hekla (issue #222) and the target on a Thermor EMOTION 3 H
 EMOTION 3 H the temperature in force reads correctly (register `0x012A`: the comfort temperature in
 AUTO, the eco temperature in an eco period of PROG). It takes the temporary override in an eco period
 of PROG, and `0` ends it. It refuses the override in AUTO and in a comfort period of PROG, so the hub
-writes the comfort temperature there; see
+writes the comfort temperature there (in AUTO directly, without the period reads); see
 [A target set while the heater's program runs](#a-target-set-while-the-heaters-program-runs). That
 rule follows the EMOTION 3 H's results and is experimental on every radiator until one confirms it. A
 Hekla in AUTO refused the override and took it in an eco period of PROG (issue #222); on an AGILIA
@@ -304,9 +312,10 @@ check it.
 
 ## A target set while the heater's program runs
 
-A heater with its own weekly program shows `auto` while that program runs: PROG on a towel dryer,
-PROG and AUTO on a radiator with a setpoint. What a target does then depends on the period the
-program is in:
+A heater with its own weekly program shows `auto` while that program runs: PROG on a towel dryer
+and on a radiator with a setpoint. A radiator in AUTO shows `auto` too, but runs no program: the hub
+writes a target there as the comfort temperature and reads no period. What a target does while the
+program runs depends on the period the program is in:
 
 | The heater runs | A target you set | How long it holds |
 |---|---|---|
@@ -322,13 +331,18 @@ Thermor EMOTION 3 H (issue #228) and is experimental until it runs on one, and o
 
 - **To end an override early**, call the
   [`heating_control` action](configuration/actions.md#heating_control) with
-  `set_derogated_setpoint` and `0`. An override also ends by itself, as the heater decides.
+  `set_derogated_setpoint` and `0`. While the program runs, an acknowledged `set_derogated_setpoint`
+  (or `set_comfort_setpoint`) reads the temperature in force again at once, so the card shows the
+  program's temperature a moment later instead of at the next poll. An override also ends by itself,
+  as the heater decides.
   Selecting `auto` again cannot end it: Home Assistant sends no call when you select the mode the
   card already shows.
 - **To change the program's comfort temperature**, select `heat`, set the target there and select
   `auto` again, or change it on the heater.
-- **The weekly program is edited on the heater.** The hub cannot change it. To schedule from your
-  home automation system instead, use `heat` and change the target or the mode from an automation.
+- **The weekly program is edited on the heater**, except on an Atlantic Divali radiator, where the
+  [`heating_control` action](configuration/actions.md#heating_control) can read and write it
+  (`read_programme`, `set_programme_day`). To schedule from your home automation system instead,
+  use `heat` and change the target or the mode from an automation.
 
 *Dérogation* is the French word for such an exception, which is where the action's
 `set_derogated_setpoint` function gets its name.
@@ -336,11 +350,17 @@ Thermor EMOTION 3 H (issue #228) and is experimental until it runs on one, and o
 ### What the card shows and when nothing is written
 
 - **The card's target in `auto`** is the temperature the heater holds right now, read at every
-  poll. When you switch the card to `auto`, the hub reads it right after the heater confirms the
-  mode. If the heater does not answer that read, the next poll shows it.
+  poll (register `0x0137` on a towel dryer, `0x012A` on a radiator in PROG). A radiator in AUTO shows
+  its comfort temperature (`0x0103`) instead. When the heater starts its program (`auto` on a towel
+  dryer, the `Program` preset on a radiator), the hub reads that temperature right after the heater
+  confirms the mode. If the heater does not answer that read, the next poll shows it.
+- **A target written as the comfort temperature while the program runs** moves the card's target at
+  once through its read-back, unless the heater has not reported a temperature in force yet or its
+  window sensor reports an open window: the next poll shows it then.
 - **A target first asks the heater what it runs**, because the heater can change that on its own:
   you switch it on its panel, or a boost or drying run ends on its timer. The card shows what
-  these reads found. Presets and mode changes are sent without a read.
+  these reads found. In AUTO a radiator reads only its mode, as a target in `heat` does, because the
+  target goes to the comfort temperature. Presets and mode changes are sent without a read.
 - **If the heater does not answer these reads, or its values fit no period,** the hub changes
   nothing and logs a warning with the device id. The entity's target stays the previous one,
   although an open Home Assistant card can show your value until you open it again. Set the target
@@ -353,7 +373,9 @@ Thermor EMOTION 3 H (issue #228) and is experimental until it runs on one, and o
   own target again at once.
 
 How the hub tells the periods apart, and the registers it reads and writes, are recorded in
-[ADR 0092](adr/0092-a-target-set-in-auto-is-a-temporary-override.md).
+[ADR 0092](adr/0092-a-target-set-in-auto-is-a-temporary-override.md),
+[ADR 0094](adr/0094-a-towel-dryer-target-in-a-comfort-period-changes-the-comfort-temperature.md) and
+[ADR 0174](adr/0174-a-heaters-programme-setpoints-get-sensors-and-are-read-again-after-a-write.md).
 
 ## The level a heater applies
 
@@ -384,13 +406,13 @@ why the level is a sensor and not a preset.
 | AUTO | AGILIA IO display: learns when the room is used | `auto` with the `Auto` preset |
 | AUTO | Calypso display: the heater adapts to your consumption | `eco` |
 | ECO on, ECO off | Calypso display, in manual mode: whether the electric element may assist | `heat_pump`, `performance` |
-| Comfort (Confort) | The temperature a heater holds in normal use, and a pilot-wire order | The target in `heat`; the `comfort` preset of a level heater; `comfort` on the level sensor |
+| Comfort (Confort) | The temperature a heater holds in normal use, and a pilot-wire order | The target in `heat`; the optional `comfort_setpoint:` sensor; the `comfort` preset of a level heater; `comfort` on the level sensor |
 | Comfort -1, Comfort -2 | Pilot-wire orders: one or two degrees below comfort | The `Comfort -1` and `Comfort -2` presets |
 | Eco | The lower temperature of a program, and a pilot-wire order | `eco` on the level sensor; the `eco` preset of a level heater |
 | Frost protection (hors-gel, `H.Gel` on a Thermor display) | The lowest heating level | The `away` preset of a level heater; `frost protection` on the level sensor |
 | Boost | A timed run on a towel dryer or a water heater; a level on a level heater | The `boost` preset; on a water heater the `boost` switch |
 | Drying | Adelis display: a timed run | The `Drying` preset |
-| Dérogation | A temporary change to the running program | A target set in `auto`; `set_derogated_setpoint` in the `heating_control` action |
+| Dérogation | A temporary change to the running program | A target set in `auto`; the optional `derogated_setpoint:` sensor; `set_derogated_setpoint` in the `heating_control` action |
 | Secured | On a level heater, a level the heater reports and a controller cannot set; on a thermostat, one of its named setpoints | `secured` on the level sensor and no preset of a level heater; the `Secured` preset of a thermostat |
 | Holiday, absence | Calypso display | The water heater card's away mode |
 

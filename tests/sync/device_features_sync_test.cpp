@@ -95,6 +95,7 @@ const std::map<std::string, DeviceFeature> CPP_FEATURES = {
     {"HOT_WATER_READABLE_CLOCK", device_feature::HOT_WATER_READABLE_CLOCK},
     {"HOT_WATER_HEATING_PROGRAM", device_feature::HOT_WATER_HEATING_PROGRAM},
     {"SUN_AND_BATTERY_LEVEL", device_feature::SUN_AND_BATTERY_LEVEL},
+    {"PROGRAMME_SETPOINTS", device_feature::PROGRAMME_SETPOINTS},
 };
 
 /// The names of the capabilities in a set.

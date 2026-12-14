@@ -97,6 +97,7 @@ enum class DeviceReading : uint8_t {
   REMAINING_TIME,           ///< Minutes left of whichever run is active, 0 with none (derived).
   ROOM_TEMPERATURE,         ///< The room temperature the heater measures, degrees; NaN on a sensor fault.
   SETPOINT,                 ///< The comfort setpoint the heater holds, degrees.
+  COMFORT_SETPOINT,         ///< The comfort setpoint exposed to an opt-in sensor, degrees (derived from SETPOINT).
   MAX_SETPOINT,             ///< The highest setpoint the heater accepts, degrees.
   MODE,                     ///< The heater's operating mode (HeatingMode).
   REGULATOR_STATE,          ///< The regulator's state (HeatingRegulatorState).
@@ -255,6 +256,8 @@ struct RegisterSource {
                      ///< while that run is on).
   std::optional<RegisterPart> part =
       std::nullopt;  ///< When set, the reading is this slice of the value, not the register's own value.
+  bool only_while_programme_active{
+      false};  ///< When true, the register is polled only while the device's weekly programme runs.
 };
 
 /// @brief How a status reply's main parameter becomes a reading.

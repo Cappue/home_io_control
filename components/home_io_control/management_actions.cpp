@@ -96,6 +96,12 @@ static std::string heating_refusal_message(DeviceRegister fn, ValueCodec codec) 
   std::array<char, HEATING_RANGE_MESSAGE_BUFFER_SIZE> buffer{};
   std::snprintf(buffer.data(), buffer.size(), " must be between %.1f and %.1f", static_cast<double>(range->min),
                 static_cast<double>(range->max));
+  // The setback's rule also refuses a value between two steps, which the range alone does not say.
+  if (fn == DeviceRegister::ECO_SETBACK) {
+    std::array<char, HEATING_RANGE_MESSAGE_BUFFER_SIZE> step{};
+    std::snprintf(step.data(), step.size(), " in steps of %.1f", static_cast<double>(ECO_SETBACK_STEP_K));
+    return label + buffer.data() + step.data();
+  }
   return label + buffer.data();
 }
 
@@ -729,12 +735,50 @@ ManagementActionResult ManagementActions::set_away_from_until(const std::string 
   return result;
 }
 
+/// @brief Why a device's programme cannot be written or read, before anything is sent; empty when it may be.
+/// @param dev The resolved target device.
+/// @param consequence What the refusal means, ending the message that needs it: "nothing was written" or "nothing was
+///                    read".
+static std::string programme_device_refusal(const IoDevice &dev, const char *consequence) {
+  if (!device_supports_climate_control(dev.type, dev.subtype))
+    return "device is not a climate device";
+  if (!device_uses_heating_registers(dev.type, dev.subtype))
+    return "device is commanded with heating levels, not private registers";
+  if (dev.model == DeviceModel::TOWEL_DRYER)
+    return std::string("a towel dryer keeps its programme in another layout; ") + consequence;
+  return {};
+}
+
+/// @brief Report a verified write's outcome (HeaterController::write_programme_day(),
+/// HeaterController::write_heating_register_verified()) in an action result.
+static void apply_verified_write(const VerifiedWriteResult &write, ManagementActionResult &result) {
+  result.success = write.outcome == VerifiedWriteOutcome::VERIFIED;
+  result.verified = result.success;
+  result.message = write.message;
+  // A write that was sent more than once says so, so a radio link that needed retries shows in the result.
+  if (write.writes > 1) {
+    const std::string writes = std::to_string(write.writes);
+    result.message += result.success ? " after " + writes + " writes" : " (" + writes + " writes)";
+  }
+}
+
 ManagementActionResult ManagementActions::heating_control(const std::string &device_id, const std::string &function,
                                                           const std::string &value) {
   ManagementActionResult result;
   auto *dev = resolve_device_(MANAGEMENT_ACTION_HEATING_CONTROL, device_id, result);
   if (dev == nullptr)
     return result;
+
+  // The programme is not one register: its functions have their own paths (ADR 0170, ADR 0173).
+  const std::string function_name = normalize_lower_argument(function);
+  if (function_name == PROGRAMME_DAY_FUNCTION) {
+    this->run_programme_day_(*dev, value, result);
+    return result;
+  }
+  if (function_name == PROGRAMME_READ_FUNCTION) {
+    this->run_programme_read_(*dev, result);
+    return result;
+  }
 
   DeviceRegister fn{};
   const char *replaced_name = nullptr;
@@ -785,6 +829,14 @@ void ManagementActions::run_heating_function_(const IoDevice &dev, DeviceRegiste
     return;
   }
 
+  // A register the action reads back (the eco setback) is written until the read-back shows the value.
+  if (device_register_action_reads_back(fn)) {
+    const VerifiedWriteResult write =
+        this->call_hub_([&] { return hub_.write_heating_register_verified(result.device_id, fn, encoded_value); });
+    apply_verified_write(write, result);
+    return;
+  }
+
   // Snapshot any pre-existing CMD_ERROR_RESP code so a stale one (e.g. an old wind lockout from a
   // different command) is not misattributed to this send.
   const uint8_t prior_result_code = dev.last_result_code;
@@ -829,7 +881,64 @@ void ManagementActions::run_heating_function_(const IoDevice &dev, DeviceRegiste
         std::string("heating ") + device_register_name(fn) + ": window " + (read_value != 0.0F ? "open" : "closed");
   } else {
     result.message = std::string("heating ") + device_register_name(fn) + " acknowledged by device";
+    this->refresh_after_setpoint_write_(result.device_id, fn);
   }
+}
+
+void ManagementActions::refresh_after_setpoint_write_(const std::string &device_id, DeviceRegister fn) {
+  const IoDevice *dev = registry_.get(device_id);
+  const HeatingProfile *profile = dev != nullptr ? find_heating_profile(*dev) : nullptr;
+  if (profile == nullptr)
+    return;
+  const HeatingProgrammePeriod *period = profile->programme_period;
+  const bool override_write = period != nullptr && fn == period->derogation_fn;
+  if (fn != DeviceRegister::COMFORT_SETPOINT && !override_write)
+    return;
+  const auto read_again = [this, &device_id](DeviceRegister read_fn) {
+    this->call_hub_([&] { return hub_.read_heating_register(device_id, read_fn, nullptr, EXCHANGE_RETRY_COUNT); });
+  };
+  if (fn == DeviceRegister::COMFORT_SETPOINT && reading_reported(*dev, DeviceReading::SETPOINT))
+    read_again(fn);
+  // A read stores into the registry: look the record up again after each one.
+  dev = registry_.get(device_id);
+  if (dev == nullptr || period == nullptr || !programme_period_active(*profile, *dev))
+    return;
+  if (override_write && register_reading_wanted(*dev, fn))
+    read_again(fn);
+  dev = registry_.get(device_id);
+  if (dev != nullptr && in_force_support(*profile, *dev) == InForceSupport::REPORTED)
+    read_again(period->in_force_fn);
+}
+
+void ManagementActions::run_programme_day_(const IoDevice &dev, const std::string &value,
+                                           ManagementActionResult &result) {
+  std::string parse_error;
+  const std::optional<ProgrammeDay> day = parse_programme_day(value, parse_error);
+  if (!day) {
+    result.message = parse_error;
+    return;
+  }
+  if (std::string refusal = programme_device_refusal(dev, "nothing was written"); !refusal.empty()) {
+    result.message = std::move(refusal);
+    return;
+  }
+  // Dereferenced here, where the check above is in sight: the optional check does not follow it into a lambda.
+  const ProgrammeDay &wanted = *day;
+  const VerifiedWriteResult write = this->call_hub_([&] { return hub_.write_programme_day(result.device_id, wanted); });
+  apply_verified_write(write, result);
+}
+
+void ManagementActions::run_programme_read_(const IoDevice &dev, ManagementActionResult &result) {
+  if (std::string refusal = programme_device_refusal(dev, "nothing was read"); !refusal.empty()) {
+    result.message = std::move(refusal);
+    return;
+  }
+  const ProgrammeReadResult read = this->call_hub_([&] { return hub_.read_programme(result.device_id); });
+  result.success = read.read;
+  result.message = read.message;
+  // A read writes nothing, so nothing is verified; the programme goes out only when every part of it was read.
+  if (read.read)
+    result.programme = programme_reading_json(read.reading);
 }
 
 ManagementActionResult ManagementActions::oneway_set_(const char *action, const std::string &controller_id,

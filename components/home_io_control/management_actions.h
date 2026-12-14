@@ -29,6 +29,7 @@
 #include "management_helpers.h"
 #include "proto_constants.h"
 #include "device_heating.h"
+#include "device_heating_programme.h"
 
 #include <cstdint>
 #include <functional>
@@ -106,6 +107,13 @@ struct ManagementActionsHub {
   /// Read one heater register through the heater controller (HeaterController::read_heating_register()).
   std::function<bool(const std::string &device_id, DeviceRegister fn, float *value_out, uint8_t max_tries)>
       read_heating_register;
+  /// Write one heater register and read it back (HeaterController::write_heating_register_verified()).
+  std::function<VerifiedWriteResult(const std::string &device_id, DeviceRegister fn, float value)>
+      write_heating_register_verified;
+  /// Write one day of a Divali's weekly programme and read it back (HeaterController::write_programme_day()).
+  std::function<VerifiedWriteResult(const std::string &device_id, const ProgrammeDay &day)> write_programme_day;
+  /// Read a Divali's whole programme, eco setback and comfort setpoint (HeaterController::read_programme()).
+  std::function<ProgrammeReadResult(const std::string &device_id)> read_programme;
   /// Program a dated absence of a water heater through the heater controller (HeaterController::set_dhw_away());
   /// a null start is the hub's time; `why` gets the reason of a result that is not ACCEPTED.
   std::function<HeaterWriteStepResult(const std::string &device_id, const std::optional<HeaterClock> &from,
@@ -505,14 +513,20 @@ class ManagementActions {
   /// banner). It is NOT diagnostic-gated; the guard is documentation, not `diagnostic_probes:`.
   ///
   /// `function` is one of `set_comfort_setpoint` / `set_operating_mode` / `set_presence` /
-  /// `set_open_window_detection` / `set_derogated_setpoint` / `set_boost_duration` / `set_drying_duration` (writes)
-  /// or `read_paired_devices` /
+  /// `set_open_window_detection` / `set_derogated_setpoint` / `set_boost_duration` / `set_drying_duration` /
+  /// `set_eco_setback` (writes) or `read_paired_devices` /
   /// `read_setpoint_block` / `read_window_open` (reads): "set_" or "read_" + the register's name (see
   /// heating_action_function_name()). `value` is parsed per function: a float in degrees Celsius (7.0-28.0) for
-  /// the setpoints, `auto|manual|prog|off` for `set_operating_mode`, `on|off` for `set_presence`,
+  /// the setpoints, `auto|manual|prog|off` for `set_operating_mode`, `on|off` for `set_presence`
   /// and `set_open_window_detection`, whole minutes for the two durations (sent with the
-  /// maximum the device last reported, so refused until it has reported one), ignored for the reads. A malformed value
-  /// is reported, never coerced.
+  /// maximum the device last reported, so refused until it has reported one), kelvin from 2.0 to 9.0 in steps of 0.5
+  /// for `set_eco_setback`, ignored for the reads. A malformed value is reported, never coerced.
+  ///
+  /// `set_programme_day` is the one function named after the programme rather than a register: its value is a day and
+  /// its comfort periods (`thu 07:00-08:00`), and it writes the day's record to register 0x011E and reads the day
+  /// back there, on an Atlantic Divali only (run_programme_day_(), ADR 0170, ADR 0171, ADR 0172). `read_programme`
+  /// reads the whole programme, the eco setback and the comfort setpoint of an Atlantic Divali, writes nothing, and
+  /// reports them in the result's `programme` field as JSON (run_programme_read_(), ADR 0173); its value is ignored.
   ///
   /// The retired names `power_on`, `set_temperature`, `set_mode`, `set_derogation`, `midnight_sync` and
   /// `window_open` still work until June 2027 (ADR 0109); a call that uses one logs a warning and ends its
@@ -520,7 +534,10 @@ class ManagementActions {
   ///
   /// Delegates to HeaterController::send_heating_command() (and, for `read_window_open`,
   /// HeaterController::read_heating_register()) so the entity and the action share one transmit path. `verified` is
-  /// always false: an acknowledged write is not the device showing the new value. `read_window_open`
+  /// false: an acknowledged write is not the device showing the new value. Only `set_eco_setback` and
+  /// `set_programme_day` read back what they wrote, send it again when the read-back differs, and answer
+  /// `verified` true for a read-back that shows it (HeaterController::write_heating_register_verified(),
+  /// HeaterController::write_programme_day()). `read_window_open`
   /// reports the heater's window sensor in the result message; `read_paired_devices` and
   /// `read_setpoint_block` log their ACK payload at DEBUG.
   /// @param device_id Target device ID (hex string, case-insensitive).
@@ -591,6 +608,34 @@ class ManagementActions {
   /// @param result Carries the device ID in; success and message out.
   void run_heating_function_(const IoDevice &dev, DeviceRegister fn, float encoded_value,
                              ManagementActionResult &result);
+
+  /// @brief After an acknowledged write of the comfort setpoint or of the override, read again what it changed.
+  /// @details The comfort setpoint is read again once the heater has reported it. While the programme runs, so is the
+  ///          override when a `derogated_setpoint:` sensor asks for it, and the temperature in force once the heater
+  ///          has reported it: the climate card and the setpoint sensors follow at once instead of at the post-write
+  ///          poll. Any other register reads nothing.
+  /// @param device_id The device written.
+  /// @param fn The register written.
+  void refresh_after_setpoint_write_(const std::string &device_id, DeviceRegister fn);
+
+  /// @brief Run `set_programme_day` on a device and fill `result` with the outcome (ADR 0170, ADR 0171).
+  ///
+  /// The value is read first (parse_programme_day()), so a malformed day is refused before any device check; then the
+  /// device must be a register heater that is not a towel dryer, and HeaterController::write_programme_day() reads,
+  /// writes and reads back. `success` and `verified` are true only for a read-back that shows the day's record.
+  /// @param dev The resolved target device.
+  /// @param value The value argument: a day and its comfort periods.
+  /// @param result Carries the device ID in; success, verified and message out.
+  void run_programme_day_(const IoDevice &dev, const std::string &value, ManagementActionResult &result);
+
+  /// @brief Run `read_programme` on a device and fill `result` with the outcome (ADR 0173).
+  ///
+  /// The device must be a register heater that is not a towel dryer; HeaterController::read_programme() then reads the
+  /// model name, the seven days, the eco setback and the comfort setpoint. `success` is true only when all were read,
+  /// and then `programme` holds them as JSON (programme_reading_json()). `verified` stays false: nothing was written.
+  /// @param dev The resolved target device.
+  /// @param result Carries the device ID in; success, message and programme out.
+  void run_programme_read_(const IoDevice &dev, ManagementActionResult &result);
 
   /// @brief Shared preamble for every management action: validate the hub and device ID,
   /// then resolve the target device (see resolve_management_device()).

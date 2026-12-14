@@ -306,6 +306,12 @@ enum class DeviceFeature : uint8_t {
   /// It decides only what a suggested YAML offers: the `sun_level_poll_interval` and `battery_level_poll_interval` keys
   /// of an awning stay valid without it, since the readings do not depend on the kind.
   SUN_AND_BATTERY_LEVEL,
+  /// A register heater with a weekly programme that holds a comfort setpoint in register 0x0103 and a temporary
+  /// programme override ("derogated setpoint", 0 while none runs) in register 0x011D (device_heating.h). Gates the
+  /// climate entry's opt-in `comfort_setpoint:` and `derogated_setpoint:` sensors: `comfort_setpoint:` exposes the
+  /// comfort setpoint every poll already reads (masked on the climate card while the programme runs), and
+  /// `derogated_setpoint:` polls register 0x011D while the programme runs.
+  PROGRAMME_SETPOINTS,
   COUNT,  ///< Not a capability: the number of capabilities, for the storage check of DeviceFeatures.
 };
 

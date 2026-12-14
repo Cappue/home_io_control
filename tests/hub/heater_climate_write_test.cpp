@@ -257,9 +257,8 @@ TEST(HeaterController, AModeWriteIntoTheProgrammeIsReadBackThenTheTemperatureInF
     uint8_t from_wire;
     uint8_t to_wire;
   };
-  for (const Case &c :
-       {Case{true, DRYER_MODE, DRYER_IN_FORCE, DRYER_HEAT, DRYER_PROGRAMME},
-        Case{false, RADIATOR_MODE, RADIATOR_IN_FORCE, RADIATOR_HEAT, static_cast<uint8_t>(HeatingMode::AUTO)}}) {
+  for (const Case &c : {Case{true, DRYER_MODE, DRYER_IN_FORCE, DRYER_HEAT, DRYER_PROGRAMME},
+                        Case{false, RADIATOR_MODE, RADIATOR_IN_FORCE, RADIATOR_HEAT, RADIATOR_PROGRAMME}}) {
     HeaterControllerFixture fx;
     IoDevice *dev = c.towel ? make_towel_dryer_in_programme(fx, NAN, heating_level::COMFORT)
                             : make_radiator_in_programme(fx, HeatingMode::MANUAL, NAN);
@@ -279,6 +278,39 @@ TEST(HeaterController, AModeWriteIntoTheProgrammeIsReadBackThenTheTemperatureInF
     EXPECT_FLOAT_EQ(stored_in_force(*dev), 17.5F);
     EXPECT_EQ(test::in_force_of(*dev), InForceSupport::REPORTED);
   }
+}
+
+TEST(HeaterController, AModeWriteIntoTheProgrammeAlsoReadsTheOverrideItsSensorAsksFor) {
+  HeaterControllerFixture fx;
+  IoDevice *dev = make_radiator_in_programme(fx, HeatingMode::MANUAL, NAN);
+  fx.controller.enable_device_reading("ABC123", DeviceReading::DEROGATED_SETPOINT);
+  ASSERT_TRUE(register_reading_wanted(*dev, DeviceRegister::DEROGATED_SETPOINT));
+  queue_register_write_and_read_back(fx, RADIATOR_MODE, RADIATOR_PROGRAMME, RADIATOR_PROGRAMME);
+  queue_read_reply(fx, RADIATOR_IN_FORCE, {0xAF, 0x00});  // 17.5 C
+  queue_read_reply(fx, OVERRIDE_REGISTER, {0x00, 0x00});  // no override
+
+  ASSERT_EQ(fx.controller.execute_heating_plan(
+                "ABC123", register_plan(*find_heating_profile(*dev)->mode_fn, RADIATOR_PROGRAMME), nullptr),
+            HeaterWriteStepResult::ACCEPTED);
+
+  EXPECT_EQ(sent_registers(fx),
+            (std::vector<uint8_t>{RADIATOR_MODE, RADIATOR_MODE, RADIATOR_IN_FORCE, OVERRIDE_REGISTER}))
+      << "the sensor has its value at once, not at the post-write poll";
+  EXPECT_EQ(reading_value(*dev, DeviceReading::DEROGATED_SETPOINT), std::optional<float>{0.0F});
+  EXPECT_FLOAT_EQ(stored_in_force(*dev), 17.5F) << "the override read of 0 leaves the temperature in force alone";
+}
+
+TEST(HeaterController, AModeWriteOutOfTheProgrammeDoesNotReadTheOverrideItsSensorAsksFor) {
+  HeaterControllerFixture fx;
+  IoDevice *dev = make_radiator_in_programme(fx, HeatingMode::PROG, 17.0F);
+  fx.controller.enable_device_reading("ABC123", DeviceReading::DEROGATED_SETPOINT);
+  queue_register_write_and_read_back(fx, RADIATOR_MODE, RADIATOR_HEAT, RADIATOR_HEAT);
+
+  ASSERT_EQ(fx.controller.execute_heating_plan(
+                "ABC123", register_plan(*find_heating_profile(*dev)->mode_fn, RADIATOR_HEAT), nullptr),
+            HeaterWriteStepResult::ACCEPTED);
+
+  EXPECT_EQ(sent_registers(fx), (std::vector<uint8_t>{RADIATOR_MODE, RADIATOR_MODE}));
 }
 
 TEST(HeaterController, AWriteThatDoesNotStartTheProgrammeReadsNoTemperatureInForce) {
@@ -332,10 +364,10 @@ TEST(HeaterController, ASilentModeReadBackReadsNoTemperatureInForce) {
   // The stored mode already shows the programme, so only the missing read-back keeps the read away.
   HeaterControllerFixture fx;
   IoDevice *dev = make_radiator_in_programme(fx, HeatingMode::PROG, NAN);
-  fx.queue_register_ack({0x0C, 0x61, 0x01, RADIATOR_MODE, static_cast<uint8_t>(HeatingMode::AUTO)});  // no read-back
+  fx.queue_register_ack({0x0C, 0x61, 0x01, RADIATOR_MODE, RADIATOR_PROGRAMME});  // no read-back
 
   ASSERT_EQ(fx.controller.execute_heating_plan(
-                "ABC123", register_plan(*find_heating_profile(*dev)->mode_fn, static_cast<float>(HeatingMode::AUTO)),
+                "ABC123", register_plan(*find_heating_profile(*dev)->mode_fn, static_cast<float>(HeatingMode::PROG)),
                 nullptr),
             HeaterWriteStepResult::ACCEPTED);
 
@@ -347,11 +379,10 @@ TEST(HeaterController, AHeaterWithoutATemperatureInForceIsNotAskedAfterAModeWrit
   HeaterControllerFixture fx;
   IoDevice *dev = make_radiator_in_programme(fx, HeatingMode::MANUAL, NAN);
   test::set_in_force_support(*dev, InForceSupport::ABSENT);
-  const uint8_t auto_wire = static_cast<uint8_t>(HeatingMode::AUTO);
-  queue_register_write_and_read_back(fx, RADIATOR_MODE, auto_wire, auto_wire);
+  queue_register_write_and_read_back(fx, RADIATOR_MODE, RADIATOR_PROGRAMME, RADIATOR_PROGRAMME);
 
-  ASSERT_EQ(fx.controller.execute_heating_plan("ABC123", register_plan(*find_heating_profile(*dev)->mode_fn, auto_wire),
-                                               nullptr),
+  ASSERT_EQ(fx.controller.execute_heating_plan(
+                "ABC123", register_plan(*find_heating_profile(*dev)->mode_fn, RADIATOR_PROGRAMME), nullptr),
             HeaterWriteStepResult::ACCEPTED);
 
   EXPECT_EQ(sent_registers(fx), (std::vector<uint8_t>{RADIATOR_MODE, RADIATOR_MODE}));
@@ -374,11 +405,10 @@ TEST(HeaterController, AProfileWithoutAProgrammeIsNotAskedAfterAWrite) {
 TEST(HeaterController, ASilentTemperatureInForceReadAfterAModeWriteChangesNothingElse) {
   HeaterControllerFixture fx;
   IoDevice *dev = make_radiator_in_programme(fx, HeatingMode::MANUAL, NAN);
-  const uint8_t auto_wire = static_cast<uint8_t>(HeatingMode::AUTO);
-  queue_register_write_and_read_back(fx, RADIATOR_MODE, auto_wire, auto_wire);  // the in-force read gets no reply
+  queue_register_write_and_read_back(fx, RADIATOR_MODE, RADIATOR_PROGRAMME, RADIATOR_PROGRAMME);  // no 0x012A reply
 
-  ASSERT_EQ(fx.controller.execute_heating_plan("ABC123", register_plan(*find_heating_profile(*dev)->mode_fn, auto_wire),
-                                               nullptr),
+  ASSERT_EQ(fx.controller.execute_heating_plan(
+                "ABC123", register_plan(*find_heating_profile(*dev)->mode_fn, RADIATOR_PROGRAMME), nullptr),
             HeaterWriteStepResult::ACCEPTED);
 
   const std::vector<uint8_t> registers = sent_registers(fx);
@@ -386,7 +416,7 @@ TEST(HeaterController, ASilentTemperatureInForceReadAfterAModeWriteChangesNothin
   EXPECT_EQ(registers[2], RADIATOR_IN_FORCE);
   EXPECT_EQ(test::in_force_of(*dev), InForceSupport::UNKNOWN) << "a missed read says nothing";
   EXPECT_TRUE(std::isnan(stored_in_force(*dev)));
-  EXPECT_EQ(test::wire_read(*dev, DeviceReading::MODE), auto_wire) << "the mode the read-back stored stays";
+  EXPECT_EQ(test::wire_read(*dev, DeviceReading::MODE), RADIATOR_PROGRAMME) << "the mode the read-back stored stays";
   EXPECT_TRUE(written_registers(fx) == std::vector<uint8_t>{RADIATOR_MODE}) << "nothing else is written";
 }
 
@@ -658,10 +688,10 @@ TEST(HeaterController, AModeWriteWhoseAcknowledgementWasLostIsFollowedByATargetT
   IoDevice *dev = make_radiator_in_programme(fx, HeatingMode::MANUAL, 17.0F);
   EXPECT_EQ(
       fx.controller.execute_heating_plan(
-          "ABC123", register_plan(DeviceRegister::OPERATING_MODE, static_cast<float>(HeatingMode::AUTO)), nullptr),
+          "ABC123", register_plan(DeviceRegister::OPERATING_MODE, static_cast<float>(HeatingMode::PROG)), nullptr),
       HeaterWriteStepResult::NOT_ACKNOWLEDGED);
   const size_t before = fx.radio.get_sent_data().size();
-  queue_read_reply(fx, RADIATOR_MODE, {static_cast<uint8_t>(HeatingMode::AUTO)});
+  queue_read_reply(fx, RADIATOR_MODE, {RADIATOR_PROGRAMME});
   queue_radiator_eco_period(fx);
   queue_register_write_and_read_back(fx, OVERRIDE_REGISTER, 0xD2, 0xD2);
 
@@ -701,17 +731,16 @@ TEST(HeaterController, AModeAndATargetInOneCallReadTheTemperatureInForceOnceAndT
   // it, so it is not sent twice.
   HeaterControllerFixture fx;
   make_radiator_in_programme(fx, HeatingMode::MANUAL, NAN);
-  const uint8_t auto_wire = static_cast<uint8_t>(HeatingMode::AUTO);
-  fx.queue_register_ack({0x0C, 0x61, 0x01, RADIATOR_MODE, auto_wire});
-  fx.queue_register_ack({0x0C, 0x60, 0x01, RADIATOR_MODE, auto_wire});
+  fx.queue_register_ack({0x0C, 0x61, 0x01, RADIATOR_MODE, RADIATOR_PROGRAMME});
+  fx.queue_register_ack({0x0C, 0x60, 0x01, RADIATOR_MODE, RADIATOR_PROGRAMME});
   queue_read_reply(fx, RADIATOR_IN_FORCE, {0xAF, 0x00});
-  queue_read_reply(fx, RADIATOR_MODE, {auto_wire});
+  queue_read_reply(fx, RADIATOR_MODE, {RADIATOR_PROGRAMME});
   queue_radiator_eco_period(fx);
   queue_register_write_and_read_back(fx, OVERRIDE_REGISTER, 0xD2, 0xD2);
 
   ASSERT_EQ(
       fx.controller.execute_heating_plan(
-          "ABC123", register_plan(DeviceRegister::OPERATING_MODE, static_cast<float>(HeatingMode::AUTO)), nullptr),
+          "ABC123", register_plan(DeviceRegister::OPERATING_MODE, static_cast<float>(HeatingMode::PROG)), nullptr),
       HeaterWriteStepResult::ACCEPTED);
   EXPECT_TRUE(set_target(fx, 21.0F).sent);
 
@@ -925,23 +954,24 @@ TEST(HeaterControllerRadiatorPeriod, ATargetInAComfortPeriodIsTheComfortSetpoint
                                   COMFORT_REGISTER, COMFORT_REGISTER, COMFORT_REGISTER}))
       << "the control read of the mode register and the second comfort read come before the write";
   EXPECT_FLOAT_EQ(test::number_read(*dev, DeviceReading::SETPOINT), 21.0F);
+  EXPECT_FLOAT_EQ(stored_in_force(*dev), 21.0F) << "the comfort read-back moves the temperature in force at once";
 }
 
-TEST(HeaterControllerRadiatorPeriod, ATargetInAutoWhereTheRadiatorHoldsItsComfortSetpointIsTheComfortSetpoint) {
-  // In AUTO the radiators of issues #228 and #222 hold the comfort setpoint and refuse the override: the registers
-  // read as a comfort period, so the comfort setpoint is written.
+TEST(HeaterControllerRadiatorPeriod, ATargetInAutoWritesTheComfortSetpointDirectlyWithoutPeriodReads) {
+  // In AUTO (0x00) the radiator displays COMFORT_SETPOINT (0x0103) on its screen, modulates 0x012A internally
+  // (e.g. -2 C autonomous setback), and ignores DEROGATED_SETPOINT (0x011D): a target writes COMFORT_SETPOINT directly.
   HeaterControllerFixture fx;
-  IoDevice *dev = make_radiator_in_programme(fx, HeatingMode::AUTO, 19.0F);
+  IoDevice *dev = make_radiator_in_programme(fx, HeatingMode::AUTO, 17.0F);
   queue_read_reply(fx, RADIATOR_MODE, {static_cast<uint8_t>(HeatingMode::AUTO)});
-  queue_radiator_comfort_period(fx, static_cast<uint8_t>(HeatingMode::AUTO));
-  queue_register_write_and_read_back(fx, COMFORT_REGISTER, 0xD2, 0xD2);
+  queue_register_write_and_read_back(fx, COMFORT_REGISTER, 0xE6, 0xE6);  // 23.0 C
 
-  const TargetOutcome outcome = set_target(fx, 21.0F);
+  const TargetOutcome outcome = set_target(fx, 23.0F);
 
   EXPECT_TRUE(outcome.sent);
   EXPECT_FALSE(outcome.plan.temporary_override);
+  EXPECT_EQ(sent_registers(fx), (std::vector<uint8_t>{RADIATOR_MODE, COMFORT_REGISTER, COMFORT_REGISTER}));
   EXPECT_EQ(written_registers(fx), std::vector<uint8_t>{COMFORT_REGISTER});
-  EXPECT_FLOAT_EQ(test::number_read(*dev, DeviceReading::SETPOINT), 21.0F);
+  EXPECT_FLOAT_EQ(test::number_read(*dev, DeviceReading::SETPOINT), 23.0F);
 }
 
 TEST(HeaterControllerRadiatorPeriod, AComfortPeriodWhoseComfortRegisterTheControlCannotSettleWritesNothing) {
@@ -1390,19 +1420,19 @@ TEST(HeaterControllerClimate, ARequestThatPlansNoWriteSendsNothingIsReportedNotS
 }
 
 TEST(HeaterControllerClimate, ATwoStepRequestPlansTheSecondStepOnlyWhenTheFirstIsOver) {
-  // Mode auto, then a target: the target reads what the heater runs after the mode's read-back stored what it holds.
+  // Preset Program, then a target: the target reads what the heater runs after the preset's read-back stored it.
   HeaterControllerFixture fx;
   make_radiator_in_programme(fx, HeatingMode::MANUAL, NAN);
-  const uint8_t auto_wire = static_cast<uint8_t>(HeatingMode::AUTO);
-  fx.queue_register_ack({0x0C, 0x61, 0x01, RADIATOR_MODE, auto_wire});
-  fx.queue_register_ack({0x0C, 0x60, 0x01, RADIATOR_MODE, auto_wire});
+  fx.queue_register_ack({0x0C, 0x61, 0x01, RADIATOR_MODE, RADIATOR_PROGRAMME});
+  fx.queue_register_ack({0x0C, 0x60, 0x01, RADIATOR_MODE, RADIATOR_PROGRAMME});
   queue_read_reply(fx, RADIATOR_IN_FORCE, {0xAF, 0x00});
-  queue_read_reply(fx, RADIATOR_MODE, {auto_wire});
+  queue_read_reply(fx, RADIATOR_MODE, {RADIATOR_PROGRAMME});
   queue_radiator_eco_period(fx);
   queue_register_write_and_read_back(fx, OVERRIDE_REGISTER, 0xD2, 0xD2);
 
-  const ClimateRun run = run_climate(fx, {{.kind = HeatingWriteKind::MODE, .hvac = HeatingHvacMode::AUTO},
-                                          {.kind = HeatingWriteKind::TARGET, .target_c = 21.0F}});
+  const ClimateRun run =
+      run_climate(fx, {{.kind = HeatingWriteKind::PRESET, .preset = HeatingPresetId::CUSTOM, .custom_name = "Program"},
+                       {.kind = HeatingWriteKind::TARGET, .target_c = 21.0F}});
 
   EXPECT_EQ(sent_registers(fx),
             (std::vector<uint8_t>{RADIATOR_MODE, RADIATOR_MODE, RADIATOR_IN_FORCE, RADIATOR_MODE, OVERRIDE_REGISTER,

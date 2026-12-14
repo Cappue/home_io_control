@@ -348,12 +348,16 @@ TEST(HeatingWritePlan, DeviceFactsSayTheProgrammeRunsWhenTheModeShowsAutoOnAHeat
   test::store_reading(dryer, DeviceReading::TEMPORARY_STATE, static_cast<int16_t>(HeatingTemporaryState::BOOST));
   EXPECT_FALSE(heating_device_facts(&dryer, true).programme_runs) << "a timed run is on top";
 
-  for (const HeatingMode mode : {HeatingMode::PROG, HeatingMode::AUTO}) {
+  IoDevice radiator_prog = heater_record(DeviceModel::NONE, static_cast<int16_t>(HeatingMode::PROG), 17.0F);
+  EXPECT_TRUE(heating_device_facts(&radiator_prog, true).programme_runs);
+  for (const HeatingMode mode : {HeatingMode::AUTO, HeatingMode::MANUAL}) {
     IoDevice radiator = heater_record(DeviceModel::NONE, static_cast<int16_t>(mode), 17.0F);
-    EXPECT_TRUE(heating_device_facts(&radiator, true).programme_runs) << static_cast<int>(mode);
+    EXPECT_FALSE(heating_device_facts(&radiator, true).programme_runs) << static_cast<int>(mode);
+    const HeatingWritePlan plan = plan_heating_write(programme_profile(DeviceModel::NONE), target_request(23.0F),
+                                                     heating_device_facts(&radiator, true));
+    EXPECT_FALSE(plan.temporary_override) << static_cast<int>(mode);
+    EXPECT_EQ(plan.register_fn, DeviceRegister::COMFORT_SETPOINT) << static_cast<int>(mode);
   }
-  IoDevice manual = heater_record(DeviceModel::NONE, static_cast<int16_t>(HeatingMode::MANUAL), 17.0F);
-  EXPECT_FALSE(heating_device_facts(&manual, true).programme_runs);
   EXPECT_FALSE(heating_device_facts(nullptr, true).programme_runs);
 }
 
@@ -443,6 +447,26 @@ TEST(HeatingPeriodFromRegisters, AMissingValueIsNoPeriod) {
   EXPECT_EQ(period_from_registers({.override_c = 0.0F, .in_force_c = 13.0F}), HeatingPeriod::UNKNOWN) << "no comfort";
   EXPECT_EQ(period_from_registers({.override_c = 15.0F}), HeatingPeriod::UNKNOWN)
       << "a running override alone is not enough: every read of the request must have been answered";
+}
+
+TEST(HeatingInForceFromReadBack, AComfortReadBackMovesTheTemperatureInForceWhileTheProgrammeRunsWithNoOpenWindow) {
+  const HeatingProfile &radiator = test::profile_of(DeviceType::ELECTRICAL_HEATER, 1);
+  IoDevice dev = heater_record(DeviceModel::NONE, static_cast<int16_t>(HeatingMode::PROG), 19.0F);
+
+  EXPECT_EQ(in_force_from_read_back(radiator, dev, DeviceRegister::COMFORT_SETPOINT, 21.5F),
+            std::optional<float>{21.5F});
+  EXPECT_EQ(in_force_from_read_back(radiator, dev, DeviceRegister::DEROGATED_SETPOINT, 18.0F),
+            std::optional<float>{18.0F})
+      << "an override's read-back carries it along as before";
+
+  test::store_reading(dev, DeviceReading::WINDOW_OPEN, 1.0F);
+  EXPECT_EQ(in_force_from_read_back(radiator, dev, DeviceRegister::COMFORT_SETPOINT, 21.5F), std::nullopt)
+      << "an open window may hold another temperature: the next poll shows it";
+
+  test::store_reading(dev, DeviceReading::WINDOW_OPEN, 0.0F);
+  test::store_reading(dev, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::MANUAL));
+  EXPECT_EQ(in_force_from_read_back(radiator, dev, DeviceRegister::COMFORT_SETPOINT, 21.5F), std::nullopt)
+      << "outside the programme no temperature in force is held";
 }
 
 TEST(HeatingWritePlan, DeviceFactsCarryWhetherTheProgrammeStateReadWasAnswered) {

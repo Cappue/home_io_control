@@ -50,6 +50,8 @@ inline constexpr OptionalKeyRow OPTIONAL_KEY_ROWS[] = {
     {.platform = "climate", .line = "weather_min_temperature: {name: \"Weather min temperature\"}", .needs_any = device_feature::WEATHER_DISPLAY},
     {.platform = "climate", .line = "weather_max_temperature: {name: \"Weather max temperature\"}", .needs_any = device_feature::WEATHER_DISPLAY},
     {.platform = "climate", .line = "remaining_time: {name: \"Remaining time\"}", .needs_any = device_feature::RUN_TIMERS},
+    {.platform = "climate", .line = "comfort_setpoint: {name: \"Comfort setpoint\"}", .needs_any = device_feature::PROGRAMME_SETPOINTS},
+    {.platform = "climate", .line = "derogated_setpoint: {name: \"Derogated setpoint\"}", .needs_any = device_feature::PROGRAMME_SETPOINTS},
     {.platform = "climate", .line = "heating_level: {name: \"Heating level\"}", .needs_any = device_feature::REPORTS_HEATING_LEVEL},
     {.platform = "climate", .line = "min_temperature: -40.0", .needs_any = device_feature::TEMPERATURE_RANGE},
     {.platform = "climate", .line = "max_temperature: 80.0", .needs_any = device_feature::TEMPERATURE_RANGE},

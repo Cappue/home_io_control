@@ -51,6 +51,10 @@ Scan Paired Devices and Discover & Pair print a ready-to-paste `climate:` block 
 - `energy` (Optional): A sensor with the energy the heater has used, in kWh, for the energy dashboard.
   Confirmed on a Sauter Tahual, Hekla and Alutu, experimental on other heaters. Accepted on a radiator,
   `io_model: towel_dryer` or `io_model: heater_with_light` only. See [Energy sensor](#energy-sensor).
+- `comfort_setpoint`, `derogated_setpoint` (Optional): Sensors for the permanent comfort setpoint and the
+  temporary program override, in °C. Experimental. Accepted on a radiator, `io_model: towel_dryer` or
+  `io_model: heater_with_light` only. See
+  [Comfort and derogated setpoint sensors](#comfort-and-derogated-setpoint-sensors).
 - `remaining_time` (Optional): A sensor with the minutes left of the boost or drying run in progress.
   Experimental, except on a Sauter Alutu. Accepted on `io_model: towel_dryer` only. See [Boost and drying times](#boost-and-drying-times).
 - `boost_duration`, `drying_duration` (Optional): Sensors with the duration set for the boost, and the
@@ -69,6 +73,10 @@ Scan Paired Devices and Discover & Pair print a ready-to-paste `climate:` block 
   `time_id:` on `home_io_control:`. Confirmed on a Thermor Allure 3 G, experimental on every other heater. Accepted on a
   radiator, `io_model: towel_dryer` and `io_model: heater_with_light`, and needs `time_id:` on the hub. See
   [Setting the clock of a heater](#setting-the-clock-of-a-heater).
+- `sub_node_id` (Optional): The 6-hex-digit radio address of the auxiliary sub-node of a radiator. The sub-node
+  pushes changes made at the heater's panel and by its sensors, and the hub accepts them only when this option
+  is set. Accepted on the heaters `sync_clock` accepts: a radiator, `io_model: towel_dryer` and
+  `io_model: heater_with_light`. See [Pushes from a radiator's sub-node](#pushes-from-a-radiators-sub-node).
 - `night_light` (Optional): A light entity for the heater's night light. Accepted on
   `io_model: heater_with_light` only. See [Heaters with a night light](#heaters-with-a-night-light).
 - `min_temperature`, `max_temperature` (Optional): The range a thermostat encodes its temperature
@@ -137,13 +145,14 @@ generated as for the other platforms.
 | Entity | Generated for | Notes |
 |---|---|---|
 | `Window` binary sensor (`device_class: window`) | `io_device_type: "electrical_heater"` with `io_subtype: 1`, without `io_model: towel_dryer` | The heater's own window sensor. Reported to work on an AGILIA IO and on a Sauter Hekla (issue #222) |
-| `Open Window Detection` switch | The same entries | Experimental, disabled by default. The setting is read on every poll, so a change made at the heater's panel or in the vendor app appears at the next poll (issue #222). A poll that misses the setting keeps the switch as it was. A change made with the switch shows a moment after the command, once the heater has accepted it and the hub has read the setting back |
+| `Open Window Detection` switch | The same entries | Experimental, enabled by default. The setting is read on every poll, so a change made at the heater's panel or in the vendor app appears at the next poll (issue #222). A poll that misses the setting keeps the switch as it was. A change made with the switch shows a moment after the command, once the heater has accepted it and the hub has read the setting back |
 | Night light | An entry with a `night_light:` block | See [Heaters with a night light](#heaters-with-a-night-light) |
 | `Heating level` text sensor | An entry with a `heating_level:` block, on a plain electrical heater or a towel dryer | See [Heating level sensor](#heating-level-sensor) |
 | Central heating mode binary sensor | An entry with a `central_heating_mode:` block | Experimental. See [Central-heating mode sensor](#central-heating-mode-sensor) |
 | `Occupancy detection` switch, `Occupancy` binary sensor | An entry with an `occupancy_detection:` or `occupancy:` block | See [Occupancy detection](#occupancy-detection) and [Presence sensor of a towel dryer](#presence-sensor-of-a-towel-dryer) |
 | Humidity, room temperature and light level sensors | An entry with a `humidity:`, `room_temperature:` or `light_level:` block | Experimental. See [Room sensors of a towel dryer](#room-sensors-of-a-towel-dryer) |
 | Energy sensor | An entry with an `energy:` block | See [Energy sensor](#energy-sensor) |
+| Comfort setpoint and derogated setpoint sensors | An entry with a `comfort_setpoint:` or `derogated_setpoint:` block | Experimental. Accepted on a radiator, `io_model: towel_dryer` and `io_model: heater_with_light`. See [Comfort and derogated setpoint sensors](#comfort-and-derogated-setpoint-sensors) |
 | Remaining time, boost duration and drying duration sensors | An entry with a `remaining_time:`, `boost_duration:` or `drying_duration:` block | Experimental. See [Boost and drying times](#boost-and-drying-times) |
 | Boost duration and drying duration numbers | An entry with a `boost_duration_setting:` or `drying_duration_setting:` block | Confirmed on an Atlantic ADELIS 2 M, experimental on every other towel dryer. See [Setting the durations](#setting-the-durations) |
 | (none: the clock is set in the background) | An entry with `sync_clock: true` | Confirmed on a Thermor Allure 3 G, experimental on every other heater. The hub reads and, when it is off, sets the heater's clock. See [Setting the clock of a heater](#setting-the-clock-of-a-heater) |
@@ -151,6 +160,64 @@ generated as for the other platforms.
 
 A towel dryer has no window function, so it gets neither window entity. A heater declared without
 `io_device_type` gets none either, because nothing in the YAML says what it is.
+
+## Pushes from a radiator's sub-node
+
+Some radiators have an auxiliary radio sub-node: Luminous Atlantic, Thermor and Sauter radiators do. It
+pushes changes made at the heater's panel and by its sensors to the hub, as addressed 2W `CMD_WRITE_PRIVATE`
+(`0x20`) frames, and expects an immediate `0x21` acknowledgement. Declare its address with `sub_node_id:`:
+
+```yaml
+climate:
+  - platform: home_io_control
+    name: "Office radiator"
+    io_device_id: "A1B2C3"
+    io_device_type: "electrical_heater"
+    io_subtype: 1
+    sub_node_id: "BD684B"
+```
+
+- Without `sub_node_id:`, no push is accepted for that heater.
+- The address must differ from the entry's `io_device_id`. The whole-YAML check also rejects an address
+  equal to the hub's `node_id`, a `oneway_controllers` identity, any declared `io_device_id`, any
+  `linked_remotes` entry, or another heater's `sub_node_id:`.
+- `000000` and `FFFFFF` pass the YAML check, but the hub ignores them at boot and logs
+  "Ignoring invalid or colliding push sub_node_id ... for device ...".
+- To find the address, leave `sub_node_id:` out and press a button on the heater's panel. The hub then logs a
+  warning such as `rx issue=unhandled_cmd cmd=WRITE_PRIVATE(0x20) src=<address> dst=<hub node_id>`. The `src`
+  is the sub-node.
+
+### What the hub does with a push
+
+- **Telemetry registers.** Four registers are applied from a push, without AES authentication: occupancy
+  `0x0110`, open-window sensor `0x010E`, night-light on or off `0x0144` and night-light brightness `0x0142`.
+  Each one is applied only when the heater declares the matching feature (`OCCUPANCY`,
+  `WINDOW_COMPANIONS`, `NIGHT_LIGHT`) and the payload has the exact length.
+- **Acknowledgement.** The hub answers an applied push with a `0x21` ACK on the channel the push arrived on.
+  If that is not one of the three IO-Homecontrol channels, it answers on channel 2. The ACK is skipped while
+  the radio is busy or failed.
+- **Other registers.** Mode `0x0100`, setpoint `0x0103`, override `0x011D` and every other register are never
+  applied from a push and get no ACK. They are set only by the AES-128 authenticated exchanges
+  ([ADR 0022](../adr/0022-unauthenticated-status-frames-are-never-applied.md)). The four telemetry registers
+  are the only bounded exception.
+- **Verify read.** A push, applied or not, arms one authenticated read of the heater 5 s later
+  (`HEATER_PUSH_VERIFY_POLL_DELAY_MS`), within the limits below. So a change made at the panel shows in about
+  5 s, and an unauthenticated value is read again within 5 s. The first push of a burst arms the read; later
+  pushes do not move it back.
+- **Limits against floods of pushes.** They bound what a stream of pushes, spoofed or not, can trigger:
+  - at most 4 ACKs per sub-node per 2 s, and at most 12 ACKs across all sub-nodes per 60 s;
+  - at most one verify read per heater per 5 s burst, and at most 6 verify reads per 60 s across all heaters.
+  A telemetry push over these limits is still applied: only its ACK or its extra read is skipped. Once the
+  shared read budget is spent, its value stands until the heater's next regular poll.
+
+The hub logs an applied push at INFO, `Device <id>: push <register>=<value> from <sub-node> (ack=YES|NO)`. A
+push that is not applied is logged at DEBUG, `Device <id>: local panel push reg=0x01xx from <sub-node> (not
+applied); authenticated poll armed`, or `… authenticated poll already pending or over budget` when it arms no
+new read.
+
+A push from a declared `sub_node_id:` is handled as this section describes, before anything else looks at it. The
+read hint of [ADR 0151](../adr/0151-a-devices-unsolicited-write-to-the-hub-is-a-hint-for-a-read.md), an immediate
+read with no acknowledgement, applies to the other devices that write to the hub's node id.
 
 ## Polling and read-back
 
@@ -178,8 +245,8 @@ at a later poll:
 
 | Heater kind | One poll reads | The first poll also reads |
 |---|---|---|
-| Radiator with a setpoint | Five registers: room temperature, setpoint, mode, regulator state, window sensor. While its program runs, also the temperature in force. Then the open-window-detection setting, and with `io_model: heater_with_light` the light's state and brightness; a read of these that gets no answer leaves the entity as it was and is asked again at the next poll. With an `occupancy_detection:`, `occupancy:` or `energy:` block, one more register each, read after these on the same terms. With `sync_clock: true`, at most once an hour, the clock register (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)) | The maximum setpoint, and for the declaration check the model name and the towel dryer's mode register |
-| Towel dryer | Five registers: room temperature, setpoint, mode, temporary state, working rate. While its program runs with no boost or drying, also the temperature in force. Then one status read, which names the level the dryer applies, in every mode and whether or not a `heating_level:` sensor is configured. With a `central_heating_mode:`, `occupancy:`, `energy:`, `boost_duration:` or `drying_duration:` sensor, or a `boost_duration_setting:` or `drying_duration_setting:` number, one more register each (the sensor and the number of one duration share it), or a `weather_min_temperature:`, `weather_max_temperature:` or `weather_condition:` entity, one more register each, and with any of `humidity:`, `room_temperature:` and `light_level:` one register for all three, read before the status read; with `remaining_time:`, one more register while a boost or drying run is on. With `sync_clock: true`, at most once an hour, the clock register (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)) | The maximum setpoint and the model name |
+| Radiator with a setpoint | Five registers: room temperature, setpoint, mode, regulator state, window sensor. While its program runs, also the temperature in force. Then the open-window-detection setting, and with `io_model: heater_with_light` the light's state and brightness; a read of these that gets no answer leaves the entity as it was and is asked again at the next poll. With an `occupancy_detection:`, `occupancy:` or `energy:` block, one more register each, read after these on the same terms; with `derogated_setpoint:`, one more register while the program runs; `comfort_setpoint:` adds no read, as it reuses the setpoint already read. With `sync_clock: true`, at most once an hour, the clock register (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)) | The maximum setpoint, and for the declaration check the model name and the towel dryer's mode register |
+| Towel dryer | Five registers: room temperature, setpoint, mode, temporary state, working rate. While its program runs with no boost or drying, also the temperature in force. Then one status read, which names the level the dryer applies, in every mode and whether or not a `heating_level:` sensor is configured. With a `central_heating_mode:`, `occupancy:`, `energy:`, `boost_duration:` or `drying_duration:` sensor, or a `boost_duration_setting:` or `drying_duration_setting:` number, one more register each (the sensor and the number of one duration share it), or a `weather_min_temperature:`, `weather_max_temperature:` or `weather_condition:` entity, one more register each, and with any of `humidity:`, `room_temperature:` and `light_level:` one register for all three, read before the status read; with `remaining_time:`, one more register while a boost or drying run is on; with `derogated_setpoint:`, one more register while the program runs with no boost or drying; `comfort_setpoint:` adds no read, as it reuses the setpoint already read. With `sync_clock: true`, at most once an hour, the clock register (see [Setting the clock of a heater](#setting-the-clock-of-a-heater)) | The maximum setpoint and the model name |
 | Plain electrical heater | One status read | |
 | Pilot-wire interface | Nothing: the hub sends it commands only, and `status_poll_interval` has no effect | |
 | Thermostat, heat pump | One status read | |
@@ -505,6 +572,42 @@ climate:
 > ([issue #263](https://github.com/laberning/home_io_control/issues/263)). A vendor app
 > may show a different total than the heater's own counter. Please compare yours and report the result.
 
+## Comfort and derogated setpoint sensors
+
+While a heater's weekly program runs (`PROG`), the climate card's target shows the temperature in force
+(`0x012A` on a radiator, `0x0137` on a towel dryer). Two optional sensors expose the permanent comfort
+setpoint and the temporary override alongside it.
+
+```yaml
+climate:
+  - platform: home_io_control
+    name: "Living room radiator"
+    io_device_id: "65F57F"
+    io_device_type: "electrical_heater"
+    io_subtype: 1
+    comfort_setpoint:
+      name: "Living room comfort setpoint"
+    derogated_setpoint:
+      name: "Living room derogated setpoint"
+```
+
+- **`comfort_setpoint:`** shows the permanent comfort temperature (register `0x0103`, in °C with one decimal,
+  device class `temperature`, state class `measurement`). It derives from the setpoint that every poll,
+  write read-back and `read_programme` call already reads, so it adds no radio exchange.
+- **`derogated_setpoint:`** shows the temporary override register (`0x011D`, same unit and classes): `0.0 °C`
+  while no override runs, or the active override temperature. The hub polls the register only while the weekly
+  program runs (with no boost or drying on top on a towel dryer), costing one extra read per poll there and
+  zero reads in `heat`, `off`, `Auto`, boost or drying. Once the heater leaves its program, the stored reading
+  is cleared. A mode or preset change that starts the program reads the register once at once, so the sensor has a
+  value without waiting for the next poll.
+- Both blocks take every [sensor](https://esphome.io/components/sensor/) option. They are accepted on a
+  radiator (`io_subtype: 1` with no `io_model`), on `io_model: towel_dryer` and on
+  `io_model: heater_with_light`, and rejected on every other device and on an entry without `io_device_type`.
+
+> [!NOTE]
+> Experimental. Both sensors read registers the hub already reads at every poll (`0x0103`) or after a
+> write (`0x011D`), but they have not run on a heater yet. Please report what yours show.
+
 ## Boost and drying times
 
 A boost or a drying run started on a towel dryer's panel lasts the time set there (a boost up to an hour, a drying
@@ -825,6 +928,166 @@ climate:
 The [`heating_control`](actions.md#heating_control) hub action writes or reads one register of a
 heater with a setpoint (`io_subtype: 1`), for what the card does not offer, such as a temporary
 override of the program. Its functions and their values are listed there.
+
+### Writing an Atlantic Divali's programme and eco setback
+
+Both functions are experimental. Each one writes, reads the register back and reports the result in
+`verified`. The eco setback is confirmed on an Atlantic Divali H: 2.0, 2.5 and then 2.0 were each written,
+read back (`verified: true`) and shown on the radiator's display. The programme is not written as a whole
+register: a Divali H refuses a write of a whole programme register (`0x0133`, 14 bytes) with
+`0x80 COMMAND_REJECTED` in its PROG, BASIC and external pilot modes, and refuses a day's record written alone to its own register in the same way. It
+accepts a day's 7-byte record written to `0x011E`, and keeps it in the day's own register. Field checks of
+this write on one Divali H showed Thursday, Friday and Monday each written and read back. `set_programme_day`
+in this form then wrote and read back Thursday on that radiator. One caution stays open: on that radiator,
+Monday's record was once found empty with no known cause, and a field trial is checking whether a write through
+`0x011E` can affect another day.
+
+`set_eco_setback` sets how far below the comfort setpoint an eco period heats (register `0x0104`). It is
+the "Abaissement T° ECO" of an Atlantic Divali's display, shown there as −2.0 to −9.0. Give the amount as a
+positive number of kelvin, from `2.0` to `9.0` in steps of `0.5`. It is offered on every heater that uses
+the private register protocol; the range and the step are the Divali's.
+
+`set_programme_day` writes one day of an Atlantic Divali radiator's weekly programme (registers `0x0131`
+to `0x0134`). The value is a day, then 0 to 3 comfort periods:
+
+- The day is `mon`, `tue`, `wed`, `thu`, `fri`, `sat` or `sun`, in any case.
+- A period reads `HH:MM-HH:MM`. Separate periods with spaces or commas. A day with no period (`sat`
+  alone) leaves that day without a comfort period.
+- Times are on the hour or the half hour, from `00:00` to `24:00`. `24:00` is allowed as an end only.
+- A period must end after it starts. Periods may come in any order.
+- Periods must not overlap or touch. Write `07:00-09:00`, not `07:00-08:00 08:00-09:00`.
+
+Before writing, the hub reads the heater's model name (register `0x0119`) and writes only to a model whose
+name starts with `Divali`. It then reads the day through register `0x011E`, with the day as a one-byte
+parameter: `0C 60 01 1E <day>`, where `<day>` is `00` for Monday to `06` for Sunday. The radiator answers with
+that day's 7-byte record. The answer must be exactly 7 bytes and must start with the day asked; otherwise
+nothing is written. The action does not read registers `0x0131` to `0x0134`.
+
+The hub sends the day's 7-byte record, `<day> <start1> <end1> <start2> <end2> <start3> <end3>`, to register
+`0x011E` (`0C 61 01 1E` and the record). No other byte is written: not the header of `0x0131`, not the other day
+of the register, and not the trailing bytes of `0x0134`. The radiator keeps the record in the day's own register,
+by the day byte it starts with. Writing a day does not change the operating mode: the radiator follows the
+programme in its PROG mode (`set_operating_mode` with `prog`). A week takes seven calls, one per day.
+
+After the write, the hub reads the day again through `0x011E` with the same `0C 60 01 1E <day>` read. `success`
+and `verified` are `true` only when that answer equals the record written. A write that is not acknowledged, or
+whose read-back is silent or does not hold the record, is sent again, three writes at most. A write the radiator
+refuses with an error reply is not sent again; the message names the result code. A success after a retry says so (`after 2 writes`).
+
+The result `message` reads, for example:
+
+- `heating eco_setback 2.5 written and read back`
+- `programme thu 07:00-08:00 written and read back: [03 0E 10 00 00 00 00]`, the day's record as the radiator
+  reads it back
+- `the read-back shows 2.0 instead of 2.5 (3 writes)`
+- `the read-back of 0x011E shows [03 00 00 00 00 00 00] instead of the record [03 0E 10 00 00 00 00] (3 writes)`
+- `the programme write was acknowledged but its read-back got no answer`
+- `device did not acknowledge the programme write (3 writes)`
+- `the device refused the programme write (result 0x80 COMMAND_REJECTED)`
+
+The read before the write fails without writing anything, with one of these messages, for example for `thu`:
+
+- `the programme read for thu holds 6 bytes instead of 7: not the Divali layout; nothing was written`
+- `the programme read for thu answers another day's record: not the Divali layout; nothing was written`
+
+A failure gives the last reason and the number of writes.
+
+Refused before anything is sent:
+
+- `setback must be between 2.0 and 9.0 in steps of 0.5`
+- `setback must be a number in degrees Celsius`
+- `the value must start with a day: mon, tue, wed, thu, fri, sat or sun`
+- `a comfort period must read HH:MM-HH:MM`
+- `a time must be on the hour or the half hour, from 00:00 to 24:00`
+- `a comfort period must end after it starts`
+- `a day holds at most 3 comfort periods`
+- `comfort periods must not overlap or touch; write touching periods as one`
+- `a towel dryer keeps its programme in another layout; nothing was written`
+- `device is commanded with heating levels, not private registers`
+
+Refused after the read of the model name, with nothing written:
+
+- `the programme layout is known on an Atlantic Divali only, and the device reports model "<name>"; nothing was written`
+
+```yaml
+action: esphome.hioc_heltec_v2_heating_control
+data:
+  device_id: "FEEB22"
+  function: set_programme_day
+  value: "thu 06:30-08:00 17:00-22:30"
+```
+
+```yaml
+action: esphome.hioc_heltec_v2_heating_control
+data:
+  device_id: "FEEB22"
+  function: set_eco_setback
+  value: "3.5"
+```
+
+The evidence for both writes is in
+[ADR 0170](../adr/0170-a-divalis-programme-and-eco-setback-are-written-and-read-back.md), [ADR 0171](../adr/0171-a-divalis-programme-day-is-written-through-register-0x011e.md) and [ADR 0172](../adr/0172-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md).
+
+### Reading an Atlantic Divali's programme
+
+`read_programme` reads an Atlantic Divali radiator's whole weekly programme, its eco setback and its comfort
+setpoint. It is experimental and writes nothing: `verified` is always `false`. The value is ignored, and the
+function name is matched in any case, ignoring surrounding spaces. The action sends ten reads, one exchange
+each, in this order:
+
+1. The model name, register `0x0119`.
+2. Monday to Sunday, through register `0x011E`. Each day is named in its read, `0C 60 01 1E <day>`, with `<day>`
+   `00` for Monday to `06` for Sunday. This is the read that `set_programme_day` makes of a day before it
+   writes it. Each answer must be that day's 7-byte record.
+3. The eco setback, register `0x0104`.
+4. The comfort setpoint, register `0x0103`.
+
+It stops at the first read that fails, and then reports no programme at all. Before anything is sent, it refuses:
+
+- `device is not a climate device`
+- `device is commanded with heating levels, not private registers`
+- `a towel dryer keeps its programme in another layout; nothing was read`
+
+After the read of the model name, it refuses a device that is not an Atlantic Divali, with nothing read further:
+
+- `device did not answer the read of its model name; nothing was read`
+- `the programme layout is known on an Atlantic Divali only, and the device reports model "<name>"; nothing was read`
+
+During the reads, a failure ends the action with one of these messages:
+
+- `device did not answer the read of <day>'s programme`, with `<day>` from `mon` to `sun`
+- `the programme read for <day> holds N bytes instead of 7: not the Divali layout`
+- `the programme read for <day> answers another day's record: not the Divali layout`
+- `the read of eco_setback got no value`
+- `the read of comfort_setpoint got no value`
+
+`success` is `true` only when all ten reads succeeded. The result `message` then reads, for example:
+
+- `programme read: mon 06:30-08:00; tue; wed; thu; fri; sat; sun 10:00-11:00; eco_setback 3.0; comfort_setpoint 20.0`
+
+On success, the result event also carries a `programme` field. It is one JSON object, as a string. Each day, `mon`
+to `sun`, holds that day's comfort periods as `"HH:MM-HH:MM"` strings, in the order the record holds them. A day with
+no period has an empty array, and unused periods are left out. The periods are reported as the radiator holds them;
+they are not checked. The object then holds `eco_setback` in kelvin and `comfort_setpoint` in degrees Celsius, each
+a number with one decimal:
+
+```json
+{"mon":["06:30-08:00"],"tue":[],"wed":[],"thu":[],"fri":[],"sat":[],"sun":["10:00-11:00"],"eco_setback":3.0,"comfort_setpoint":20.0}
+```
+
+In Home Assistant, the `from_json` filter parses the field. For example,
+`{{ trigger.event.data.programme | from_json }}` in a template.
+
+```yaml
+action: esphome.hioc_heltec_v2_heating_control
+data:
+  device_id: "FEEB22"
+  function: read_programme
+  value: ""
+```
+
+The reasoning is in [ADR 0173](../adr/0173-a-divalis-programme-is-read-as-a-whole-and-reported-as-json.md). This
+read has not yet been run on hardware.
 
 ## See also
 

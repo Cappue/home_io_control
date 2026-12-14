@@ -115,6 +115,19 @@ TEST(HubEventFields, ActionResultCarriesAProbeAndItsReply) {
   EXPECT_EQ(data.at("response_hex"), "AABB");
 }
 
+TEST(HubEventFields, ActionResultCarriesAProgrammeReadOnlyWhenThereIsOne) {
+  ManagementActionResult result = make_management_result("heating_control", "ABC123");
+  result.success = true;
+  result.programme = R"({"mon":[],"eco_setback":3.5})";
+
+  const auto data = detail::build_action_result_data(result);
+
+  EXPECT_EQ(data.at("programme"), R"({"mon":[],"eco_setback":3.5})");
+  EXPECT_EQ(detail::build_action_result_data(make_management_result("heating_control", "ABC123")).count("programme"),
+            0u)
+      << "an absent key means no programme was read";
+}
+
 TEST(HubEventFields, ActionResultLeavesOutTheIndexOfAProbeWithoutOne) {
   ManagementActionResult result = make_management_result("probe_sweep", "ABC123");
   result.probe_name = "status_mp_fp";

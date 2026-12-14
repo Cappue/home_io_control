@@ -293,7 +293,8 @@ constexpr DeviceTypeInfo DEVICE_TYPE_TABLE[] = {
     {DeviceType::ELECTRICAL_HEATER, 0, DeviceModel::PILOT_WIRE_INTERFACE, "pilot_wire_interface", CAP_CLIMATE,
      SELECTABLE_PLATFORM, device_feature::NO_STATUS_READ},
     {DeviceType::ELECTRICAL_HEATER, 1, NO_MODEL, "with adjustable setpoint", CAP_CLIMATE, SUBTYPE_PLATFORM,
-     WINDOW_COMPANIONS | device_feature::OCCUPANCY | device_feature::ENERGY_METER | device_feature::HEATER_CLOCK},
+     WINDOW_COMPANIONS | device_feature::OCCUPANCY | device_feature::ENERGY_METER | device_feature::HEATER_CLOCK |
+         device_feature::PROGRAMME_SETPOINTS},
     // A towel dryer reports the same 52/1 as the AGILIA radiator (two Atlantic Adelis units in issue
     // #202), so it is a model row: the YAML declares it (`io_model: towel_dryer`). It has no window
     // sensor and no open-window detection, and its own heating profile (device_heating_profiles.cpp).
@@ -306,14 +307,14 @@ constexpr DeviceTypeInfo DEVICE_TYPE_TABLE[] = {
     {DeviceType::ELECTRICAL_HEATER, 1, DeviceModel::TOWEL_DRYER, "towel_dryer", CAP_CLIMATE, SUBTYPE_PLATFORM,
      device_feature::CENTRAL_HEATING_MODE | device_feature::ENERGY_METER | device_feature::RUN_TIMERS |
          device_feature::REPORTS_HEATING_LEVEL | device_feature::ROOM_OCCUPANCY | device_feature::ROOM_SENSORS |
-         device_feature::WEATHER_DISPLAY | device_feature::HEATER_CLOCK},
+         device_feature::WEATHER_DISPLAY | device_feature::HEATER_CLOCK | device_feature::PROGRAMME_SETPOINTS},
     // A heater with a night light (a Sauter Hekla, issue #222) reports the same 52/1 as well: everything the
     // radiator has (its heating profile), plus the light's registers, which the NIGHT_LIGHT capability adds to the
     // poll.
     {DeviceType::ELECTRICAL_HEATER, 1, DeviceModel::HEATER_WITH_LIGHT, "heater_with_light", CAP_CLIMATE,
      SUBTYPE_PLATFORM,
      WINDOW_COMPANIONS | device_feature::NIGHT_LIGHT | device_feature::OCCUPANCY | device_feature::ENERGY_METER |
-         device_feature::HEATER_CLOCK},
+         device_feature::HEATER_CLOCK | device_feature::PROGRAMME_SETPOINTS},
 
     {DeviceType::HEAT_RECOVERY_VENTILATION, 0, NO_MODEL, "heat_recovery_ventilation", CAP_NONE, 0, NO_FEATURES},
 

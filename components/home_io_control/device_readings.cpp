@@ -36,6 +36,9 @@ template<class... Fs> struct Overloaded : Fs... {
 constexpr DeviceRegister RUN_REMAINING_REGISTERS[] = {DeviceRegister::BOOST_REMAINING,
                                                       DeviceRegister::DRYING_REMAINING};
 
+/// The comfort-setpoint register, which the opt-in comfort_setpoint reading derives from (already polled EVERY_POLL).
+constexpr DeviceRegister COMFORT_SETPOINT_REGISTERS[] = {DeviceRegister::COMFORT_SETPOINT};
+
 /// The second byte of a towel dryer's boost or drying duration register: the maximum the dryer reports with the
 /// duration, one byte. A write sends it back after the new duration.
 constexpr RegisterPart DURATION_LIMIT_PART{
@@ -68,6 +71,7 @@ constexpr uint16_t STATUS_FIELD_MASK = 0x3;
 constexpr uint8_t STATUS_FIELD_ON = 1;
 
 std::optional<float> remaining_time_of_active_run(const IoDevice &dev);
+std::optional<float> comfort_setpoint_of(const IoDevice &dev);
 std::optional<float> battery_low_of(const IoDevice &dev);
 const char *battery_state_value_name(uint8_t value);
 const char *boiler_heating_mode_name(uint8_t value);
@@ -125,6 +129,11 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .reading = DeviceReading::OCCUPANCY,
      .poll = ReadingPoll::WHEN_ASKED,
      .feature = DeviceFeature::OCCUPANCY},
+    {.name = "derogated_setpoint",
+     .source = RegisterSource{.fn = DeviceRegister::DEROGATED_SETPOINT, .only_while_programme_active = true},
+     .reading = DeviceReading::DEROGATED_SETPOINT,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::PROGRAMME_SETPOINTS},
     {.name = "central_heating_mode",
      .source = RegisterSource{.fn = DeviceRegister::CENTRAL_HEATING_MODE},
      .reading = DeviceReading::CENTRAL_HEATING_MODE,
@@ -271,6 +280,11 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .reading = DeviceReading::REMAINING_TIME,
      .poll = ReadingPoll::WHEN_ASKED,
      .feature = DeviceFeature::RUN_TIMERS},
+    {.name = "comfort_setpoint",
+     .source = DerivedSource{.value = comfort_setpoint_of, .polls = COMFORT_SETPOINT_REGISTERS},
+     .reading = DeviceReading::COMFORT_SETPOINT,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::PROGRAMME_SETPOINTS},
     {.name = "room_temperature",
      .source = RegisterSource{.fn = DeviceRegister::ROOM_TEMPERATURE},
      .reading = DeviceReading::ROOM_TEMPERATURE,
@@ -328,8 +342,7 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .reading = DeviceReading::MAX_SETPOINT,
      .poll = ReadingPoll::ONCE_AFTER_BOOT,
      .card = CardUse::TARGET_TEMPERATURE},
-    // The temperatures in force are read by the programme rule (only while the programme runs), and the derogated
-    // setpoint by a write's read-back.
+    // The temperatures in force are read by the programme rule (only while the programme runs).
     {.name = "towel_temperature_in_force",
      .source = RegisterSource{.fn = DeviceRegister::TOWEL_TEMPERATURE_IN_FORCE},
      .reading = DeviceReading::TOWEL_TEMPERATURE_IN_FORCE,
@@ -337,10 +350,6 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
     {.name = "temperature_in_force",
      .source = RegisterSource{.fn = DeviceRegister::TEMPERATURE_IN_FORCE},
      .reading = DeviceReading::TEMPERATURE_IN_FORCE,
-     .poll = ReadingPoll::NOT_POLLED},
-    {.name = "derogated_setpoint",
-     .source = RegisterSource{.fn = DeviceRegister::DEROGATED_SETPOINT},
-     .reading = DeviceReading::DEROGATED_SETPOINT,
      .poll = ReadingPoll::NOT_POLLED},
     // The status read answers these two.
     {.name = "heating_level",
@@ -1024,6 +1033,8 @@ std::optional<float> remaining_time_of_active_run(const IoDevice &dev) {
   }
   return 0.0F;
 }
+
+std::optional<float> comfort_setpoint_of(const IoDevice &dev) { return reading_value(dev, DeviceReading::SETPOINT); }
 
 /// @brief The name of each stored value of the battery state; NOT_REPORTED is never stored (the reading is absent).
 const char *battery_state_value_name(uint8_t value) {
@@ -1883,7 +1894,14 @@ void mark_register_reading_absent(IoDevice &dev, DeviceRegister fn) {
 bool heating_register_due(DeviceRegister fn, const IoDevice &dev) {
   const DeviceReadingRow *row = find_register_reading(fn);
   const auto *source = row != nullptr ? std::get_if<RegisterSource>(&row->source) : nullptr;
-  if (source == nullptr || !source->only_while)
+  if (source == nullptr)
+    return true;
+  if (source->only_while_programme_active) {
+    const HeatingProfile *profile = find_heating_profile(dev);
+    if (profile == nullptr || !programme_period_active(*profile, dev))
+      return false;
+  }
+  if (!source->only_while)
     return true;
   return std::cmp_equal(register_wire(dev, source->only_while->fn), source->only_while->value);
 }

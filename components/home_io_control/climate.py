@@ -28,11 +28,14 @@ from esphome.const import (
 )
 
 from . import home_io_control_ns
-from .hub_names import CONF_SYNC_CLOCK
-from .hub_validators import INSTANT_LIGHT_TRANSITION, inherit_device_into_nested
+from .hub_names import CONF_SUB_NODE_ID, CONF_SYNC_CLOCK
+from .hub_validators import INSTANT_LIGHT_TRANSITION, inherit_device_into_nested, validate_device_id
 from .platform_common import (
     CLIMATE_PLATFORM,
+    CONF_HOME_IO_CONTROL_ID,
+    CONF_IO_DEVICE_ID,
     create_companion_sensors,
+    declared_has_feature,
     inject_companion_sensor_ids,
     inject_reading_companion_ids,
     nested_companion_keys,
@@ -45,8 +48,6 @@ from .platform_common import (
     validate_register_poll_interval,
     warn_if_experimental_kind,
     wire_device_binding,
-    CONF_HOME_IO_CONTROL_ID,
-    CONF_IO_DEVICE_ID,
 )
 
 DEPENDENCIES = ["home_io_control"]
@@ -59,6 +60,22 @@ IOHomeHeaterNightLight = home_io_control_ns.class_(
 CONF_NIGHT_LIGHT = "night_light"
 
 
+def _validate_sub_node_id(config):
+    """Accept `sub_node_id:` only on a register-protocol heater, and never equal to its own `io_device_id`."""
+    if CONF_SUB_NODE_ID not in config:
+        return config
+    if not declared_has_feature(config, "HEATER_CLOCK"):
+        raise cv.Invalid(
+            "sub_node_id applies to register-protocol heaters only: set io_device_type: electrical_heater "
+            "and io_subtype: 1",
+            path=[CONF_SUB_NODE_ID],
+        )
+    if config[CONF_SUB_NODE_ID] == config.get(CONF_IO_DEVICE_ID):
+        raise cv.Invalid(
+            f"sub_node_id ({config[CONF_SUB_NODE_ID]}) must differ from io_device_id",
+            path=[CONF_SUB_NODE_ID],
+        )
+    return config
 def _inject_companion_ids(config):
     """Declare the heater companion IDs during validation (ESPHome 2026.x StaticVector sizing): the reading
     companions of the declared kind (the window sensor and its detection switch, where it has WINDOW_COMPANIONS) and
@@ -110,6 +127,7 @@ CONFIG_SCHEMA = cv.All(
     .extend(platform_schema_extension())
     .extend(
         {
+            cv.Optional(CONF_SUB_NODE_ID): validate_device_id,
             cv.Optional(CONF_MIN_TEMPERATURE): cv.temperature,
             cv.Optional(CONF_MAX_TEMPERATURE): cv.temperature,
             # Confirmed on a Thermor Allure 3 G, experimental elsewhere: the hub sets the heater's clock from the `time:` entry its `time_id:` names (ADR 0144).
@@ -137,6 +155,7 @@ CONFIG_SCHEMA = cv.All(
     validate_device_model,
     functools.partial(validate_optional_keys, platform=CLIMATE_PLATFORM),
     _validate_temperature_range,
+    _validate_sub_node_id,
     warn_if_experimental_kind,
     _inject_companion_ids,
 )
@@ -146,6 +165,9 @@ async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await climate.register_climate(var, config)
+
+    if CONF_SUB_NODE_ID in config:
+        cg.add(var.set_push_sub_node_id(config[CONF_SUB_NODE_ID]))
 
     parent = await cg.get_variable(config[CONF_HOME_IO_CONTROL_ID])
     await wire_device_binding(var, parent, config)

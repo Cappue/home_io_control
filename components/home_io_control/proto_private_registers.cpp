@@ -21,6 +21,13 @@ size_t encode_private_register_read(uint8_t reg_hi, uint8_t reg_lo, uint8_t out[
   return PRIVATE_REGISTER_HEADER_SIZE;
 }
 
+size_t encode_private_register_read(uint8_t reg_hi, uint8_t reg_lo, uint8_t parameter,
+                                    uint8_t out[PRIVATE_REGISTER_PAYLOAD_MAX_SIZE]) {
+  write_private_register_header(PRIVATE_REGISTER_DIRECTION_GET, reg_hi, reg_lo, out);
+  out[PRIVATE_REGISTER_HEADER_SIZE] = parameter;
+  return PRIVATE_REGISTER_HEADER_SIZE + 1;
+}
+
 bool private_reply_echoes_register(const IoFrame &reply, uint8_t reg_hi, uint8_t reg_lo) {
   if (reply.cmd != CMD_WRITE_PRIVATE_ACK || reply.data_len < PRIVATE_REGISTER_VALUE_OFFSET)
     return false;
