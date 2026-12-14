@@ -247,9 +247,10 @@ void HeaterController::show_temperature_in_force_after_write_(const std::string 
   // programme starts: read it now instead of at the post-write poll. The exchange blocks: look the record up again.
   dev = this->registry_.get(device_id);
   const DeviceRegister override_fn = profile->programme_period->derogation_fn;
-  if (dev != nullptr && programme_period_active(*profile, *dev) && register_reading_wanted(*dev, override_fn))
+  if (dev != nullptr && programme_period_active(*profile, *dev) && register_reading_wanted(*dev, override_fn)) {
     this->read_and_store_heating_register_(device_id, override_fn, nullptr, EXCHANGE_RETRY_COUNT,
                                            /*follow_override=*/false);
+  }
 }
 
 bool HeaterController::read_programme_state(const std::string &device_id, ProgrammeRegisterReads *registers) {
