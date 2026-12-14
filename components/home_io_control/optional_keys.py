@@ -185,6 +185,10 @@ GENERAL_KEYS = {
     "low_power": "tells the hub a device sleeps; any device may",
     "system_key": "a key this one device keeps of its own; any device may",
     "central_heating_mode_switch": "a removed key, refused by its own message",
+    "sub_node_id": (
+        "a register heater's push sub-node; climate.py and final_validation.py check it against the entry's own "
+        "address and every other address of the YAML, which no row can say"
+    ),
 }
 
 

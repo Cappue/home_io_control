@@ -194,7 +194,7 @@ climate:
   Each one is applied only when the heater declares the matching feature (`OCCUPANCY`,
   `WINDOW_COMPANIONS`, `NIGHT_LIGHT`) and the payload has the exact length.
 - **Acknowledgement.** The hub answers an applied push with a `0x21` ACK on the channel the push arrived on.
-  If that is not one of the three io-homecontrol channels, it answers on channel 2. The ACK is skipped while
+  If that is not one of the three IO-Homecontrol channels, it answers on channel 2. The ACK is skipped while
   the radio is busy or failed.
 - **Other registers.** Mode `0x0100`, setpoint `0x0103`, override `0x011D` and every other register are never
   applied from a push and get no ACK. They are set only by the AES-128 authenticated exchanges
