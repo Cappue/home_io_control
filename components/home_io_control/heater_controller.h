@@ -931,7 +931,9 @@ class HeaterController {
   ///          heater has answered without a value, and treats a silent answer as the poll does. An answer
   ///          without a value changes nothing (InForceEmptyAnswer::CHANGES_NOTHING): on a towel dryer the
   ///          register the write did not touch (mode or timed run) is the stored one, so the heater may run
-  ///          something else; the target's own read decides.
+  ///          something else; the target's own read decides. While the programme runs, the override is then read
+  ///          once too when a `derogated_setpoint:` sensor asks for it: that sensor has no value outside the
+  ///          programme, and would otherwise wait for the post-write poll.
   /// @param device_id Target device ID.
   /// @param plan The plan that was just written and read back.
   void show_temperature_in_force_after_write_(const std::string &device_id, const HeatingWritePlan &plan);

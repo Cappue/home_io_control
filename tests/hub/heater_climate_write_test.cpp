@@ -280,6 +280,39 @@ TEST(HeaterController, AModeWriteIntoTheProgrammeIsReadBackThenTheTemperatureInF
   }
 }
 
+TEST(HeaterController, AModeWriteIntoTheProgrammeAlsoReadsTheOverrideItsSensorAsksFor) {
+  HeaterControllerFixture fx;
+  IoDevice *dev = make_radiator_in_programme(fx, HeatingMode::MANUAL, NAN);
+  fx.controller.enable_device_reading("ABC123", DeviceReading::DEROGATED_SETPOINT);
+  ASSERT_TRUE(register_reading_wanted(*dev, DeviceRegister::DEROGATED_SETPOINT));
+  queue_register_write_and_read_back(fx, RADIATOR_MODE, RADIATOR_PROGRAMME, RADIATOR_PROGRAMME);
+  queue_read_reply(fx, RADIATOR_IN_FORCE, {0xAF, 0x00});  // 17.5 C
+  queue_read_reply(fx, OVERRIDE_REGISTER, {0x00, 0x00});  // no override
+
+  ASSERT_EQ(fx.controller.execute_heating_plan(
+                "ABC123", register_plan(*find_heating_profile(*dev)->mode_fn, RADIATOR_PROGRAMME), nullptr),
+            HeaterWriteStepResult::ACCEPTED);
+
+  EXPECT_EQ(sent_registers(fx),
+            (std::vector<uint8_t>{RADIATOR_MODE, RADIATOR_MODE, RADIATOR_IN_FORCE, OVERRIDE_REGISTER}))
+      << "the sensor has its value at once, not at the post-write poll";
+  EXPECT_EQ(reading_value(*dev, DeviceReading::DEROGATED_SETPOINT), std::optional<float>{0.0F});
+  EXPECT_FLOAT_EQ(stored_in_force(*dev), 17.5F) << "the override read of 0 leaves the temperature in force alone";
+}
+
+TEST(HeaterController, AModeWriteOutOfTheProgrammeDoesNotReadTheOverrideItsSensorAsksFor) {
+  HeaterControllerFixture fx;
+  IoDevice *dev = make_radiator_in_programme(fx, HeatingMode::PROG, 17.0F);
+  fx.controller.enable_device_reading("ABC123", DeviceReading::DEROGATED_SETPOINT);
+  queue_register_write_and_read_back(fx, RADIATOR_MODE, RADIATOR_HEAT, RADIATOR_HEAT);
+
+  ASSERT_EQ(fx.controller.execute_heating_plan(
+                "ABC123", register_plan(*find_heating_profile(*dev)->mode_fn, RADIATOR_HEAT), nullptr),
+            HeaterWriteStepResult::ACCEPTED);
+
+  EXPECT_EQ(sent_registers(fx), (std::vector<uint8_t>{RADIATOR_MODE, RADIATOR_MODE}));
+}
+
 TEST(HeaterController, AWriteThatDoesNotStartTheProgrammeReadsNoTemperatureInForce) {
   // A mode write into heat, a boost started on the dryer: the read-back shows no programme running.
   {

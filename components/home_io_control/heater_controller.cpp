@@ -243,6 +243,13 @@ void HeaterController::show_temperature_in_force_after_write_(const std::string 
   // asks again. On a dryer the register this write did not touch is an older reading, so an answer without a
   // value may come from a heater that runs something else: it marks nothing, and the target's own read decides.
   this->poll_temperature_in_force_(device_id, *profile, EXCHANGE_RETRY_COUNT, InForceEmptyAnswer::CHANGES_NOTHING);
+  // The override is read only while the programme runs, so a `derogated_setpoint:` sensor has no value when the
+  // programme starts: read it now instead of at the post-write poll. The exchange blocks: look the record up again.
+  dev = this->registry_.get(device_id);
+  const DeviceRegister override_fn = profile->programme_period->derogation_fn;
+  if (dev != nullptr && programme_period_active(*profile, *dev) && register_reading_wanted(*dev, override_fn))
+    this->read_and_store_heating_register_(device_id, override_fn, nullptr, EXCHANGE_RETRY_COUNT,
+                                           /*follow_override=*/false);
 }
 
 bool HeaterController::read_programme_state(const std::string &device_id, ProgrammeRegisterReads *registers) {

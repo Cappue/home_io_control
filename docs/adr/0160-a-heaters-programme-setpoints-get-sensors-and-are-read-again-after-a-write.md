@@ -49,6 +49,11 @@ Two kinds of write also left the stored temperature in force as it was until the
    reported it. While the programme runs, it also reads the override after `set_derogated_setpoint` when a
    `derogated_setpoint:` sensor asks for it, and then the temperature in force, once the heater has reported one. The
    post-write poll still runs.
+4. **A climate write that starts the programme also reads the override.** The sensor of `0x011D` has no value
+   outside the programme, so after a mode or preset write whose read-back shows the programme running,
+   `HeaterController::show_temperature_in_force_after_write_()` reads the override once, after the temperature in
+   force, when a `derogated_setpoint:` sensor asks for it. Without it the sensor waited for the post-write poll, 45 s
+   later, and a home automation could not tell an override from a comfort period held by the heater meanwhile.
 
 ## Consequences
 
@@ -58,7 +63,8 @@ Two kinds of write also left the stored temperature in force as it was until the
 - An override ended with `set_derogated_setpoint` `0`, or a comfort setpoint changed through the action, shows on the
   card a moment after the acknowledgement instead of 45 s later. On an Atlantic Divali in an eco period, a read of
   `0x012A` about a second after an acknowledged `set_derogated_setpoint` `0` already held the eco temperature.
-- Such a write is followed by up to three reads.
+- Such a write is followed by up to three reads. A climate write that starts the programme is followed by one more
+  read when a `derogated_setpoint:` sensor is configured.
 - Experimental: the two sensors and the reads after a write have not run on a heater yet. They read registers the
   hub already reads (`0x0103`, `0x012A`, `0x0137`) or reads back after a write (`0x011D`).
 - Tests: `tests/proto/device_readings_test.cpp`, `tests/proto/device_features_test.cpp`,

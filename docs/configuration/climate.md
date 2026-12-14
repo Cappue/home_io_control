@@ -601,7 +601,8 @@ climate:
   while no override runs, or the active override temperature. The hub polls the register only while the weekly
   program runs (with no boost or drying on top on a towel dryer), costing one extra read per poll there and
   zero reads in `heat`, `off`, `Auto`, boost or drying. Once the heater leaves its program, the stored reading
-  is cleared.
+  is cleared. A mode or preset change that starts the program reads the register once at once, so the sensor has a
+  value without waiting for the next poll.
 - Both blocks take every [sensor](https://esphome.io/components/sensor/) option. They are accepted on a
   radiator (`io_subtype: 1` with no `io_model`), on `io_model: towel_dryer` and on
   `io_model: heater_with_light`, and rejected on every other device and on an entry without `io_device_type`.
