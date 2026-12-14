@@ -26,14 +26,14 @@
 /// device-role replies, and the security-sensitive result log block. The pure state-transition
 /// decisions live in pairing_responder.h/.cpp; the six RX branches
 /// (0x28/0x2C/0x31/0x32/0x36/0x3C) dispatch through try_handle_frame(), called from
-/// process_received_packet_() (hub_status.cpp).
+/// process_received_packet_() (hub_receive.cpp).
 ///
 /// @note Hardware-confirmed 2026-08-02: a full extraction (0x28 through 0x33) between two real
 /// boards — SX1276 running this responder, SX1262 running this project's own PairingEngine as
 /// the "hub" — recovered the hub's node_id/system_key byte-for-byte. That validates the crypto,
 /// the state machine, and the radio wiring end-to-end on real RF hardware.
 /// @warning What that test does NOT validate: compatibility with a genuine third-party hub
-/// (Somfy TaHoma/Smoove, Velux KLF200, etc.). The device-role frames built here
+/// (Somfy TaHoma/Smoove, VELUX KLF 200, etc.). The device-role frames built here
 /// (create_discover_resp(), create_challenge_req(), create_key_confirm()) were reverse-engineered
 /// from this project's own encoder and a small number of captures. The self-test above
 /// necessarily agrees with those conventions (it's the same codebase on both ends); a real hub's
@@ -424,7 +424,7 @@ void KeyExtractionResponder::handle_key_transfer_(const IoFrame &frame) {
            " more seconds in case the hub verifies this device (CMD_NODE_VERIFY_REQ/0x36) — leave the "
            "switch on until it turns off on its own.",
            KEY_EXTRACTION_POST_EXTRACT_GRACE_MS / 1000);
-  // Don't disarm immediately: some hubs (Velux KLR200) follow the key exchange with a node
+  // Don't disarm immediately: some hubs (VELUX KLR 200) follow the key exchange with a node
   // verification request (0x36) and a challenge (0x3C) against our answer, and disarming here would make the
   // responder deaf to that round before it can happen. A *different* hub attempting to pair
   // mid-window still cannot succeed and produce a second, confusing log block — every pure guard in

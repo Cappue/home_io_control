@@ -22,6 +22,10 @@ Rules:
 - R3: protocol files (``proto_*``) include only protocol headers.
 - R4: radio files (``radio_*``) include only protocol and radio headers, plus the chip-neutral
   support headers in ``RADIO_EXTRA_HEADERS``.
+- R6: the wire protocol includes no device knowledge (ADR 0158). A ``proto_*`` file reaches no ``device_*``
+  header, directly or through another header; the message shows the include chain.
+- R7: device knowledge (``device_*``) includes only ``proto_*`` and ``device_*`` headers. A new device file is covered
+  by its prefix; there is no list to extend.
 - R5: only ``native_api_link.h`` and ``native_api_link.cpp`` include an ESPHome API header or name
   ``api::`` (ADR 0137). Everything else reaches Home Assistant through ``HubEvents`` and
   ``ManagementActions::run()``. There is no allowlist to widen: another file that needs the API
@@ -57,6 +61,10 @@ NATIVE_API_FILES = {"native_api_link.h", "native_api_link.cpp"}
 API_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"esphome/components/api/', re.MULTILINE)
 API_NAMESPACE_RE = re.compile(r"\bapi::")
 COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+
+# The file-name prefixes of the two halves of the protocol-and-device stack (ADR 0158).
+WIRE_PREFIX = "proto_"
+DEVICE_PREFIX = "device_"
 
 # Chip-neutral support headers a radio driver may include besides proto_* and radio_*.
 RADIO_EXTRA_HEADERS = {"tuning_config.h", "log_frame.h", "redaction.h"}
@@ -100,7 +108,7 @@ def _allowlist_reason(name: str) -> "str | None":
 
 
 def check(component_dir: Path) -> "tuple[list[str], list[str], int]":
-    """Apply R1-R5 to every ``.h``/``.cpp`` in ``component_dir``.
+    """Apply R1-R7 to every ``.h``/``.cpp`` in ``component_dir``.
 
     Returns ``(violations, warnings, file_count)``.
     """
@@ -133,6 +141,18 @@ def check(component_dir: Path) -> "tuple[list[str], list[str], int]":
             for inc in direct:
                 if not inc.startswith("proto_"):
                     violations.append(f"R3 {name}: protocol file includes non-protocol header {inc}")
+
+        if name.startswith(WIRE_PREFIX):
+            reached = [h for h in chains if h.startswith(DEVICE_PREFIX)]
+            if reached:
+                nearest = min(reached, key=lambda h: (len(chains[h]), h))
+                via = " -> ".join(chains[nearest])
+                violations.append(f"R6 {name}: wire protocol file reaches device knowledge header {nearest} (via {via})")
+
+        if name.startswith(DEVICE_PREFIX):
+            for inc in direct:
+                if not (inc.startswith(WIRE_PREFIX) or inc.startswith(DEVICE_PREFIX)):
+                    violations.append(f"R7 {name}: device knowledge file includes {inc}, which is neither proto_* nor device_*")
 
         if name.startswith("radio_"):
             for inc in direct:

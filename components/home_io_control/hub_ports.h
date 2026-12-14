@@ -22,10 +22,10 @@
 #include "oneway_controller.h"
 #include "oneway_transmitter.h"
 #include "proto_device_kinds.h"
-#include "proto_device_readings.h"
-#include "proto_dhw.h"
-#include "proto_heating.h"
-#include "proto_heating_profiles.h"
+#include "device_readings.h"
+#include "device_dhw.h"
+#include "device_heating.h"
+#include "device_heating_profiles.h"
 
 #include <cstdint>
 #include <functional>
@@ -209,8 +209,9 @@ class HubDevicePort {
 /// it returned and the request's origin (add_heater_write_report_callback()), so an entity never blocks on the radio
 /// and cannot open an exchange of its own. A climate entity queues what the user asked for and the hub's heater
 /// controller reads what the heater runs, plans and writes. The water heater's card facts (water_heater_target_range(),
-/// water_heater_target_step(), water_heater_mode_name()), set_device_temperature_range(), set_run_length(),
-/// enable_device_reading() and enable_clock_sync() only read or record a setting and send nothing.
+/// water_heater_target_step(), water_heater_mode_name()), set_device_temperature_range(),
+/// set_run_length(), enable_device_reading(), enable_clock_sync(), enable_clock_difference() and
+/// enable_heating_slots() only read or record a setting and send nothing.
 class HubHeatingPort {
  public:
   // === Queued writes ===
@@ -258,6 +259,24 @@ class HubHeatingPort {
   ///          clock at its polls and sets it when it is off (ADR 0144). Sends nothing itself.
   /// @param device_id Hexadecimal node ID string.
   virtual void enable_clock_sync(const std::string &device_id) = 0;
+
+  /// @brief Ask the hub to show how far a heater's clock is from its time source (a water heater's
+  /// `clock_difference:`).
+  /// @details Takes effect on a device whose capabilities include a readable clock (device_feature::HEATER_CLOCK or
+  ///          device_feature::HOT_WATER_READABLE_CLOCK); the hub then reads the clock at its polls, once an hour, and
+  ///          keeps the difference on the device record (IoDevice::clock_difference_s, ADR 0164). Sends nothing itself,
+  ///          and never writes the clock.
+  /// @param device_id Hexadecimal node ID string.
+  virtual void enable_clock_difference(const std::string &device_id) = 0;
+
+  /// @brief Ask the hub to read a water heater's two heating slots (the water heater's `heating_slots:` text).
+  /// @details Takes effect on a device whose capabilities include device_feature::HOT_WATER_HEATING_PROGRAM; the hub
+  ///          then reads register 0x000B at its polls and keeps the slots on the device record
+  ///          (IoDevice::heating_slots, ADR 0168). A heater that answers it empty is logged once and not asked again.
+  ///          Sends nothing itself. A write of the slots is a queued request (queue_heater_write()) with a
+  ///          HeatingSlots step.
+  /// @param device_id Hexadecimal node ID string.
+  virtual void enable_heating_slots(const std::string &device_id) = 0;
 
   // === A water heater's card ===
 
@@ -350,8 +369,21 @@ class HubControlPort {
   /// @param controller_id Handle of the identity.
   /// @param position Target position 0-100 (0 fully open or on, 100 fully closed or off), as the user means it; the
   ///        transmitter mirrors it on the wire for an inverted identity.
-  /// @return The operation's ticket, as send_oneway_action().
-  virtual uint32_t send_oneway_position(const std::string &controller_id, uint8_t position) = 0;
+  /// @param tilt A slat tilt 0-100 (0 closed, 100 open) that goes out in the same frame, never mirrored; none for the
+  ///        plain position frame. A tilt for an identity whose kind lacks the capability ONEWAY_TILT
+  ///        (oneway_identity_tilts()) queues nothing: the hub logs and returns 0.
+  ///        The blind travels first and then sets its slats (three blinds, pull request #306).
+  /// @return The operation's ticket, as send_oneway_action(); 0 when nothing was queued.
+  virtual uint32_t send_oneway_position(const std::string &controller_id, uint8_t position,
+                                        std::optional<uint8_t> tilt) = 0;
+
+  /// @brief Queue a one-way absolute slat tilt frame, sent as the given controller identity.
+  /// @details An identity whose kind lacks the capability ONEWAY_TILT (oneway_identity_tilts()) and an unknown handle
+  ///          queue nothing: the hub logs and returns 0. The tilt is never mirrored for an inverted identity.
+  /// @param controller_id Handle of the identity.
+  /// @param tilt Target tilt 0-100 (0 closed, 100 open).
+  /// @return The operation's ticket as send_oneway_action(); 0 when nothing was queued.
+  virtual uint32_t send_oneway_tilt(const std::string &controller_id, uint8_t tilt) = 0;
 
   /// @brief Queue a one-way enrollment of the given controller identity.
   /// @param controller_id Handle of the identity.
@@ -375,6 +407,12 @@ class HubControlPort {
   /// @param controller_id Handle of the identity.
   /// @return true for an inverted identity; false for any other, including an unknown handle.
   [[nodiscard]] virtual bool oneway_identity_inverted(const std::string &controller_id) const = 0;
+
+  /// @brief Whether a one-way identity's kind takes a tilt frame (device_feature::ONEWAY_TILT): the one question the
+  /// tilt slider, the tilt reading of a followed frame and the actions ask.
+  /// @param controller_id Handle of the identity.
+  /// @return true for an identity of a kind with the capability; false for any other, including an unknown handle.
+  [[nodiscard]] virtual bool oneway_identity_tilts(const std::string &controller_id) const = 0;
 
   // === Management actions and events ===
 
@@ -405,14 +443,14 @@ class HubControlPort {
   /// @param callback Called with no arguments.
   virtual void add_radio_state_callback(std::function<void()> callback) = 0;
 
-#ifdef IOHOME_BRIDGE_FIRMWARE_UPDATE
-  // === Bridge update ===
+#ifdef IOHOME_COPROCESSOR_FIRMWARE_UPDATE
+  // === Co-processor update ===
 
-  /// @brief The bridge update button: the first press arms the confirmation, a second within its window runs the
+  /// @brief The co-processor update button: the first press arms the confirmation, a second within its window runs the
   /// update. Ignored while radio work runs.
-  virtual void trigger_bridge_firmware_update() = 0;
-  /// @brief One line on the bridge's firmware: the version it runs and whether the carried image differs.
-  [[nodiscard]] virtual std::string bridge_firmware_status() const = 0;
+  virtual void trigger_coprocessor_firmware_update() = 0;
+  /// @brief One line on the co-processor's firmware: the version it runs and whether the carried image differs.
+  [[nodiscard]] virtual std::string coprocessor_firmware_status() const = 0;
 #endif
 
 #ifdef IOHOME_LR1121_FIRMWARE_UPDATE

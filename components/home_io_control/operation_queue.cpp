@@ -11,7 +11,8 @@ namespace home_io_control {
 
 bool OperationQueue::is_background_op(PendingOperationType t) {
   return t == PendingOperationType::REQUEST_STATUS || t == PendingOperationType::REQUEST_NAME ||
-         t == PendingOperationType::REQUEST_DEVICE_READING;
+         t == PendingOperationType::REQUEST_DEVICE_READING || t == PendingOperationType::REQUEST_PRIORITY_LOCK ||
+         t == PendingOperationType::REQUEST_PRODUCT_CHECK;
 }
 
 void OperationQueue::push_control_(PendingOperation op) {
@@ -23,8 +24,8 @@ void OperationQueue::push_control_(PendingOperation op) {
   // heater's poll reads others: the waiting poll stays.
   const bool supersedes_status_poll =
       op.type != PendingOperationType::ONEWAY_COMMAND && op.type != PendingOperationType::ONEWAY_POSITION &&
-      op.type != PendingOperationType::ONEWAY_ENROLL && op.type != PendingOperationType::ONEWAY_UNENROLL &&
-      op.type != PendingOperationType::HEATER_WRITE;
+      op.type != PendingOperationType::ONEWAY_TILT && op.type != PendingOperationType::ONEWAY_ENROLL &&
+      op.type != PendingOperationType::ONEWAY_UNENROLL && op.type != PendingOperationType::HEATER_WRITE;
   if (supersedes_status_poll) {
     queue_.erase(std::remove_if(queue_.begin(), queue_.end(),
                                 [&op](const PendingOperation &existing) {
@@ -108,8 +109,19 @@ uint32_t OperationQueue::enqueue_oneway_command(const std::string &controller_id
   return this->push_ticketed_control_(std::move(op));
 }
 
-uint32_t OperationQueue::enqueue_oneway_position(const std::string &controller_id, uint8_t position) {
-  return this->push_ticketed_control_({PendingOperationType::ONEWAY_POSITION, controller_id, position});
+uint32_t OperationQueue::enqueue_oneway_position(const std::string &controller_id, uint8_t position,
+                                                 std::optional<uint8_t> tilt) {
+  PendingOperation op{PendingOperationType::ONEWAY_POSITION, controller_id, position};
+  op.oneway_tilt = tilt;
+  return this->push_ticketed_control_(std::move(op));
+}
+
+uint32_t OperationQueue::enqueue_oneway_tilt(const std::string &controller_id, uint8_t tilt) {
+  PendingOperation op{};
+  op.type = PendingOperationType::ONEWAY_TILT;
+  op.device_id = controller_id;
+  op.oneway_tilt = tilt;
+  return this->push_ticketed_control_(std::move(op));
 }
 
 void OperationQueue::enqueue_oneway_enroll(const std::string &controller_id) {
@@ -200,6 +212,14 @@ bool OperationQueue::enqueue_request_status(const std::string &device_id) {
 
 bool OperationQueue::enqueue_request_name(const std::string &device_id) {
   return enqueue_background_unique_(PendingOperationType::REQUEST_NAME, device_id);
+}
+
+bool OperationQueue::enqueue_request_priority_lock(const std::string &device_id) {
+  return enqueue_background_unique_(PendingOperationType::REQUEST_PRIORITY_LOCK, device_id);
+}
+
+bool OperationQueue::enqueue_request_product_check(const std::string &device_id) {
+  return enqueue_background_unique_(PendingOperationType::REQUEST_PRODUCT_CHECK, device_id);
 }
 
 bool OperationQueue::enqueue_request_device_reading(const std::string &device_id, uint8_t reading) {

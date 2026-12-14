@@ -8,6 +8,7 @@
 /// rules applied when operations are enqueued. Pure data and logic — no ESPHome
 /// dependencies, fully host-testable.
 
+#include "binary_entity_positions.h"
 #include "heater_write_request.h"
 #include "proto_device_kinds.h"
 
@@ -21,33 +22,34 @@
 namespace esphome {
 namespace home_io_control {
 
-/// Position value written for binary ON commands (light on, switch on, lock unlock).
-static constexpr uint8_t BINARY_ENTITY_ON_POSITION = 0;
-/// Position value written for binary OFF commands (light off, switch off, lock lock).
-static constexpr uint8_t BINARY_ENTITY_OFF_POSITION = 100;
-
 /// @brief Discriminator for entries in the pending-operation deque.
 enum class PendingOperationType : uint8_t {
-  SET_POSITION,            ///< set_device_position_() call (position 0–100 or special values).
-  SET_POSITION_AUTOMATIC,  ///< set_device_position_automatic_() call: a position move at automation priority (level 7).
-  SET_TILT,                ///< set_device_tilt_() call (tilt percentage 0–100).
-  SET_POSITION_AND_TILT,   ///< Combined set_device_position_and_tilt_() call.
+  SET_POSITION,            ///< ActuatorController::set_device_position() call (position 0–100 or special values).
+  SET_POSITION_AUTOMATIC,  ///< ActuatorController::set_device_position_automatic() call: a position move at automation
+                           ///< priority (level 7).
+  SET_TILT,                ///< ActuatorController::set_device_tilt() call (tilt percentage 0–100).
+  SET_POSITION_AND_TILT,   ///< Combined ActuatorController::set_device_position_and_tilt() call.
   DEVICE_COMMAND,          ///< Named device command (STOP, FAVORITE, VENT).
-  SET_FAVORITE_POSITION,   ///< set_favorite_position_() call: store a position as the device's "My".
-  CLEAR_FAVORITE_POSITION,  ///< clear_favorite_position_() call: clear the device's "My".
-  SET_LIGHT_STATE,          ///< set_light_position_() call (binary extremes or a dimmed position).
-  SET_LOCK_STATE,           ///< set_lock_state_() call (locked/unlocked).
-  SET_SWITCH_STATE,         ///< set_switch_state_() call (binary on/off).
-  SET_FAN_POSITION,         ///< set_fan_position_() call (heat level of an exterior heater as an IO position).
+  SET_FAVORITE_POSITION,   ///< ActuatorController::set_favorite_position() call: store a position as the device's "My".
+  CLEAR_FAVORITE_POSITION,  ///< ActuatorController::clear_favorite_position() call: clear the device's "My".
+  SET_LIGHT_STATE,          ///< ActuatorController::set_light_position() call (binary extremes or a dimmed position).
+  SET_LOCK_STATE,           ///< ActuatorController::set_lock_state() call (locked/unlocked).
+  SET_SWITCH_STATE,         ///< ActuatorController::set_switch_state() call (binary on/off).
+  SET_FAN_POSITION,         ///< ActuatorController::set_fan_position() call (heat level of an exterior heater as an IO
+                            ///< position).
   ONEWAY_COMMAND,           ///< 1W named command sent as a controller identity.
-  ONEWAY_POSITION,          ///< 1W numeric position sent as a controller identity.
+  ONEWAY_POSITION,          ///< 1W numeric position, with an optional tilt, sent as a controller identity.
+  ONEWAY_TILT,              ///< 1W absolute slat tilt sent as a controller identity (PendingOperation::oneway_tilt).
   ONEWAY_ENROLL,            ///< 1W add-controller (0x30) registering an identity.
   ONEWAY_UNENROLL,          ///< 1W remove-controller (0x39) un-registering an identity.
   HEATER_WRITE,             ///< A heater entity's write request (register or reading steps), run by HeaterController.
   REQUEST_STATUS,           ///< request_device_status_() call (poll for current position).
-  REQUEST_NAME,             ///< request_device_name_() call (poll for stored device name).
-  REQUEST_DEVICE_READING,   ///< request_device_reading_() call (the scheduled read of one named reading: a data object,
-                            ///< an event or a limitation).
+  REQUEST_NAME,             ///< ActuatorController::read_name() call (poll for stored device name).
+  REQUEST_DEVICE_READING,   ///< DeviceReadingPoller::read() call (the scheduled read of one named reading: a data
+                            ///< object, an event or a limitation).
+  REQUEST_PRIORITY_LOCK,    ///< AutomationLockTracker::read() call (the priority-level read that tells whether
+                            ///< automations are locked, ADR 0156).
+  REQUEST_PRODUCT_CHECK,    ///< The one-off product number check of a declared device (IdentityStep, ADR 0167).
   DISCOVER_AND_PAIR,        ///< discover_and_pair_() call (starts 3-phase pairing flow).
 };
 
@@ -64,7 +66,7 @@ struct PendingOperation {
   uint8_t tilt{0};                           ///< Tilt value for SET_POSITION_AND_TILT (0–100).
   CoverCommand command{CoverCommand::STOP};  ///< Named command for DEVICE_COMMAND operations.
   uint8_t reading{0};                        ///< Number of the reading (DeviceReading) for REQUEST_DEVICE_READING.
-  /// Ticket of a ONEWAY_COMMAND, ONEWAY_POSITION, HEATER_WRITE, DEVICE_COMMAND, SET_POSITION_AUTOMATIC,
+  /// Ticket of a ONEWAY_COMMAND, ONEWAY_POSITION, ONEWAY_TILT, HEATER_WRITE, DEVICE_COMMAND, SET_POSITION_AUTOMATIC,
   /// SET_FAVORITE_POSITION or CLEAR_FAVORITE_POSITION (never 0), returned to the caller at enqueue and carried by the
   /// operation's reports (OneWayCommandReport, HeaterWriteReport, CoverOperationReport); 0 for every other operation.
   uint32_t ticket{0};
@@ -75,13 +77,17 @@ struct PendingOperation {
   std::vector<HeaterWriteStep> heater_steps{};  // NOLINT(readability-redundant-member-init)
   /// HEATER_WRITE only: who queued it (HeaterWriteRequest::origin), carried back by every report of it.
   HeaterWriteOrigin heater_origin{nullptr};
+  /// ONEWAY_TILT: the tilt to send, 0-100 (0 closed, 100 open). ONEWAY_POSITION: the tilt to send in the same frame as
+  /// the position, or empty for the plain position frame. Empty for every other operation. Not `position`, which a
+  /// one-way tilt does not share the meaning of.
+  std::optional<uint8_t> oneway_tilt{};  // NOLINT(readability-redundant-member-init)
 };
 
 /// @brief Serialized pending-operation queue with coalescing, deduplication, and two-band ordering.
 ///
 /// **Ordering:** DISCOVER_AND_PAIR > control operations > background polls.
 /// Control operations (SET_*, DEVICE_COMMAND) are inserted before any queued background polls
-/// (REQUEST_STATUS, REQUEST_NAME, REQUEST_DEVICE_READING) so user-visible
+/// (REQUEST_STATUS, REQUEST_NAME, REQUEST_DEVICE_READING, REQUEST_PRIORITY_LOCK) so user-visible
 /// commands execute with minimum queue latency.
 /// DISCOVER_AND_PAIR always front-inserts ahead of all other entries.
 ///
@@ -100,6 +106,8 @@ struct PendingOperation {
 /// - At most one REQUEST_STATUS per device.
 /// - At most one REQUEST_NAME per device.
 /// - At most one REQUEST_DEVICE_READING per device and reading.
+/// - At most one REQUEST_PRIORITY_LOCK per device.
+/// - At most one REQUEST_PRODUCT_CHECK per device.
 /// - At most one DISCOVER_AND_PAIR (every pending background poll is flushed
 ///   and the discover entry is pushed to the front to minimize pairing-window latency).
 /// - A HEATER_WRITE replaces the device's last waiting HEATER_WRITE when it writes every register, reading and climate
@@ -177,8 +185,16 @@ class OperationQueue {
   /// Enqueue a 1W numeric position for a controller identity.
   /// @param controller_id Controller-identity handle (see PendingOperation::device_id).
   /// @param position Target position 0–100.
+  /// @param tilt A tilt 0–100 (0 closed, 100 open) that goes out in the same frame, or none for the plain position.
   /// @return The operation's ticket, as enqueue_oneway_command().
-  uint32_t enqueue_oneway_position(const std::string &controller_id, uint8_t position);
+  uint32_t enqueue_oneway_position(const std::string &controller_id, uint8_t position, std::optional<uint8_t> tilt);
+
+  /// Enqueue a 1W absolute tilt for a controller identity. A ticketed control operation like a position: never merged
+  /// with another and, like every 1W operation, it keeps a waiting status poll.
+  /// @param controller_id Controller-identity handle (see PendingOperation::device_id).
+  /// @param tilt Target tilt 0–100 (0 closed, 100 open).
+  /// @return The operation's ticket, as enqueue_oneway_command().
+  uint32_t enqueue_oneway_tilt(const std::string &controller_id, uint8_t tilt);
 
   /// Enqueue a 1W enrollment (add-controller) for a controller identity. Same no-coalesce,
   /// no-dedup contract as the other 1W ops, for the same reason.
@@ -220,6 +236,16 @@ class OperationQueue {
   /// @return true if pushed, false if a duplicate was already pending.
   bool enqueue_request_name(const std::string &device_id);
 
+  /// Enqueue REQUEST_PRIORITY_LOCK, suppressing duplicates.
+  /// @param device_id Cover whose lock is read.
+  /// @return true if pushed, false if a duplicate was already pending.
+  bool enqueue_request_priority_lock(const std::string &device_id);
+
+  /// Enqueue REQUEST_PRODUCT_CHECK, suppressing duplicates.
+  /// @param device_id Declared device whose product number is asked.
+  /// @return true if pushed, false if a duplicate was already pending.
+  bool enqueue_request_product_check(const std::string &device_id);
+
   /// Enqueue REQUEST_DEVICE_READING, suppressing a duplicate of the same reading of the same device.
   /// @param device_id Device whose reading is read.
   /// @param reading Number of the reading (DeviceReading).
@@ -255,9 +281,9 @@ class OperationQueue {
   [[nodiscard]] std::deque<PendingOperation>::const_iterator begin() const;
   [[nodiscard]] std::deque<PendingOperation>::const_iterator end() const;
 
-  /// True for background poll types (REQUEST_STATUS, REQUEST_NAME and the sensor polls) that yield to control
-  /// operations. Public because the dispatch gate in loop() defers *only* background work when a 1W remote is
-  /// transmitting; a user command must never be held back for it.
+  /// True for background poll types (REQUEST_STATUS, REQUEST_NAME, REQUEST_PRIORITY_LOCK, REQUEST_PRODUCT_CHECK and the
+  /// sensor polls) that yield to control operations. Public because the dispatch gate in loop() defers *only*
+  /// background work when a 1W remote is transmitting; a user command must never be held back for it.
   [[nodiscard]] static bool is_background_op(PendingOperationType t);
 
   /// The ticket handed out after @p last: one more, skipping 0 when the counter wraps, because 0 means "no

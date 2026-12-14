@@ -85,7 +85,7 @@ come from one session, in this order.
    function any more. The name now gets the answer `unknown heating function 'probe_programme_record'`, as any
    unknown function does. In code, `HeaterController::probe_programme_record()`, `parse_programme_record_probe()` and
    `splice_programme_day()` are removed. `programme_day_record()` and `encode_programme_day_write()` in
-   `proto_heating_programme.h` replace `splice_programme_day()` and `encode_programme_register_write()`.
+   `device_heating_programme.h` replace `splice_programme_day()` and `encode_programme_register_write()`.
 
 ## Consequences
 

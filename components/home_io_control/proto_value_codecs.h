@@ -7,7 +7,7 @@
 ///
 /// A reading comes from the device as a few bytes (the value bytes of a private register reply, a slice of a data
 /// object, the data of an event), and a write sends the same bytes back. ValueCodec names how those bytes map onto
-/// a number, so the register table (proto_heating.cpp) and every reading source share one vocabulary, one decoder
+/// a number, so the register table (device_heating.cpp) and every reading source share one vocabulary, one decoder
 /// (decode_value()) and one encoder (encode_value()) instead of each keeping its own. The codecs describe the wire
 /// only: the unit and the meaning of the number belong to the entity that shows it. This module is pure: it touches no
 /// device record and no radio.
@@ -68,6 +68,7 @@ enum class ValueCodec : uint8_t {
                          ///< Any other marker or byte is the no-value pattern. Read only: it is never encoded.
   TENTHS_S16_LE,         ///< Signed 16-bit little-endian tenths of a unit (a room temperature in degrees, `DD 00` =
                          ///< 22.1). Every word is a value. Read only: it is never encoded.
+  BINARY_U16_BE,         ///< Two bytes, 0 or 1 as an unsigned 16-bit word, most significant byte first.
 };
 
 /// @brief The leading byte of a MARKED_U16_BE, MARKED_TENTHS_S16_BE, MARKED_BYTE or MARKED_BINARY value that carries a

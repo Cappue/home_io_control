@@ -21,7 +21,7 @@ the setback.
 ## Decision
 
 1. **`heating_control` gains `read_programme`, a read of the whole programme.** The function name is the constant
-   `PROGRAMME_READ_FUNCTION` in `proto_heating_programme.h`. Like `set_programme_day`, it has its own path outside
+   `PROGRAMME_READ_FUNCTION` in `device_heating_programme.h`. Like `set_programme_day`, it has its own path outside
    the register table, and its value is ignored. It passes the same gates as a programme write: a climate device, a
    register heater, not a towel dryer, and a model name starting with "Divali", read from `0x0119`. Its refusals end
    with "nothing was read" instead of "nothing was written". `programme_device_refusal()` in `management_actions.cpp`
@@ -56,7 +56,7 @@ the setback.
 - The JSON is a second rendering of the same reading as the message. Both come from one `ProgrammeReading`, so they
   cannot disagree.
 - A period is reported as the radiator holds it. The hub does not check it, so the listener judges it.
-- Tests: `tests/proto/heating_programme_test.cpp` (decode, day names, message, JSON),
+- Tests: `tests/proto/device_heating_programme_test.cpp` (decode, day names, message, JSON),
   `tests/hub/heating_control_pin_test.cpp` (the ten frames in order, nothing written, a stop that names the first
   silent read, the refusals) and `tests/hub/hub_events_test.cpp` (the field present only with a programme).
 - Not yet run on hardware.

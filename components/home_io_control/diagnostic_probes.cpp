@@ -9,10 +9,11 @@
 #include "log_helpers.h"
 #include "proto_codecs.h"
 #include "proto_commands.h"
-#include "proto_device_types.h"
-#include "proto_heating_profiles.h"
+#include "device_types.h"
+#include "device_heating_profiles.h"
 #include "proto_private_registers.h"
 #include "proto_timing.h"
+#include "device_transfer_tables.h"
 #include "transfer_session.h"
 
 #include "esphome/core/application.h"
@@ -331,7 +332,7 @@ constexpr ProbeDescriptor PROBE_TABLE[] = {
      .max_index = ACEI_LEVEL_AUTO_DEFAULT,
      .index_valid = probe_priority_level_valid},
     // The remote's longer limitation read: the index is the selector byte, one of the three heard from a remote. Not
-    // swept: no window has been seen answering the hub's request, and a sweep would walk indices that are refused.
+    // swept: what the selectors ask is unknown, and a sweep would walk indices that are refused.
     {.name = PROBE_NAME_LIMITATION_ENTRY,
      .builder = build_probe_limitation_entry,
      .sweepable = false,

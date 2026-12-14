@@ -1,5 +1,5 @@
 /// @file oneway_rx_test.cpp
-/// @brief Tests for the 1W sender Home Assistant event (hub_status.cpp, hub_internal.h).
+/// @brief Tests for the 1W sender Home Assistant event (hub_oneway_follow.cpp, hub_internal.h).
 
 #include "hub_core.h"
 #include "hub_event_fields.h"
@@ -14,37 +14,21 @@
 #include "recording_event_listener.h"
 #include "test_helpers.h"
 #include "stubs/radio_test_common.h"
+#include "hub_rig.h"
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
 
 using namespace esphome::home_io_control;
+using test::make_rx_packet;
 
 namespace {
 
-class RxTestableComponent : public IOHomeControlComponent {
- public:
-  using IOHomeControlComponent::hub_events_;
-  using IOHomeControlComponent::process_received_packet_;
-  using IOHomeControlComponent::resolve_1w_target_devices_;
-  using IOHomeControlComponent::update_device_status_;
-  using IOHomeControlComponent::node_id_;
-  using IOHomeControlComponent::initialized_;
-  using IOHomeControlComponent::radio_;
-  using IOHomeControlComponent::poll_policy_;
-};
-
-void setup_component(RxTestableComponent &comp, MockRadio &radio) {
+void setup_component(test::TestableHub &comp, MockRadio &radio) {
   memcpy(comp.node_id_, test::OWN_ID, NODE_ID_SIZE);
   comp.initialized_ = true;
   comp.radio_ = &radio;
-}
-
-RadioRxPacket make_rx_packet(const IoFrame &frame) {
-  RadioRxPacket pkt{};
-  pkt.len = serialize(frame, pkt.data, sizeof(pkt.data));
-  pkt.freq_hz = FREQ_CH2;
-  return pkt;
 }
 
 const uint8_t REMOTE_ID[NODE_ID_SIZE] = {0xAA, 0xBB, 0xCC};
@@ -242,7 +226,7 @@ TEST(OnewayRx, ModeSwitch_EventCarriesAmState) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_exposed_sender(node_id_to_string(REMOTE_ID));
@@ -260,7 +244,7 @@ TEST(OnewayRx, RemoteButtonEvent_ReachesEveryListenerWithTheFieldsTheApiGets) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   test::RecordingEventListener listener;
@@ -282,7 +266,7 @@ TEST(OnewayRx, RemoteButtonEvent_WithoutAnApiClientStillReachesAListenerThatWant
   api_server.reset();
   api_server.set_connected(false);
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   test::RecordingEventListener listener;
@@ -296,7 +280,7 @@ TEST(OnewayRx, RemoteButtonEvent_WithoutAnApiClientStillReachesAListenerThatWant
 }
 
 TEST(OnewayRx, RemoteButtonEvent_AListenerNeverSeesASenderOutsideTheAllowlist) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   test::RecordingEventListener listener;
@@ -316,7 +300,7 @@ TEST(OnewayRx, RemoteButtonEvent_NotFiredByDefaultEvenWithIntent) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   // exposed_senders is empty by default — no add_exposed_sender() call.
@@ -336,7 +320,7 @@ TEST(OnewayRx, RemoteButtonEvent_FiresOnceForAllowlistedRemote) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_exposed_sender(node_id_to_string(REMOTE_ID));
@@ -359,7 +343,7 @@ TEST(OnewayRx, RemoteButtonEvent_LinkedTrueWhenRemoteLinkedToDevice) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233");
@@ -379,7 +363,7 @@ TEST(OnewayRx, RemoteButtonEvent_LinkedButNotAllowlistedStillSuppressesEvent) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233");
@@ -399,7 +383,7 @@ TEST(OnewayRx, RemoteButtonEvent_NoEventForNonIntentFrame) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_exposed_sender(node_id_to_string(REMOTE_ID));
@@ -419,7 +403,7 @@ TEST(OnewayRx, RemoteButtonEvent_SkippedWhenApiDisconnected) {
   api_server.reset();
   api_server.set_connected(false);
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_exposed_sender(node_id_to_string(REMOTE_ID));
@@ -441,7 +425,7 @@ TEST(OnewayRx, RemoteButtonEvent_BurstOfFourYieldsOneEvent) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_exposed_sender(node_id_to_string(REMOTE_ID));
@@ -466,7 +450,7 @@ TEST(OnewayRx, RemoteButtonEvent_VeluxPrivateOpenFiresOneOpenWithoutOriginatorAn
   ASSERT_NE(capture, nullptr);
   const IoFrame up = corpus_test::parse_capture_frame(capture->frames[0]);
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_exposed_sender(node_id_to_string(up.src));
@@ -493,7 +477,7 @@ TEST(OnewayRx, RemoteButtonEvent_VeluxPrivateOpenFiresOneOpenWithoutOriginatorAn
 }
 
 TEST(OnewayRx, LogLine_AnExecutePressShowsOriginatorAndPriority) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
 
@@ -520,7 +504,7 @@ TEST(OnewayRx, RemoteButtonEvent_VeluxQuickUpPressesAreTwoEvents) {
   const IoFrame first = corpus_test::parse_capture_frame(capture->frames[0]);
   const IoFrame second = corpus_test::parse_capture_frame(capture->frames[1]);
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_exposed_sender(node_id_to_string(first.src));
@@ -540,7 +524,7 @@ TEST(OnewayRx, OptimisticState_VeluxPrivateOpenMovesALinkedCoverToOpen) {
   ASSERT_NE(capture, nullptr);
   const IoFrame up = corpus_test::parse_capture_frame(capture->frames[0]);
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {DeviceType::ROLLER_SHUTTER, 0});
@@ -555,7 +539,7 @@ TEST(OnewayRx, OptimisticState_VeluxPrivateOpenMovesALinkedCoverToOpen) {
 }
 
 TEST(OnewayRx, OptimisticState_LinkedDeviceGetsTargetFromCloseIntent) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {DeviceType::ROLLER_SHUTTER, 0});
@@ -579,7 +563,7 @@ TEST(OnewayRx, OptimisticState_LinkedDeviceGetsTargetFromCloseIntent) {
 // exactly as a command-applied one is. The 1W producer has no failure to attribute, so nothing
 // rolls it back — only a real observation clears it.
 TEST(OnewayRx, OptimisticState_OneWayPredictionSupersededByStatusObservation) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {DeviceType::ROLLER_SHUTTER, 0});
@@ -613,7 +597,7 @@ TEST(OnewayRx, OptimisticState_OneWayPredictionSupersededByStatusObservation) {
 // poll is a settle read.
 TEST(OnewayRx, LinkedRemoteMoveStampsMovingEvidenceAndStopEndsTheHoldButKeepsIt) {
   esphome::test_clock::ManualClock clock(9000);
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {.type = DeviceType::ROLLER_SHUTTER, .subtype = 0, .optimistic_state = false});
@@ -633,7 +617,7 @@ TEST(OnewayRx, LinkedRemoteMoveStampsMovingEvidenceAndStopEndsTheHoldButKeepsIt)
 }
 
 TEST(OnewayRx, OptimisticState_StopClearsTargetAndPollsImmediately) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {DeviceType::ROLLER_SHUTTER, 0});
@@ -658,7 +642,7 @@ TEST(OnewayRx, OptimisticState_StopClearsTargetAndPollsImmediately) {
 }
 
 TEST(OnewayRx, OptimisticState_TypeMismatchSkipsOptimisticApplyButStillPolls) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   // BROADCAST_ROLLER targets ROLLER_SHUTTER; link a device of a different known type.
@@ -677,7 +661,7 @@ TEST(OnewayRx, OptimisticState_TypeMismatchSkipsOptimisticApplyButStillPolls) {
 }
 
 TEST(OnewayRx, OptimisticState_UnlinkedRemoteAppliesNoState) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {DeviceType::ROLLER_SHUTTER, 0});
@@ -693,7 +677,7 @@ TEST(OnewayRx, OptimisticState_UnlinkedRemoteAppliesNoState) {
 }
 
 TEST(OnewayRx, OptimisticState_FavoriteIntentAppliesNoTargetButStillPolls) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {DeviceType::ROLLER_SHUTTER, 0});
@@ -710,7 +694,7 @@ TEST(OnewayRx, OptimisticState_FavoriteIntentAppliesNoTargetButStillPolls) {
 }
 
 TEST(OnewayRx, OptimisticState_RespectsOptimisticStateFalse) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {.type = DeviceType::ROLLER_SHUTTER, .subtype = 0, .optimistic_state = false});
@@ -731,7 +715,7 @@ TEST(OnewayRx, OptimisticState_RespectsOptimisticStateFalse) {
 // ============================================================================
 
 TEST(OnewayRx, OptimisticState_ClassLinkedDeviceGetsOptimisticStateWithoutIdLink) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {DeviceType::ROLLER_SHUTTER, 0});
@@ -750,7 +734,7 @@ TEST(OnewayRx, OptimisticState_ClassLinkedDeviceGetsOptimisticStateWithoutIdLink
 }
 
 TEST(OnewayRx, ResolveTargetDevices_DedupsDeviceLinkedByBothIdAndClass) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {DeviceType::ROLLER_SHUTTER, 0});
@@ -766,7 +750,7 @@ TEST(OnewayRx, ResolveTargetDevices_DedupsDeviceLinkedByBothIdAndClass) {
 }
 
 TEST(OnewayRx, ResolveTargetDevices_UnionsIdLinkedAndClassLinkedDevices) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {DeviceType::ROLLER_SHUTTER, 0});
@@ -784,7 +768,7 @@ TEST(OnewayRx, ResolveTargetDevices_UnionsIdLinkedAndClassLinkedDevices) {
 }
 
 TEST(OnewayRx, ResolveTargetDevices_UnicastFrameDoesNotFanOutToClassLinks) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("445566", {DeviceType::ROLLER_SHUTTER, 0});
@@ -816,7 +800,7 @@ TEST(OnewayRx, StopAfterMoveInsideDedupWindowStillFiresItsEvent) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_exposed_sender(node_id_to_string(REMOTE_ID));
@@ -831,7 +815,7 @@ TEST(OnewayRx, StopAfterMoveInsideDedupWindowStillFiresItsEvent) {
 }
 
 TEST(OnewayRx, StopAfterMoveInsideDedupWindowClearsTargetAndPollsImmediately) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("112233", {DeviceType::ROLLER_SHUTTER, 0});
@@ -860,7 +844,7 @@ TEST(OnewayRx, RepeatedIdenticalIntentIsStillCollapsed) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_exposed_sender(node_id_to_string(REMOTE_ID));
@@ -879,7 +863,7 @@ TEST(OnewayRx, TwoQuickPressesOfTheSameButtonFireTwoEventsAndTwoFollowUps) {
   esphome::api::ScopedGlobalApiServer scoped_api_server(api_server);
   api_server.reset();
 
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_exposed_sender(node_id_to_string(REMOTE_ID));
@@ -908,7 +892,7 @@ TEST(OnewayRx, TwoQuickPressesOfTheSameButtonFireTwoEventsAndTwoFollowUps) {
 }
 
 TEST(OnewayRx, ModeSwitch_FlipSetsTheLinkedCoversAutomationLockAtOnce) {
-  RxTestableComponent comp;
+  test::TestableHub comp;
   MockRadio radio;
   setup_component(comp, radio);
   comp.add_device("30E1F2");
@@ -923,4 +907,84 @@ TEST(OnewayRx, ModeSwitch_FlipSetsTheLinkedCoversAutomationLockAtOnce) {
   to_auto.data[10] = 0x0B;  // The next press carries the next rolling sequence, or the duplicate filter drops it.
   comp.process_received_packet_(make_rx_packet(to_auto));
   EXPECT_EQ(comp.get_device("30E1F2")->automation_lock, AutomationLock::FREE);
+}
+
+// ============================================================================
+// Functional parameters of an EXECUTE and the slat tilt they carry
+// ============================================================================
+
+namespace {
+
+/// An EXECUTE of a remote with the parameter block `params` (originator and ACEI are fixed).
+OneWayFrameInfo decode_execute_params(const std::vector<uint8_t> &params) {
+  std::vector<uint8_t> block = {ORIGINATOR_USER_REMOTE, 0x43};
+  block.insert(block.end(), params.begin(), params.end());
+  return decode_1w_frame(test::make_oneway_signed_frame(REMOTE_ID, CMD_EXECUTE, block));
+}
+
+}  // namespace
+
+TEST(OnewayRxFunctionalParameters, AnAbsoluteTiltIsNamedWithItsPercent) {
+  const OneWayFrameInfo info = decode_execute_params({0x3C, 0x00, 0x20, 0x32, 0x00, 0x00});  // main 0x3C00, FP3 0x3200
+  EXPECT_STREQ(info.intent, "position 30% TILT 75%");
+  EXPECT_EQ(info.functional_parameter(3), std::optional<uint16_t>(0x3200));
+}
+
+TEST(OnewayRxFunctionalParameters, AWheelStepReplacesTheCurrentMainParameter) {
+  const OneWayFrameInfo info = decode_execute_params({0xD2, 0x00, 0x20, 0xCC, 0xA2, 0x00});
+  EXPECT_STREQ(info.intent, "TILT +7%");
+  EXPECT_EQ(info.main0, POS_STOP) << "the main bytes stay those of the frame";
+  EXPECT_TRUE(info.has_intent);
+}
+
+TEST(OnewayRxFunctionalParameters, AStepWithAnotherMainParameterKeepsItsText) {
+  const OneWayFrameInfo info = decode_execute_params({0xC8, 0x00, 0x20, 0xCD, 0x2E, 0x00});
+  EXPECT_STREQ(info.intent, "CLOSE TILT -7%");
+}
+
+TEST(OnewayRxFunctionalParameters, CurrentAndIgnoreInFp3LeaveTheMainIntent) {
+  EXPECT_STREQ(decode_execute_params({0xD2, 0x00, 0x20, 0xD2, 0x00, 0x00}).intent, "STOP");
+  EXPECT_STREQ(decode_execute_params({0xC8, 0x00, 0x20, 0xD4, 0x00, 0x00}).intent, "CLOSE");
+}
+
+TEST(OnewayRxFunctionalParameters, Fp1KeepsItsIntentAndIsReadByNumber) {
+  const OneWayFrameInfo info = decode_execute_params({0x00, 0x00, 0x80, 0x12, 0x34, 0x00});
+  EXPECT_STREQ(info.intent, "OPEN");
+  ASSERT_EQ(info.functional_parameter_count, 1);
+  EXPECT_EQ(info.functional_parameters[0].number, 1);
+  EXPECT_EQ(info.functional_parameters[0].value, 0x1234);
+  EXPECT_FALSE(info.functional_parameter(3).has_value());
+}
+
+TEST(OnewayRxFunctionalParameters, TwoParametersInOneFrameAreReadInOrder) {
+  const OneWayFrameInfo info = decode_execute_params({0xD2, 0x00, 0xA0, 0x11, 0x22, 0xCC, 0xA2, 0x00});
+  ASSERT_EQ(info.functional_parameter_count, 2);
+  EXPECT_EQ(info.functional_parameter(1), std::optional<uint16_t>(0x1122));
+  EXPECT_EQ(info.functional_parameter(3), std::optional<uint16_t>(0xCCA2));
+  EXPECT_STREQ(info.intent, "TILT +7%");
+}
+
+TEST(OnewayRxFunctionalParameters, AFrameWithoutParametersCarriesNone) {
+  const OneWayFrameInfo info = decode_execute_params({0xC8, 0x00, 0x00, 0x00});
+  EXPECT_EQ(info.functional_parameter_count, 0);
+  EXPECT_STREQ(info.intent, "CLOSE");
+}
+
+TEST(OnewayRxFunctionalParameters, NearMissesCarryNoParameter) {
+  // FPI1 announces FP3 but the value is missing: the frame is shorter than its bitmap says.
+  EXPECT_EQ(decode_execute_params({0xD2, 0x00, 0x20, 0x00}).functional_parameter_count, 0) << "no value";
+  // An FPI2 announcement or a byte more than the layout has: not a layout the decoder knows.
+  EXPECT_EQ(decode_execute_params({0xD2, 0x00, 0x20, 0xCC, 0xA2, 0x01}).functional_parameter_count, 0) << "FPI2";
+  EXPECT_EQ(decode_execute_params({0xD2, 0x00, 0x20, 0xCC, 0xA2, 0x00, 0x00}).functional_parameter_count, 0)
+      << "extra byte";
+  EXPECT_STREQ(decode_execute_params({0xD2, 0x00, 0x20, 0xCC, 0xA2, 0x00, 0x00}).intent, "STOP");
+  // A WRITE_PRIVATE frame of the same shape is no EXECUTE.
+  const OneWayFrameInfo write = decode_1w_frame(
+      test::make_oneway_signed_frame(REMOTE_ID, CMD_WRITE_PRIVATE, {0x01, 0x43, 0xD2, 0x00, 0x20, 0xCC, 0xA2, 0x00}));
+  EXPECT_EQ(write.functional_parameter_count, 0);
+}
+
+TEST(OnewayRxFunctionalParameters, ValuesOutsideTheTwoAccessMethodsAreNoTilt) {
+  EXPECT_STREQ(decode_execute_params({0xD2, 0x00, 0x20, 0xD0, 0xD1, 0x00}).intent, "STOP");
+  EXPECT_STREQ(decode_execute_params({0xD2, 0x00, 0x20, 0xC8, 0x01, 0x00}).intent, "STOP");
 }

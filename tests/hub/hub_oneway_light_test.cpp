@@ -21,6 +21,7 @@
 
 #include "test_helpers.h"
 #include "stubs/radio_test_common.h"
+#include "hub_rig.h"
 
 #include <cstring>
 
@@ -36,14 +37,6 @@ constexpr uint8_t SENDER_KEY[AES_KEY_SIZE] = {0x22, 0x22, 0x22, 0x22, 0x22, 0x22
                                               0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22};
 constexpr uint32_t ON_MS = 20000;
 constexpr uint32_t OFF_MS = 10000;
-
-class LightHub : public IOHomeControlComponent {
- public:
-  using IOHomeControlComponent::initialized_;
-  using IOHomeControlComponent::process_received_packet_;
-  using IOHomeControlComponent::radio_;
-  void lift_setup_failure() { this->failed_ = false; }
-};
 
 class HubOneWayLight : public ::testing::Test {
  protected:
@@ -138,7 +131,7 @@ class HubOneWayLight : public ::testing::Test {
   esphome::api::APIServer api_server;
   esphome::api::ScopedGlobalApiServer scoped_api_server{api_server};
   esphome::test_clock::ManualClock clock;
-  LightHub hub;
+  test::TestableHub hub;
   MockRadio radio;
   IOHomeOneWayLight light;
   esphome::light::LightState state;
@@ -192,4 +185,23 @@ TEST_F(HubOneWayLight, AWallRemotesPressDuringAFadeTakesOverAndNoStaleStopGoesOu
 
   EXPECT_EQ(bursts(), 1u) << "the stop planned for 0.8 would be stale";
   EXPECT_FLOAT_EQ(shown(), 0.0F);
+}
+
+TEST_F(HubOneWayLight, AFrameValueOfExactlyHalfIsShownAtHalfThoughARemotesMiddleByteIsNot) {
+  start(decisions::OneWaySliderWay::FRAME);
+  ask(0.25F);
+  ASSERT_FLOAT_EQ(shown(), 0.25F);
+
+  ask(0.5F);
+
+  ASSERT_EQ(bursts(), 2u);
+  EXPECT_EQ(burst_frame(1).main0, POS_FORCE_OPEN) << "50 % doubled: the byte a heard frame reads as force-open";
+  EXPECT_FLOAT_EQ(shown(), 0.5F) << "the hub's own half is a level";
+
+  ask(1.0F);  // full fades, like on
+  pass(ON_MS);
+  ASSERT_FLOAT_EQ(shown(), 1.0F);
+  hear_press(50, 0x0300);
+  pass(60000);
+  EXPECT_FLOAT_EQ(shown(), 1.0F) << "a remote's 0x64 may be a force-open button: no level";
 }

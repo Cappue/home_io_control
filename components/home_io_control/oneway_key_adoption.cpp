@@ -4,7 +4,7 @@
 #include "log_helpers.h"
 #include "proto_codecs.h"
 #include "proto_device_kinds.h"
-#include "proto_device_model.h"
+#include "device_model.h"
 
 #include <algorithm>
 #include <cctype>
@@ -22,7 +22,7 @@
 /// of which are available to anyone in radio range — so overhearing that one frame is enough to
 /// recover the key. This file turns that into a deliberate, time-boxed, user-armed action.
 ///
-/// **This is a property of io-homecontrol, not something this project introduces.** The same
+/// **This is a property of IO-Homecontrol, not something this project introduces.** The same
 /// framing applies as to 2W key extraction (key_extraction_responder.cpp): the protocol offers no
 /// confidentiality for the key-copy gesture, so the honest response is to make the capability
 /// explicit, opt-in and loud rather than to pretend it is unavailable.

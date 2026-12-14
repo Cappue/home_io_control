@@ -81,7 +81,7 @@ static const char *const TAG = detail::TAG;
 /// This is the main setup entry point called by ESPHome during startup.
 /// The sequence:
 ///   1. Parse node_id and system_key from hex strings (fails early if malformed).
-///   2. Initialize the SPI bus via spi_setup() when there is one (a bridge has none).
+///   2. Initialize the SPI bus via spi_setup() when there is one (a co-processor has none).
 ///   3. Construct the driver named by the required `radio_type` YAML field
 ///      ("sx1276", "sx1262", "lr1121" or, in a build configured for it, "bridle").
 ///   4. Allocate the appropriate RadioDriver (SX1276 needs DIO0; SX1262/LR1121 need BUSY+DIO1,
@@ -92,7 +92,7 @@ static const char *const TAG = detail::TAG;
 /// @note setup() raises ESPHome's blocking-warning threshold (warn_if_blocking_over_) for this
 ///       component to 2.5 s, because radio init and every exchange exceed the default 30–50 ms.
 void IOHomeControlComponent::setup() {
-  // IO-homecontrol exchanges are intentionally blocking and often take a few hundred
+  // IO-Homecontrol exchanges are intentionally blocking and often take a few hundred
   // milliseconds, so warn only past a whole exchange budget (the field is in centiseconds).
   this->warn_if_blocking_over_ = BLOCKING_WARNING_THRESHOLD_CS;
 #ifdef IOHOME_UNSAFE_LOG_KEY_MATERIAL
@@ -420,18 +420,18 @@ bool IOHomeControlComponent::radio_work_running() const {
   return this->busy_ || this->management_actions_.operation_owns_radio();
 }
 
-#ifdef IOHOME_BRIDGE_FIRMWARE_UPDATE
-void IOHomeControlComponent::trigger_bridge_firmware_update() {
+#ifdef IOHOME_COPROCESSOR_FIRMWARE_UPDATE
+void IOHomeControlComponent::trigger_coprocessor_firmware_update() {
   if (this->radio_work_running()) {
-    ESP_LOGW(detail::TAG, "Bridge firmware update: radio work is running, ignoring press");
+    ESP_LOGW(detail::TAG, "Co-processor firmware update: radio work is running, ignoring press");
     return;
   }
-  this->bridge_firmware_update_.press();
+  this->coprocessor_firmware_update_.press();
 }
 
 #endif
 
-#if defined(IOHOME_BRIDGE_FIRMWARE_UPDATE) || defined(IOHOME_LR1121_FIRMWARE_UPDATE)
+#if defined(IOHOME_COPROCESSOR_FIRMWARE_UPDATE) || defined(IOHOME_LR1121_FIRMWARE_UPDATE)
 void IOHomeControlComponent::publish_firmware_update_result_(const char *action, bool success,
                                                              const std::string &message) {
   if (success) {
@@ -449,19 +449,19 @@ void IOHomeControlComponent::publish_firmware_update_result_(const char *action,
 }
 #endif
 
-#ifdef IOHOME_BRIDGE_FIRMWARE_UPDATE
-BridgeFirmwareUpdateHub IOHomeControlComponent::make_bridge_firmware_update_hub_() {
-  BridgeFirmwareUpdateHub hub;
+#ifdef IOHOME_COPROCESSOR_FIRMWARE_UPDATE
+CoprocessorFirmwareUpdateHub IOHomeControlComponent::make_coprocessor_firmware_update_hub_() {
+  CoprocessorFirmwareUpdateHub hub;
   hub.radio = [this]() { return this->radio_; };
   hub.radio_work_running = [this]() { return this->radio_work_running(); };
   hub.with_busy = [this](const std::function<void()> &work) { this->with_busy_(work); };
   // The controller is the self key of the scheduler timeout (its own, apart from the hub's); the controller guards a
   // stale expiry itself.
   hub.arm_timeout = [this](uint32_t ms, std::function<void()> on_expiry) {
-    App.scheduler.set_timeout(static_cast<const void *>(&this->bridge_firmware_update_), ms, std::move(on_expiry));
+    App.scheduler.set_timeout(static_cast<const void *>(&this->coprocessor_firmware_update_), ms, std::move(on_expiry));
   };
   hub.report = [this](bool success, const std::string &message) {
-    this->publish_firmware_update_result_(ACTION_UPDATE_BRIDGE_FIRMWARE, success, message);
+    this->publish_firmware_update_result_(ACTION_UPDATE_COPROCESSOR_FIRMWARE, success, message);
   };
 
   return hub;
@@ -546,8 +546,8 @@ HeaterControllerHub IOHomeControlComponent::make_heater_controller_hub_() {
     const ExecuteRequestSpec spec{action, false};
     return decisions::heater_step_result_of(
         kind == HeaterExecuteKind::WITH_ROLLBACK
-            ? this->run_execute_operation_(device_id, spec, accepts, rejection_profile, build)
-            : this->try_execute_operation_(device_id, spec, accepts, rejection_profile, build));
+            ? this->actuators_.run_execute_operation(device_id, spec, accepts, rejection_profile, build)
+            : this->actuators_.try_execute_operation(device_id, spec, accepts, rejection_profile, build));
   };
   hub.status_read = [this](const std::string &device_id, const IoFrame &request, uint32_t retry_after_fail_ms,
                            uint8_t max_tries) {
@@ -570,15 +570,56 @@ HeaterControllerHub IOHomeControlComponent::make_heater_controller_hub_() {
     return this->transfer_reader_.device_in_use(device_id);
   };
   hub.read_data_object = [this](const std::string &device_id, DeviceReading reading, bool twice) {
-    const std::string key = device_reading_key(device_id, reading);
-    // A reading that the device has no schedule for has no entity to show it, so a read of it would only hold the
-    // device's transport.
-    if (std::ranges::find(this->device_reading_polls_, key, &DeviceReadingPoll::key) ==
-        this->device_reading_polls_.end())
-      return false;
-    if (twice)
-      this->read_back_twice_keys_.insert(key);
-    return this->request_device_reading_(device_id, reading);
+    return this->readings_.read_data_object(device_id, reading, twice);
+  };
+  return hub;
+}
+
+ActuatorControllerHub IOHomeControlComponent::make_actuator_controller_hub_() {
+  ActuatorControllerHub hub;
+  hub.exchange_and_update = [this](const std::string &device_id, const IoFrame &request, bool warn_on_no_response,
+                                   uint32_t retry_after_fail_ms, const decisions::AttemptRequest &attempts,
+                                   IoFrame *reply_out) {
+    return this->exchange_and_update_(device_id, request, warn_on_no_response, retry_after_fail_ms, attempts,
+                                      reply_out);
+  };
+  hub.begin_status_poll_tracking = [this](const std::string &device_id, uint32_t initial_delay_ms) {
+    this->begin_status_poll_tracking_(device_id, initial_delay_ms);
+  };
+  hub.arm_confirmation_poll = [this](const std::string &device_id, bool for_stop) {
+    this->arm_execute_confirmation_poll_(device_id, for_stop);
+  };
+  hub.poll_backoff = [this](const std::string &device_id) {
+    this->schedule_background_poll_backoff_(device_id, this->exchange_engine_.get_debug().saw_challenge);
+  };
+  hub.automatic_move_answered = [this](const std::string &device_id, const CommandAnswer &answer) {
+    this->automation_lock_.automatic_move_answered(device_id, answer);
+  };
+  return hub;
+}
+
+DeviceReadingPollerHub IOHomeControlComponent::make_device_reading_poller_hub_() {
+  DeviceReadingPollerHub hub;
+  // A reading keeps the shared exchange bookkeeping but schedules no poll backoff and no warning for silence: a miss is
+  // counted by the reading's own schedule (retry_after_fail_ms = 0).
+  hub.exchange = [this](const std::string &device_id, const IoFrame &request, IoFrame &response, uint8_t max_tries) {
+    return this->exchange_and_record_(device_id, request, response, {false, 0, max_tries});
+  };
+  hub.queue_status_request = [this](const std::string &device_id) { this->queue_request_device_status(device_id); };
+  hub.queue_transfer_read = [this](const std::string &device_id, size_t recipe_index, uint16_t offset,
+                                   TransferReadDone done) {
+    this->transfer_reader_.read(device_id, recipe_index, offset, std::move(done));
+  };
+  return hub;
+}
+
+AutomationLockTrackerHub IOHomeControlComponent::make_automation_lock_tracker_hub_() {
+  AutomationLockTrackerHub hub;
+  // The read keeps the shared exchange bookkeeping but schedules no poll backoff and no warning for silence, and an
+  // error reply is its answer, not a fault (retry_after_fail_ms = 0, error_reply_is_answer).
+  hub.exchange = [this](const std::string &device_id, const IoFrame &request, IoFrame &response, uint8_t max_tries) {
+    return this->exchange_and_record_(device_id, request, response,
+                                      {false, 0, max_tries, /*error_reply_is_answer=*/true});
   };
   return hub;
 }
@@ -593,7 +634,7 @@ ManagementActionsHub IOHomeControlComponent::make_management_actions_hub_() {
     return this->exchange_recorded_(device_id, request, response);
   };
   hub.probes.transfer_open_to = [this](const std::string &device_id) { return this->transfer_open_to(device_id); };
-  hub.read_device_name = [this](const std::string &device_id) { return this->request_device_name_(device_id); };
+  hub.read_device_name = [this](const std::string &device_id) { return this->actuators_.read_name(device_id); };
   // The heater controller is the one place that runs a register write or read (ADR 0143).
   hub.write_heating_register = [this](const std::string &device_id, DeviceRegister fn, float value) {
     return this->heater_controller_.send_heating_command(device_id, fn, value);
@@ -610,6 +651,10 @@ ManagementActionsHub IOHomeControlComponent::make_management_actions_hub_() {
   };
   hub.read_programme = [this](const std::string &device_id) {
     return this->heater_controller_.read_programme(device_id);
+  };
+  hub.set_water_heater_away = [this](const std::string &device_id, const std::optional<HeaterClock> &from,
+                                     const HeaterClock &until, std::string *why) {
+    return this->heater_controller_.set_dhw_away(device_id, from, until, why);
   };
   hub.pair_declared_device = [this](const std::string &device_id) { return this->pair_declared_device_(device_id); };
   hub.pull_key_from = [this](const uint8_t *controller) { return this->pull_key_from_(controller); };
@@ -629,8 +674,11 @@ ManagementActionsHub IOHomeControlComponent::make_management_actions_hub_() {
     this->cover_operation_report_callbacks_.push_back(std::move(callback));
   };
   hub.oneway_identities = [this]() -> const OneWayControllerRegistry & { return this->oneway_controllers(); };
-  hub.send_oneway_position = [this](const std::string &controller_id, uint8_t position) {
-    this->send_oneway_position(controller_id, position);
+  hub.send_oneway_position = [this](const std::string &controller_id, uint8_t position, std::optional<uint8_t> tilt) {
+    this->send_oneway_position(controller_id, position, tilt);
+  };
+  hub.send_oneway_tilt = [this](const std::string &controller_id, uint8_t tilt) {
+    this->send_oneway_tilt(controller_id, tilt);
   };
   hub.send_oneway_unenroll = [this](const std::string &controller_id) { this->send_oneway_unenroll(controller_id); };
   hub.peek_oneway_sequence = [this](const std::string &controller_id, uint16_t &out) {
@@ -694,6 +742,7 @@ PeriodicPollPolicy &IOHomeControlComponent::periodic_poll_policy_(PeriodicPoll p
   static constexpr PeriodicPollPolicy IOHomeControlComponent::*const SCHEDULES[] = {
       &IOHomeControlComponent::status_refresh_policy_,
       &IOHomeControlComponent::device_reading_poll_policy_,
+      &IOHomeControlComponent::automation_lock_read_policy_,
   };
   return this->*SCHEDULES[static_cast<size_t>(poll)];
 }
@@ -709,37 +758,9 @@ void IOHomeControlComponent::set_device_status_refresh_interval(const std::strin
   this->set_periodic_poll_interval_(PeriodicPoll::STATUS_REFRESH, device_id, interval_ms);
 }
 
-std::string IOHomeControlComponent::device_reading_key(const std::string &device_id, DeviceReading reading) {
-  return device_id + "/" + std::to_string(static_cast<unsigned>(reading));
-}
-
-void IOHomeControlComponent::set_device_reading_poll_interval(const std::string &device_id, DeviceReading reading,
-                                                              uint32_t interval_ms) {
-  const IoDevice *dev = this->get_device(device_id);
-  const DeviceReadingRow *row = find_device_reading(reading);
-  if (dev == nullptr || row == nullptr || !reading_is_scheduled(*row))
-    return;
-  const bool data_object = std::holds_alternative<DataObjectSource>(row->source);
-  if (!device_can_have_reading(*dev, *row)) {
-    ESP_LOGW(TAG, "Device %s lacks the capability of the %s reading, which is not read", device_id.c_str(), row->name);
-    return;
-  }
-  const std::string key = device_reading_key(device_id, reading);
-  const bool known = std::ranges::any_of(this->device_reading_polls_,
-                                         [&key](const DeviceReadingPoll &poll) { return poll.key == key; });
-  if (!known && interval_ms != 0)
-    this->device_reading_polls_.push_back({key, device_id, reading});
-  // A data-object read holds the device for seconds: its first read waits for the boot burst to pass, then follows the
-  // interval (never below the minimum). A one-frame read starts at the random delay every scheduled poll starts at.
-  const uint32_t interval =
-      data_object && interval_ms != 0 ? std::max(interval_ms, DEVICE_READING_MIN_INTERVAL_MS) : interval_ms;
-  this->device_reading_poll_policy_.set_interval(key, interval, millis(), poll_jitter_random());
-  if (data_object)
-    this->device_reading_poll_policy_.set_first_poll(key, DEVICE_READING_FIRST_READ_DELAY_MS, millis());
-}
-
 void IOHomeControlComponent::note_status_reported_(const std::string &device_id) {
   this->status_refresh_policy_.restart_interval(device_id, millis(), poll_jitter_random());
+  this->queue_product_check_(device_id);
 }
 
 void IOHomeControlComponent::schedule_background_poll_backoff_(const std::string &device_id, bool auth_like,
@@ -764,6 +785,8 @@ void IOHomeControlComponent::add_device(const std::string &device_id) { this->re
 
 void IOHomeControlComponent::add_device(const std::string &device_id, const DeviceConfig &cfg) {
   this->registry_.add(device_id, cfg);
+  if (cfg.automation_lock_read)
+    this->automation_lock_.begin_reads(device_id);
 }
 
 IoDevice *IOHomeControlComponent::get_device(const std::string &device_id) { return this->registry_.get(device_id); }
@@ -834,7 +857,7 @@ void IOHomeControlComponent::report_radio_failure_change_() {
   if (!this->radio_failure_reported_ && this->radio_->is_failed()) {
     this->radio_failure_reported_ = true;
     const char *const reason = this->radio_->failure_reason();
-    // A bridge that an update can bring back names that in its reason; any other failure needs a reboot.
+    // A co-processor that an update can bring back names that in its reason; any other failure needs a reboot.
     const char *const hint = this->radio_->firmware_info().updatable ? "" : "; reboot the board";
     ESP_LOGE(TAG, "Radio stopped responding: %s%s", reason != nullptr ? reason : "no recorded cause", hint);
     this->status_set_warning("radio stopped responding");
@@ -842,7 +865,7 @@ void IOHomeControlComponent::report_radio_failure_change_() {
     for (const auto &entry : this->registry_)
       this->notify_device_update_(entry.first);
   } else if (this->radio_failure_reported_ && !this->radio_->is_failed()) {
-    // A bridge that was updated is a radio again.
+    // A co-processor that was updated is a radio again.
     this->radio_failure_reported_ = false;
     this->status_clear_warning();
     for (const auto &entry : this->registry_)
@@ -1013,6 +1036,7 @@ void IOHomeControlComponent::queue_due_periodic_polls_() {
   static constexpr DuePoll DUE_POLLS[] = {
       {PeriodicPoll::STATUS_REFRESH, &IOHomeControlComponent::queue_status_refresh_},
       {PeriodicPoll::DEVICE_READING, &IOHomeControlComponent::queue_request_device_reading},
+      {PeriodicPoll::AUTOMATION_LOCK_READ, &IOHomeControlComponent::queue_automation_lock_read_},
   };
   for (const DuePoll &entry : DUE_POLLS) {
     PeriodicPollPolicy &schedule = this->periodic_poll_policy_(entry.poll);

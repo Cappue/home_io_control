@@ -7,8 +7,8 @@
 /// Experimental (issue #202): no dryer is known to take these writes, so the frames below are what the hub sends.
 
 #include "heater_controller.h"
-#include "proto_device_readings.h"
-#include "proto_heating.h"
+#include "device_readings.h"
+#include "device_heating.h"
 
 #include "heater_controller_fixture.h"
 #include "heater_controller_helpers.h"
@@ -56,12 +56,6 @@ Written write_duration(HeaterControllerFixture &fx, DeviceReading reading, float
 /// The payload bytes of the n-th frame sent, a write or a read of a register (five bytes for a write of one byte).
 std::vector<uint8_t> payload_of(const HeaterControllerFixture &fx, size_t n, size_t len) {
   return sent_payload(fx.radio.get_sent_data().at(n), len);
-}
-
-std::ptrdiff_t log_lines_saying(const test::LogCapture &log, const char *fragment) {
-  return std::count_if(log.lines().begin(), log.lines().end(), [fragment](const test::LogCapture::Line &line) {
-    return line.text.find(fragment) != std::string::npos;
-  });
 }
 
 }  // namespace

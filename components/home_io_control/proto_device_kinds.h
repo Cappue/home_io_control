@@ -1,12 +1,12 @@
 #pragma once
 
 /// @file proto_device_kinds.h
-/// @brief The device kinds: node types, product models, capability classes, cover commands and their names.
+/// @brief The device kinds: node types, product models, capability classes and cover commands.
 /// @ingroup hioc_protocol
 ///
 /// The vocabulary that names what a device is, with no state and no codec behind it. The rows that
-/// give each (type, subtype) its names and capabilities live in proto_device_types.h; the runtime
-/// device record is in proto_device_model.h.
+/// give each (type, subtype) its names and capabilities live in device_types.h; the runtime
+/// device record is in device_model.h.
 
 #include <cstdint>
 
@@ -20,7 +20,7 @@ namespace home_io_control {
 /// @brief IO-Homecontrol node types.
 /// The numeric values follow the specification's 10-bit node-type field, so the enum is 16 bits
 /// wide: a remote controller (1023) and the test type (1008) do not fit in 8 bits. Do not reassign
-/// or reorder these. Names, subtype names and capabilities live in the table in proto_device_types.h.
+/// or reorder these. Names, subtype names and capabilities live in the table in device_types.h.
 enum class DeviceType : uint16_t {
   UNKNOWN = 0,                         ///< Unknown/unspecified device.
   INTERIOR_VENETIAN_BLIND = 1,         ///< Interior venetian blind.
@@ -67,11 +67,11 @@ enum class DeviceType : uint16_t {
 
 /// @brief A product model below a (node type, subtype): for products that report the same wire type
 /// but need different handling.
-/// @details The wire carries no model, so it comes from the YAML (`io_model:`) and is never learned.
+/// @details The YAML declares the model (`io_model:`) and it is never learned: the hub only suggests one (ADR 0167).
 ///          NONE is the (type, subtype) row itself, so every device declared without a model behaves as
-///          before. Each other value has a model row in the node-type table (proto_device_types.h) under
+///          before. Each other value has a model row in the node-type table (device_types.h) under
 ///          the one (type, subtype) that offers it; the row's name is the YAML spelling. Values are
-///          stable: hub_validators.py `DEVICE_MODEL_OPTIONS` mirrors them (device_features_sync_test.cpp).
+///          stable: device_tables.py `DEVICE_MODEL_OPTIONS` mirrors them (device_features_sync_test.cpp).
 enum class DeviceModel : uint8_t {
   NONE = 0,               ///< No model: the (type, subtype) row.
   TOWEL_DRYER = 1,        ///< Towel dryer under the electrical heater with an adjustable setpoint (52/1).
@@ -79,6 +79,8 @@ enum class DeviceModel : uint8_t {
   PILOT_WIRE_INTERFACE = 3,   ///< Interface for pilot-wire heaters under the plain electrical heater (52/0): no boost.
   EXPLORER_V4 = 4,            ///< Atlantic Explorer V4 under the domestic hot water heater (51/0).
   ELECTRIC_WATER_HEATER = 5,  ///< Electric storage water heater (Sauter Guelma connecte) under 51/0.
+  CALYPSO_SPLIT = 6,          ///< Atlantic Calypso Split V2, a heat-pump water heater with an outdoor unit, under 51/0.
+  RS100_SOLAR = 7,            ///< Somfy RS100 Solar io, a solar awning motor, under the vertical exterior awning (3/0).
 };
 
 /// @brief High‑level capability class derived from DeviceType.
@@ -95,29 +97,55 @@ enum class DeviceCapabilityClass : uint8_t {
   WATER_HEATER = 0x09,  ///< Domestic hot water heater (device_feature::WATER_HEATER).
 };
 
-/// @brief Convert a DeviceType to a lowercase string identifier.
-/// @param type Device type enum.
-/// @return Null‑terminated string name (e.g., "roller_shutter"), or "unknown" for a value the
-///         table does not name.
-const char *device_type_name(DeviceType type);
-
 /// @brief True when a raw 10-bit device-type value is a named DeviceType enumerator.
 /// @details The enum is not contiguous (25 and 26 are undefined), so a range check is not enough.
-///          UNKNOWN (0) is not "known".
+///          UNKNOWN (0) is not "known". The switch has no `default`, so a new enumerator without a case
+///          is a `-Wswitch` warning, which the host test build's `-Werror` makes an error (the firmware
+///          build only warns). tests/device/device_types_table_test.cpp holds the list equal to the rows of
+///          the node-type table for every value, in the host suite.
 /// @param raw Raw type value as decoded from an address or info frame.
-bool is_known_device_type(uint16_t raw);
-
-/// @brief Return the YAML-friendly device-type name for types exposed in the Python schema.
-/// @param type Device type enum.
-/// @return Null‑terminated string (e.g., "exterior_venetian_blind"), or nullptr if the type
-///         has no symbolic YAML alias (user must use a raw numeric value).
-const char *yaml_device_type_name(DeviceType type);
-
-/// @brief Get a human‑readable name for the capability class of a (type, subtype) row.
-/// @param type Device type.
-/// @param subtype Device subtype; a subtype row can differ from its type's row.
-/// @return String like "cover", "light", "switch", "unknown".
-const char *device_capability_class_name(DeviceType type, uint8_t subtype);
+constexpr bool is_known_device_type(uint16_t raw) {
+  switch (static_cast<DeviceType>(raw)) {
+    case DeviceType::INTERIOR_VENETIAN_BLIND:
+    case DeviceType::ROLLER_SHUTTER:
+    case DeviceType::VERTICAL_EXTERIOR_AWNING:
+    case DeviceType::WINDOW_OPENER:
+    case DeviceType::GARAGE_OPENER:
+    case DeviceType::LIGHT:
+    case DeviceType::GATE_OPENER:
+    case DeviceType::ROLLING_DOOR_OPENER:
+    case DeviceType::LOCK:
+    case DeviceType::VERTICAL_INTERIOR_BLIND:
+    case DeviceType::SECURE_CONFIGURATION_DEVICE:
+    case DeviceType::BEACON:
+    case DeviceType::DUAL_ROLLER_SHUTTER:
+    case DeviceType::HEATING_TEMPERATURE_INTERFACE:
+    case DeviceType::ON_OFF_SWITCH:
+    case DeviceType::HORIZONTAL_AWNING:
+    case DeviceType::EXTERIOR_VENETIAN_BLIND:
+    case DeviceType::LOUVRE_BLIND:
+    case DeviceType::CURTAIN_TRACK:
+    case DeviceType::VENTILATION_POINT:
+    case DeviceType::EXTERIOR_HEATING:
+    case DeviceType::HEAT_PUMP:
+    case DeviceType::INTRUSION_ALARM:
+    case DeviceType::SWINGING_SHUTTER:
+    case DeviceType::SLIDING_WINDOW:
+    case DeviceType::ZONE_CONTROL:
+    case DeviceType::BIOCLIMATIC_PERGOLA:
+    case DeviceType::SIREN:
+    case DeviceType::DOMESTIC_HOT_WATER:
+    case DeviceType::ELECTRICAL_HEATER:
+    case DeviceType::HEAT_RECOVERY_VENTILATION:
+    case DeviceType::CENTRAL_HOUSE_CONTROL:
+    case DeviceType::TEST_AND_EVALUATION:
+    case DeviceType::REMOTE_CONTROLLER:
+      return true;
+    case DeviceType::UNKNOWN:
+      return false;
+  }
+  return false;  // A value without an enumerator.
+}
 
 // ============================================================================
 // Cover Commands
@@ -139,16 +167,11 @@ enum class CoverCommand : uint8_t {
   PARTIAL = 4,             ///< Move to the stored partial position (garage openers; issue #163).
   PEDESTRIAN = 5,          ///< Move to the pedestrian position (gate openers); experimental.
                            ///< \todo Confirm on a real gate opener that 0xD807 opens it to a pedestrian position.
-  RAIN_OVERRIDE_OPEN = 6,  ///< Open a window with a rain sensor in rain the way its remote does: two EXECUTEs, the
-                           ///< second only after the first was acknowledged (device_feature::RAIN_OVERRIDE, ADR 0154).
+  RAIN_OVERRIDE_OPEN = 6,  ///< Open a window with a rain sensor in any weather: a normal open, then, when the window
+                           ///< kept to its limit, the two EXECUTEs of its remote's rain override
+                           ///< (device_feature::RAIN_OVERRIDE, ADR 0154, ADR 0165).
                            ///< Not a named position, and no 1W encoding.
-                           ///< \todo Experimental: confirm with a capture that a window takes it from the hub.
 };
-
-/// @brief Get a human-readable name for a CoverCommand.
-/// @param cmd The cover command to name.
-/// @return Null-terminated string such as "STOP", "FAVORITE", "VENT", "PARTIAL", "PEDESTRIAN" or "RAIN_OVERRIDE_OPEN".
-const char *cover_command_name(CoverCommand cmd);
 
 }  // namespace home_io_control
 }  // namespace esphome

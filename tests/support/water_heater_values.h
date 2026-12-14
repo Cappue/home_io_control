@@ -9,9 +9,9 @@
 /// read": NaN for a temperature or an energy, -1 for a whole number.
 
 #include "heater_controller.h"
-#include "proto_device_model.h"
-#include "proto_device_readings.h"
-#include "proto_dhw.h"
+#include "device_model.h"
+#include "device_readings.h"
+#include "device_dhw.h"
 #include "proto_value_codecs.h"
 #include "reading_store.h"
 
@@ -40,6 +40,16 @@ constexpr uint8_t dhw_register_byte(DeviceRegister fn) {
       return 0x17;
     case DeviceRegister::DHW_HEATING:
       return 0x21;
+    case DeviceRegister::DHW_OPERATING_HOURS:
+      return 0x03;
+    case DeviceRegister::DHW_TOP_TEMPERATURE:
+      return 0x18;
+    case DeviceRegister::DHW_AIR_TEMPERATURE:
+      return 0x1A;
+    case DeviceRegister::DHW_EVAPORATOR_TEMPERATURE:
+      return 0x1B;
+    case DeviceRegister::DHW_OPERATING_RANGE:
+      return 0x0A;
     default:
       return 0xFF;
   }

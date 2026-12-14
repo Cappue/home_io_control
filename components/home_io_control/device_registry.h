@@ -2,7 +2,7 @@
 
 /// @file device_registry.h
 /// @brief Per-hub device table, update-callback fan-out, and linked-remote map.
-/// @ingroup hioc_hub
+/// @ingroup hioc_devices
 ///
 /// DeviceRegistry owns the per-hub device table, the update-callback list, and the
 /// linked-remote map. Keeping them in one class lets the polling loop, status
@@ -10,7 +10,7 @@
 /// knowing about each other.
 
 #include "proto_device_kinds.h"
-#include "proto_device_model.h"
+#include "device_model.h"
 
 #include <functional>
 #include <map>
@@ -43,8 +43,9 @@ struct DeviceConfig {
   /// band's default applies (DeviceRegistry::set_low_power_default()). The target is a low-power / duty-cycled
   /// receiver when true: directed frames set CTRL1_LOW_POWER and use the long wake-up preamble.
   std::optional<bool> low_power = std::nullopt;
-  bool battery_entities{false};        ///< `battery: true` declared: the battery entities exist for this device.
-  bool has_system_key{false};          ///< `system_key:` declared: the device keeps a key of its own.
+  bool automation_lock_read{false};  ///< `automation_lock: true` declared: the hub reads the device's lock (ADR 0156).
+  bool battery_entities{false};      ///< `battery: true` declared: the battery entities exist for this device.
+  bool has_system_key{false};        ///< `system_key:` declared: the device keeps a key of its own.
   uint8_t system_key[AES_KEY_SIZE]{};  ///< That key; meaningful only when `has_system_key`. Never logged.
   /// YAML `sub_node_id:` on a heater: auxiliary node pushing 0x20 telemetry.
   // The empty initializer keeps -Wmissing-field-initializers quiet at the partial initializers of the other
@@ -63,7 +64,7 @@ enum class LowPowerSource : uint8_t {
 /// All of the hub's add/get/subscribe/notify operations go through this class —
 /// IOHomeControlComponent holds no device state of its own.  The class has no
 /// ESPHome dependencies beyond logging and is directly host-testable.
-/// @ingroup hioc_hub
+/// @ingroup hioc_devices
 class DeviceRegistry {
  public:
   /// Set the `low_power` value of a device that declares none: the band's default
@@ -190,7 +191,7 @@ class DeviceRegistry {
   /// not a tilt-capable type. Nothing else can fill the gap: unlike a position command, a tilt
   /// command's own reply carries no slat angle this hub can use. The EXECUTE ack lays its payload
   /// out differently from a status reply and is not decoded for tilt at all (see the offset
-  /// constants in hub_status.cpp and
+  /// constants in hub_status_layout.h and
   /// tests/corpus/captures/exchange/tilt_cover_exchange_ack_tilt_block*.yaml), so without this the
   /// entity would keep showing the pre-command angle until the next status poll seconds later.
   ///

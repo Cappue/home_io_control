@@ -1,11 +1,11 @@
 /// @file device_registry.cpp
 /// @brief DeviceRegistry implementation.
-/// @ingroup hioc_hub
+/// @ingroup hioc_devices
 
 #include "device_registry.h"
 
 #include "proto_device_kinds.h"
-#include "proto_device_readings.h"
+#include "device_readings.h"
 #include "proto_frame.h"
 #include "proto_sizes.h"
 
@@ -37,6 +37,7 @@ void DeviceRegistry::add(const std::string &device_id, const DeviceConfig &cfg) 
   dev.dimmable = cfg.dimmable;
   dev.optimistic_state = cfg.optimistic_state;
   dev.travel_speed = cfg.travel_speed;
+  dev.automation_lock_read = cfg.automation_lock_read;
   dev.low_power = cfg.low_power.value_or(low_power_default_);
   if (!cfg.low_power.has_value())
     low_power_from_band_.insert(device_id);
@@ -77,6 +78,7 @@ void DeviceRegistry::put(const std::string &device_id, IoDevice device) {
     device.model = existing->second.model;
     device.optimistic_state = existing->second.optimistic_state;
     device.travel_speed = existing->second.travel_speed;
+    device.automation_lock_read = existing->second.automation_lock_read;
     // Either side may know the device sleeps: the YAML's `low_power: true`, or the discovery flags the key-holder path
     // reads. Neither may switch the other's true off, or a sleeping device loses its long wake-up until the next boot.
     device.low_power = device.low_power || existing->second.low_power;

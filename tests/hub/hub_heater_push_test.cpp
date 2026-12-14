@@ -6,7 +6,7 @@
 #include "hub_internal.h"
 #include "log_capture.h"
 #include "proto_frame.h"
-#include "proto_heater_push.h"
+#include "device_heater_push.h"
 #include "reading_store.h"
 #include "stubs/radio_test_common.h"
 #include "test_helpers.h"

@@ -20,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 
 namespace esphome {
@@ -191,8 +192,29 @@ class OneWayTransmitter {
   /// @param controller_id YAML handle of the controller identity to transmit as.
   /// @param position Target position 0–100 (0 = fully open, 100 = fully closed), before any mirroring.
   /// @param ticket Carried by the command's report (OneWayCommandReport::ticket); 0 for none.
+  /// @param tilt A slat tilt 0-100 (0 = closed, 100 = open) to send in the same frame, or none. With it the frame
+  ///        is the position plus functional parameter 3 (ONEWAY_ORIENTATION_FP): a blind travels to the position and
+  ///        then sets its slats. The tilt is an angle and is never mirrored; a tilt above 100 is refused after the
+  ///        sequence was reserved. The report names the intent `position p% TILT t%`, `OPEN TILT t%` or
+  ///        `CLOSE TILT t%`. Whether the identity's kind may be sent it (oneway_identity_tilts()) is the caller's
+  ///        guard.
   /// @return true if at least one copy reached the radio.
-  bool send_position(const std::string &controller_id, uint8_t position, uint32_t ticket = 0);
+  bool send_position(const std::string &controller_id, uint8_t position, uint32_t ticket = 0,
+                     std::optional<uint8_t> tilt = std::nullopt);
+
+  /// @brief Send an absolute slat tilt as the identity's controller.
+  ///
+  /// Same contract as send_command(). The frame is the command "current" (it stops a running move to turn the slats)
+  /// with the tilt in functional parameter 3 (ONEWAY_ORIENTATION_FP). The tilt is an angle, so it is never mirrored for
+  /// an inverted identity, and a tilt above 100 is refused after the sequence was reserved, as send_position() does
+  /// with a position. The report names the intent `TILT n%` and carries the decoded frame, so a cover that follows
+  /// this identity shows the tilt once the frame reached the radio. Whether the identity's kind may be sent it
+  /// (oneway_identity_tilts()) is the caller's guard; this method sends what it is asked.
+  /// @param controller_id YAML handle of the controller identity to transmit as.
+  /// @param tilt Tilt 0-100 (0 = closed, 100 = open).
+  /// @param ticket Carried by the command's report (OneWayCommandReport::ticket); 0 for none.
+  /// @return true if at least one copy reached the radio.
+  bool send_tilt(const std::string &controller_id, uint8_t tilt, uint32_t ticket = 0);
 
   /// @brief Transmit one already-built, already-signed 1W frame as a burst.
   ///
@@ -294,9 +316,13 @@ class OneWayTransmitter {
   /// @param enrollment True for the frames of an enrollment gesture: the report then carries no wire
   ///        intent, so nothing the hub follows reacts to them.
   /// @param ticket Carried by the report of this attempt, failure included.
+  /// @param numeric_position True for send_position(): the report's frame is marked as a numeric position
+  ///        (OneWayFrameInfo::main_is_position), so what follows it reads the hub's own 50 % as a position
+  ///        and not as the force-open alias a heard frame with that byte is taken for.
   bool send_(const std::string &controller_id,
              const std::function<bool(IoFrame &, const OneWayControllerIdentity &, uint16_t)> &build,
-             const char *explicit_intent = "", bool enrollment = false, uint32_t ticket = 0);
+             const char *explicit_intent = "", bool enrollment = false, uint32_t ticket = 0,
+             bool numeric_position = false);
 
   /// send_enrollment()'s two gestures, split so each stays simple. The dispatcher resolves the
   /// identity once and hands it down.

@@ -49,7 +49,7 @@ names the day.
 5. **Code.** A new overload, `encode_private_register_read(reg_hi, reg_lo, parameter, out)` in
    `proto_private_registers.h`, builds `0C 60 <hi> <lo> <parameter>`. Its direction byte is the read constant for
    every input, so the read-only guarantee of the probes holds. `HeaterController::read_private_register()` takes an
-   optional `parameter`; every other read passes none. `programme_day_record()` in `proto_heating_programme.h` checks
+   optional `parameter`; every other read passes none. `programme_day_record()` in `device_heating_programme.h` checks
    an answer to a read of `0x011E` instead of a register value. `programme_day_layout()` and `ProgrammeDayLayout` are
    removed.
 

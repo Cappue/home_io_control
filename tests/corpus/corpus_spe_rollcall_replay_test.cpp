@@ -9,13 +9,14 @@
 ///
 /// Three shapes are covered: our own hub's roll-call answered by Somfy devices and by Atlantic AGILIA
 /// heaters (`rx` = the 0x2B replies only), VELUX windows' 0x2B replies to another controller's keyed roll-call,
-/// received by that controller (the replies only), and a passive capture of a real VELUX KLR300's roll-call, where the
+/// received by that controller (the replies only), and a passive capture of a real VELUX KLR 300's roll-call, where the
 /// hub's own 0x2A and the traffic around it are `rx` too — so only the 0x2B frames are decoded, and every per-device
 /// field is pinned per responder rather than assumed brand-wide.
 
 #include "corpus_generated.h"
 #include "proto_codecs.h"
 #include "proto_constants.h"
+#include "device_model.h"
 #include "proto_frame.h"
 
 #include "corpus_test_helpers.h"

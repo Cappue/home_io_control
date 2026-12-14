@@ -50,9 +50,11 @@ others, and adding a capability meant finding all of them.
 4. **Named positions are main-parameter values of the family.** The specification defines aliases such
    as the window opener's ventilation value per actuator profile, independent of the functional
    parameters (KLF 200 section 14.2; section 14.1 gives the stop value). Subtype 58 therefore keeps
-   them. `NAMED_POSITIONS` is the one table that pairs a position's feature bit, its main-parameter
-   value and the command that sends it; the frame builder, the value check
-   (`device_accepts_main_parameter()`), the command names and the Python companion buttons all read it.
+   them. `NAMED_POSITIONS` is the one table that pairs a position's feature bit and the command that sends
+   it; the value check (`device_accepts_main_parameter()`), the command names and the Python companion
+   buttons all read it. The main-parameter value of a position is written once, in the wire protocol's
+   `proto_main_parameters.h` (`command_main_parameter()`), which the frame builders and the value check
+   both read.
    `PARTIAL` (`0xD809`) runs the partial position stored in a garage opener, confirmed on the
    opener of issue #163. `PEDESTRIAN` (`0xD807`) has no public source and is experimental.
 
@@ -82,11 +84,13 @@ others, and adding a capability meant finding all of them.
    [ADR 0015](0015-table-driven-tuning-registry-with-a-sync-gate.md). A generator was not worth a build
    step for a table that changes rarely.
 
-9. **Keys a kind cannot use fail validation.** One helper, `require_feature()`, rejects a key when the
-   declared kind lacks a required bit or has a forbidden one, with a message that names the key, the
-   kind and what to remove. `silent:` requires `EXTENDED_POSITION_FRAME`; `dimmable: true` is refused
-   where the row is `MAIN_PARAMETER_ONLY` (the 6/0 row has no `LEVELS` on purpose, because `dimmable:`
-   decides that for lights). A config that declares no kind passes: nothing says what the device is.
+9. **Keys a kind cannot use fail validation.** One check, `validate_optional_keys()` over the rows of the
+   table of optional keys ([ADR 0166](0166-optional-yaml-keys-are-one-table-that-validation-and-the-suggested-yaml-read.md)),
+   rejects a key when the declared kind lacks a required bit or has a forbidden one, with a message that names
+   the key, the kind and what to declare or remove. `silent:` requires `EXTENDED_POSITION_FRAME`; `dimmable: true`
+   is refused where the row is `MAIN_PARAMETER_ONLY` (the 6/0 row has no `LEVELS` on purpose, because `dimmable:`
+   decides that for lights). These keys pass in a config that declares no kind: nothing says what the device is.
+   A key whose registers or data objects would go to such a device is refused there; its row says so.
 
 10. **A cover without `LEVELS` is a discrete cover.** It offers open, close and stop and no slider. It
     shows closed only when the device reports fully closed (inversion respected) and open for every

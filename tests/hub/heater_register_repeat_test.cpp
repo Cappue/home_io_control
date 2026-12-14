@@ -4,7 +4,7 @@
 
 #include "heater_controller.h"
 #include "decisions_registers.h"
-#include "proto_heating.h"
+#include "device_heating.h"
 #include "proto_private_registers.h"
 
 #include "corpus_test_helpers.h"
@@ -54,12 +54,6 @@ IoDevice *make_settled_radiator(HeaterControllerFixture &fx) {
   dev->model_checked = true;
   test::store_reading(*dev, DeviceReading::MAX_SETPOINT, 28.0F);
   return dev;
-}
-
-/// How often the sent frames read one register.
-std::ptrdiff_t reads_of(const HeaterControllerFixture &fx, uint8_t reg) {
-  const auto registers = sent_registers(fx);
-  return std::count(registers.begin(), registers.end(), reg);
 }
 
 }  // namespace

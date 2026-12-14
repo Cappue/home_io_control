@@ -6,7 +6,7 @@
 #include "hub_core.h"
 #include "proto_commands.h"
 #include "proto_frame.h"
-#include "proto_heating.h"
+#include "device_heating.h"
 #include "lr1121_firmware_decisions.h"
 #include "radio_lr1121_firmware_updater.h"
 
@@ -15,6 +15,7 @@
 #include "management_test_fixture.h"
 #include "stubs/radio_test_common.h"
 #include "stubs/scripted_spi.h"
+#include "hub_rig.h"
 
 #include <gtest/gtest.h>
 
@@ -25,21 +26,9 @@ using namespace management_test;
 
 namespace {
 
-class RefusalHub : public TestableManagementComponent {
- public:
-  using IOHomeControlComponent::exchange_and_record_;
-  using IOHomeControlComponent::RequestOptions;
-  using IOHomeControlComponent::RequestResult;
-  using IOHomeControlComponent::send_and_receive_;
-  using IOHomeControlComponent::poll_policy_;
-  using IOHomeControlComponent::lr1121_firmware_update_;
-  using IOHomeControlComponent::try_execute_operation_;
-  using IOHomeControlComponent::process_pending_operation_;
-};
-
 /// A hub with a heater "ABC123" on a MockRadio.
 struct Rig {
-  RefusalHub hub;
+  test::TestableHub hub;
   MockRadio radio;
   Rig() {
     setup_component(hub, radio);
@@ -222,7 +211,7 @@ TEST(HubExchangeRefusal, ARefusedExchangeEndsAsAFailedOneAndCountsNothingAgainst
 
   const auto result = rig.hub.exchange_and_record_("ABC123", rig.request(), response, {true, 1000, 3});
 
-  EXPECT_EQ(result, RefusalHub::RequestResult::FAILED);
+  EXPECT_EQ(result, RequestResult::FAILED);
   EXPECT_EQ(log.count('E'), 1u) << "the refusal is logged once, where it is made";
   EXPECT_EQ(dev->exchange_timeout_count, timeouts_before);
   EXPECT_EQ(dev->exchange_attempt_count, attempts_before);
@@ -241,7 +230,7 @@ TEST(HubExchangeRefusal, ACommandWhoseFrameCannotBeBuiltLeavesTheEarlierWindowAs
   const uint32_t deadline = rig.hub.poll_policy_.get_poll_deadline("ABC123");
   const uint32_t next_update = rig.hub.poll_policy_.get_next_update("ABC123");
 
-  const CommandAnswer answer = rig.hub.try_execute_operation_(
+  const CommandAnswer answer = rig.hub.actuators_.try_execute_operation(
       "ABC123", {"test command", false}, [](const IoDevice &) { return true; }, "any",
       [](IoFrame &, const IoDevice &) { return false; });
 
@@ -257,7 +246,7 @@ TEST(HubExchangeRefusal, ACommandAGuardRejectsEndsAsNotStartedWithOneWarning) {
   Rig rig;
   const test::LogCapture log;
 
-  const CommandAnswer answer = rig.hub.try_execute_operation_(
+  const CommandAnswer answer = rig.hub.actuators_.try_execute_operation(
       "ABC123", {"test command", false}, [](const IoDevice &) { return false; }, "any",
       [](IoFrame &, const IoDevice &) { return true; });
 
@@ -270,7 +259,7 @@ TEST(HubExchangeRefusal, ACommandWhoseFrameCannotBeBuiltEndsAsNotStartedWithOneW
   Rig rig;
   const test::LogCapture log(true);
 
-  const CommandAnswer answer = rig.hub.try_execute_operation_(
+  const CommandAnswer answer = rig.hub.actuators_.try_execute_operation(
       "ABC123", {"test command", false}, [](const IoDevice &) { return true; }, "any",
       [](IoFrame &, const IoDevice &) { return false; });
 
@@ -290,11 +279,13 @@ TEST(HubExchangeRefusal, ACommandForAnUnknownDeviceOrAnUnreadyHubEndsAsNotStarte
   const auto accepting = [](const IoDevice &) { return true; };
   const auto building = [](IoFrame &, const IoDevice &) { return true; };
 
-  EXPECT_EQ(rig.hub.try_execute_operation_("FFFFFF", {"test command", false}, accepting, "any", building).kind,
-            CommandAnswer::Kind::NOT_STARTED);
+  EXPECT_EQ(
+      rig.hub.actuators_.try_execute_operation("FFFFFF", {"test command", false}, accepting, "any", building).kind,
+      CommandAnswer::Kind::NOT_STARTED);
   rig.hub.initialized_ = false;
-  EXPECT_EQ(rig.hub.try_execute_operation_("ABC123", {"test command", false}, accepting, "any", building).kind,
-            CommandAnswer::Kind::NOT_STARTED);
+  EXPECT_EQ(
+      rig.hub.actuators_.try_execute_operation("ABC123", {"test command", false}, accepting, "any", building).kind,
+      CommandAnswer::Kind::NOT_STARTED);
   EXPECT_TRUE(rig.radio.get_tx_configs().empty());
 }
 

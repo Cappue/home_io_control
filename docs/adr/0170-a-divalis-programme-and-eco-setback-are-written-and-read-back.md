@@ -46,8 +46,8 @@ to another model could damage what it holds.
    [ADR 0105](0105-every-device-value-write-is-judged-by-one-rule-per-register.md) says. `set_programme_day` is named
    after the programme, not a register, and has its own path, `HeaterController::write_programme_day()`, outside the
    register table. This is the exception [ADR 0144](0144-the-hub-keeps-a-register-heaters-clock-in-step-with-an-optional-time-source.md)
-   made for the clock: a multi-byte value that fits no row. Its layout and encoding live in `proto_heating_programme.h`
-   and `proto_heating_programme.cpp`.
+   made for the clock: a multi-byte value that fits no row. Its layout and encoding live in `device_heating_programme.h`
+   and `device_heating_programme.cpp`.
 2. **The programme layout is the Divali's only, checked three ways before any write.** The hub reads the model name
    register `0x0119` and writes nothing unless the name starts with "Divali" (case-insensitive). It then reads the
    day's register and checks its size. Last, it checks that every record in it starts with its own day byte. A towel

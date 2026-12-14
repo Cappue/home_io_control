@@ -1,19 +1,28 @@
 # Linked remotes and sender events
 <!-- doxygen-label: cfg_remotes -->
 
-Two ways to make the hub react to a physical 1W remote or sensor: **linked remotes** keep an
-entity's state fresh when someone presses a wall switch, and **sender events** turn a press into a
-trigger for your automations. Both are receive-only — see [Sending 1W commands](oneway-transmit.md) for
-the transmit side. The hub's own one-way identities do not use `linked_remotes`: a device follows them
-through [`drives:`](oneway-transmit.md#following-a-device-the-identity-drives).
+The hub hears the one-way (1W) remotes and sensors of your installation. **Linked remotes** keep
+an entity's state fresh when someone presses a wall switch, and **sender events** turn a press
+into a trigger for your automations. Both only listen; [Sending 1W commands](oneway-transmit.md) is
+the transmit side.
+
+| You want | Key | Where |
+|---|---|---|
+| The cover in Home Assistant to follow a press on its remote | `linked_remotes:` on the entity | [Linked remotes](#linked-remotes) |
+| An automation to run when a button is pressed or a sensor fires | `exposed_senders:` on the hub | [Sender events](#sender-events-remote-buttons-and-sensors) |
+
+The hub's own one-way identities do not use `linked_remotes`: a device follows them through
+[`drives:`](oneway-transmit.md#following-a-device-the-identity-drives).
 
 ## Linked remotes
 
-Physical IO-Homecontrol remotes (wall switches, handheld remotes, wind sensors) use the 1W (one-way) protocol to send commands. Unlike 2W devices that address a specific device ID, 1W remotes broadcast to a type-class address (e.g., "all awning devices"). This means the controller cannot automatically detect which of your devices a particular remote controls — you need to configure the link explicitly.
+Wall switches, handheld remotes and wind sensors send 1W commands. A 1W remote does not address one
+device: it broadcasts to a class of devices, such as all awnings. The hub therefore cannot tell
+which of your devices a remote controls, so you name the link in the YAML.
 
 ### Why link a remote?
 
-Without `linked_remotes`, when someone presses a wall remote, the device moves but the controller doesn't know about it until the next scheduled poll. With `linked_remotes` configured, the controller overhears the remote's radio traffic and immediately polls the device for its new position (with a configurable poll interval).
+Without `linked_remotes`, when someone presses a wall remote, the device moves and the hub does not learn of it until its next command or status refresh. With `linked_remotes` configured, the hub overhears the remote's radio traffic and immediately polls the device for its new position (with a configurable poll interval).
 
 ### Finding your remote's node ID
 
@@ -38,7 +47,7 @@ logger:
 
 **Notes:**
 - Each button press may produce multiple log lines (a CMD 0x20 beacon and a CMD 0x00 execute). The source ID is the same on all of them — use either one.
-- Wind and rain sensors also show up with `originator=wind_sensor` or `originator=rain_sensor`. These can be linked the same way if you want the controller to react to sensor-triggered movements.
+- Wind and rain sensors also show up with `originator=wind_sensor` or `originator=rain_sensor`. These can be linked the same way if you want the hub to react to sensor-triggered movements.
 - If you have multiple remotes, press each one separately and note which ID appears for each.
 - Devices nearby on the same frequency will also appear in the log. If you're unsure which ID belongs to your remote, press the button a few times and look for the ID that consistently appears at the same time.
 
@@ -115,7 +124,7 @@ for a while after a press, and a second press on another remote a few seconds la
 hub's own transmissions. Then the device does not move, because the remote's frame never reached it,
 and the entity keeps its old state until the next press the hub hears, a command to the entity, or
 another controller's traffic to the device. Low-power devices make it likelier, because each wake-up
-preamble keeps the transmitter busy for about 0.2 s. See
+preamble keeps the transmitter busy for about half a second. See
 [issue #209](https://github.com/laberning/home_io_control/issues/209). On a cover,
 `status_refresh_interval` limits how long the old state can stay: see
 [Refreshing the status at rest](cover.md#refreshing-the-status-at-rest). Two tuning parameters
@@ -129,7 +138,7 @@ hub's polls that followed a press (a device that does not answer is read once mo
 |-------|---------|
 | `1W remote XXXXXX` | The remote's 6-character node ID |
 | `dst-class=all` / `dst-class=vertical_exterior_awning` | The broadcast device-type class the frame is addressed to. Remotes often send the same press to a class and to `all`, so this does not tell you what the remote drives |
-| `EXECUTE(0x00) CLOSE` | The command: OPEN, CLOSE, STOP, FAVORITE, VENT, a numeric position, or a dim step such as `DIM UP 2` (see [Dim steps](#dim-steps)) |
+| `EXECUTE(0x00) CLOSE` | The command: OPEN, CLOSE, STOP, FAVORITE, VENT, a numeric position, a dim step such as `DIM UP 2` (see [Dim steps](#dim-steps)), or a slat tilt such as `TILT +7%` (see [Tilt steps](#tilt-steps)) |
 | `originator=user_remote` | Who triggered the command (user, wind sensor, rain sensor, timer, etc.). Missing when the frame carries no originator and no priority |
 | `priority=user_high` | The ACEI priority level of the command. Missing together with `originator` |
 | `(linked → 30E1F2)` | Shown when the remote is already configured — confirms the link is active |
@@ -137,13 +146,13 @@ hub's polls that followed a press (a device that does not answer is read once mo
 
 ## Sender events (remote buttons and sensors)
 
-Every decoded 1W transmission is DEBUG-logged (see "Linked remotes" above), regardless of configuration. Additionally, senders on the `exposed_senders` allowlist fire an `esphome.home_io_control_sender_event` event to Home Assistant and run [`on_sender_event:`](#reacting-to-a-press-in-the-devices-own-automations) on the device, so you can trigger automations directly from a physical remote press — including a remote that doesn't control any device you own an entity for (e.g. a spare remote you want to repurpose as a trigger).
+Every decoded 1W transmission is logged at DEBUG, whatever the configuration. Additionally, senders on the `exposed_senders` allowlist fire an `esphome.home_io_control_sender_event` event to Home Assistant and run [`on_sender_event:`](#reacting-to-a-press-in-the-devices-own-automations) on the device, so you can trigger automations directly from a physical remote press — including a remote that doesn't control any device you own an entity for (e.g. a spare remote you want to repurpose as a trigger).
 
 "Sender" is deliberately not "remote": handheld/wall remotes and wind/rain sensors use the exact same 1W broadcast mechanism and the same node-ID addressing — a wind sensor is another device that broadcasts a command (e.g. "close due to wind") with `originator=wind_sensor` instead of `originator=user_remote`. From the radio's perspective they're indistinguishable except for that one payload byte, so `exposed_senders` (like `linked_remotes`) works identically for either: a wind or rain sensor's node ID can go in this list the same way a handheld remote's can.
 
 ### Why this is opt-in
 
-1W frames are unencrypted broadcasts to a type-class address (e.g., "all awning devices") — there is no ownership marker on the radio protocol. Your controller can overhear a neighbor's remote (or sensor) as easily as your own if it's in range. Firing an event for every overheard transmission could mean your automations see a neighbor's button presses, so `exposed_senders` defaults to an **empty list**: nothing fires an event until you explicitly add its node ID.
+1W frames are unencrypted broadcasts to a type-class address (e.g., "all awning devices") — there is no ownership marker on the radio protocol. Your hub can overhear a neighbour's remote (or sensor) as easily as your own if it's in range. Firing an event for every overheard transmission could mean your automations see a neighbour's button presses, so `exposed_senders` defaults to an **empty list**: nothing fires an event until you explicitly add its node ID.
 
 This is a separate mechanism from `linked_remotes` (which drives optimistic status polling for a device you own):
 
@@ -179,7 +188,7 @@ The event is a Home Assistant event, so it needs `api:` and a connected client. 
 | `target_class` | Address classification: `unicast`, `broadcast_all`, `broadcast_type`, `discovery`, or `unknown_broadcast` |
 | `target_type` | The broadcast device-type class the sender addresses (e.g. `vertical_exterior_awning`, or `unknown` for an all-devices broadcast) |
 | `cmd` | The command name and hex code, e.g. `execute(0x00)` |
-| `intent` | The decoded command: `OPEN`, `CLOSE`, `STOP`, `FAVORITE`, `VENT`, a numeric position, or a dim step such as `DIM UP 2` (see [Dim steps](#dim-steps)) |
+| `intent` | The decoded command: `OPEN`, `CLOSE`, `STOP`, `FAVORITE`, `VENT`, a numeric position, a dim step such as `DIM UP 2` (see [Dim steps](#dim-steps)), or a slat tilt such as `TILT +7%` (see [Tilt steps](#tilt-steps)) |
 | `originator` | Who triggered the command (`user_remote`, `wind_sensor`, `rain_sensor`, `timer`, etc.). The key is missing when the frame carries none, as the UP press of a VELUX 3UR B01 does |
 | `acei_level` | The ACEI priority level of the command. Missing together with `originator` |
 | `linked` | `"true"` if this sender is also in some entity's `linked_remotes` list, `"false"` otherwise |
@@ -188,6 +197,14 @@ The event is a Home Assistant event, so it needs `api:` and a connected client. 
 ### Dim steps
 
 The wheel of a Somfy Situo 5 Variation A/M io Pure II sends one frame per turn, and the intent names the direction and the number of detents: `DIM UP 1` is one click up, `DIM DOWN 4` is four clicks down in one frame. On a Somfy LIGHT VAR io dimmer one detent changes the brightness by 5 %, so `DIM UP 4` raises it by 20 % (issue #304). The frame names no position, so a linked light keeps its shown level when the hub hears a step and shows the new level after the read that follows.
+
+### Tilt steps
+
+A remote that tilts the slats of a venetian blind sends the tilt in the frame's third functional parameter. The wheel of a Somfy Situo 5 Variation io sends one frame per turn with the main parameter "current position" and a step in that parameter, and the intent names the step on the scale Home Assistant uses, where 100 % is open: `TILT +7%` turns the slats 7 points toward open, `TILT -56%` 56 points toward closed. A tenth shows only when it is not zero. A frame that sets an absolute angle reads `TILT 40%`, and a frame that also moves the blind keeps its command in front (`CLOSE TILT -7%`). A STOP of the same remote carries "current" in that parameter and stays `STOP`.
+
+The text assumes a blind whose third parameter is the slat orientation, as for exterior venetian blinds; the same parameter means the travel speed on an interior venetian blind. A linked cover of an exterior venetian blind adjusts the tilt it shows by the step once it knows a tilt, as [Tilting the slats](oneway-transmit.md#tilting-the-slats) describes; before that, and on any other kind, a step leaves the shown state as it is (a closed cover stays closed, and a cover with travel times stops its estimate where it is, because the blind stops to turn the slats). A linked two-way device is read after the frame as after any other. Captures: `tests/corpus/captures/oneway/somfy_situo_5_variation_oneway_venetian_blind_wheel_sx1262.yaml` and, from another remote with a step of 8 points, `tests/corpus/captures/statuspoll/tilt_cover_statuspoll_linked_remote_triggers.yaml`.
+
+One click toward more light reads `TILT +7%` on a Somfy Situo 5 Variation io with exterior venetian blinds ([pull request #306](https://github.com/laberning/home_io_control/pull/306)). If a turn that opens your slats reads `TILT -7%`, report it in an issue with the log line.
 
 ### Auto/manual switches
 
@@ -214,9 +231,10 @@ What to know:
 - **Only the flip carries the state.** The switch's up and down presses are the same in A and in M, so a flip the
   hub did not hear stays wrong until the next flip.
 - **A wired switch sends nothing.** A Smoove Uno io wired to the motor puts no frame on the air, so the hub cannot
-  hear its flips.
+  hear its flips; a cover with `automation_lock: true` asks its motor instead, up to an hour late.
 - **A cover can show the lock.** With `automation_lock: true` a cover's [Automation Locked](cover.md#automation-lock)
-  sensor follows the flips of a switch in its `linked_remotes` and the motor's answers to moves at automation priority.
+  sensor follows the flips of a switch in its `linked_remotes`, the motor's answers to moves at automation priority and
+  the motor's own answer to the hub's lock read.
 
 Evidence: `tests/corpus/captures/oneway/somfy_smoove_am_oneway_switch_to_auto_sx1262.yaml`,
 `tests/corpus/captures/oneway/somfy_smoove_am_oneway_switch_to_manual_sx1262.yaml`,
@@ -259,7 +277,7 @@ The automation gets these variables:
 |---|---|---|
 | `data` | map of text | Every field of the [event data](#event-data), under the same names |
 | `remote_id` | text | The sender's 6-character node ID |
-| `intent` | text | The decoded command: `OPEN`, `CLOSE`, `STOP`, `FAVORITE`, `VENT`, a numeric position, or a dim step such as `DIM UP 2` (see [Dim steps](#dim-steps)) |
+| `intent` | text | The decoded command: `OPEN`, `CLOSE`, `STOP`, `FAVORITE`, `VENT`, a numeric position, a dim step such as `DIM UP 2` (see [Dim steps](#dim-steps)), or a slat tilt such as `TILT +7%` (see [Tilt steps](#tilt-steps)) |
 
 ```yaml
 home_io_control:

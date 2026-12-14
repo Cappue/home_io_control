@@ -5,11 +5,10 @@
 #include "proto_commands.h"
 
 #include "proto_device_kinds.h"
-#include "proto_heating_profiles.h"
 
 #include "proto_constants.h"
 #include "proto_crypto.h"
-#include "proto_device_types.h"
+#include "proto_main_parameters.h"
 #include "proto_value_codecs.h"
 
 #include <algorithm>
@@ -61,7 +60,7 @@ constexpr uint8_t EXECUTE_ORIGINATOR = ORIGINATOR_USER_REMOTE;
 /// ACEI byte for execute commands — composed from priority and validity bits.
 ///
 /// Level=3 (user_default), matching what a real 2W hub puts on the air: a third-party capture of a
-/// Velux KIG300 commanding a Somfy RS100 shows its EXECUTE payload as `01 63 C8 00 80 32 00 00` —
+/// VELUX KIG 300 commanding a Somfy RS100 shows its EXECUTE payload as `01 63 C8 00 80 32 00 00` —
 /// ACEI 0x63, level 3. The 0x43 (user_high) alternative comes from a 1W remote's published vector
 /// (tests/corpus/captures/oneway/reference_1w_oneway_execute_iv_vector.yaml), not a 2W hub, and a
 /// handheld remote claiming a higher priority than a home-automation hub is unsurprising.
@@ -103,8 +102,8 @@ constexpr uint8_t EXECUTE_ACEI_FORCE_OPEN =
 /// TODO(hardware-verify): unconfirmed against a real hub — same caveat as KEY_EXTRACTION_DISCOVER_RESP_FLAGS.
 constexpr uint16_t KEY_EXTRACTION_DISCOVER_RESP_TIMESTAMP = 0x000E;
 
-/// Mask for the low byte of a 16-bit field split across 2 wire bytes — same big-endian split
-/// proto_codecs.cpp's decode side uses (DISCOVERY_TIMESTAMP_MSB_SHIFT there).
+/// Mask for the low byte of a 16-bit field split across 2 wire bytes — the same big-endian split
+/// the discovery decode reads (decode_discovery_response(), device_model.cpp).
 ///
 /// This is one of several file-local 0xFF low-byte masks in this codebase (see also
 /// RANDOM_LOW_BYTE_MASK in key_extraction_responder.cpp and the inline `& 0xFF` uses in
@@ -127,7 +126,7 @@ constexpr uint8_t EXECUTE_POSITION_PROFILE = 0x06;
 ///
 /// A Somfy hub commanding one RS100, same command and direction, with only the app's "silent
 /// operation" toggle flipped, differs by exactly this one byte (`... D8 06 00` normal vs.
-/// `... D8 05 00` silent); this hub follows Somfy's encoding rather than Velux's (which uses a
+/// `... D8 05 00` silent); this hub follows Somfy's encoding rather than VELUX's (which uses a
 /// different byte, `80 32 00 00`, and omits the extended block entirely for a normal move) because
 /// this hub's own hardware matches Somfy byte for byte. A cover set to TravelSpeed::MOTOR_DEFAULT
 /// gets that block-less form (create_execute_main_parameter()).
@@ -215,16 +214,8 @@ inline std::array<uint8_t, EXECUTE_PAYLOAD_SIZE> make_position_payload(uint8_t a
 
 // === 1W execute (CMD 0x00) frame assembly ===
 
-/// 1W execute command parameters: origin(1) + acei(1) + main[2] + fpi1(1) + fpi2(1). This is the
-/// 6-byte "special" payload form, which 1W uses even for numeric positions (unlike 2W's 8-byte
-/// create_execute_position() layout).
-constexpr uint8_t ONEWAY_EXECUTE_PARAMS_SIZE = 6;
-/// Size of one functional-parameter value on the wire.
-constexpr uint8_t ONEWAY_EXECUTE_FP_VALUE_SIZE = 2;
-/// Parameter bytes when FP1 is present: the 6-byte form plus FP1's value, which sits between the
-/// FPI1 bitmap and FPI2 (the layout of the light-class EXECUTEs in
-/// tests/corpus/captures/oneway/somfy_smoove_oneway_held_press_on_air.yaml).
-constexpr uint8_t ONEWAY_EXECUTE_PARAMS_SIZE_WITH_FP1 = ONEWAY_EXECUTE_PARAMS_SIZE + ONEWAY_EXECUTE_FP_VALUE_SIZE;
+// The layout constants of the parameter block (ONEWAY_EXECUTE_PARAMS_SIZE and the offsets of FPI1, FP1 and FPI2) live
+// in proto_constants.h so decode_1w_frame() reads the layout this builder writes.
 // ONEWAY_EXECUTE_ACEI (the Somfy-shaped default) and ONEWAY_EXECUTE_ACEI_VELUX live in
 // proto_constants.h so oneway_controller.h's resolve_oneway_wire_profile() can name them without
 // the protocol layer depending on the controller layer. build_1w_execute() takes the ACEI as a
@@ -234,16 +225,6 @@ constexpr uint8_t ONEWAY_EXECUTE_PARAMS_SIZE_WITH_FP1 = ONEWAY_EXECUTE_PARAMS_SI
 /// Largest 1W execute declared payload: the FP1 form's parameters + sequence + MAC = 16 bytes.
 constexpr uint8_t ONEWAY_EXECUTE_PAYLOAD_SIZE_MAX =
     ONEWAY_EXECUTE_PARAMS_SIZE_WITH_FP1 + ONEWAY_SEQUENCE_SIZE + HMAC_SIZE;
-/// Parameter offsets: origin, ACEI and the 2-byte main parameter come first (offsets 0-3), then FPI1. In the
-/// FP1 form FP1's two value bytes follow FPI1 and FPI2 comes last; without it FPI2 follows FPI1 directly.
-constexpr uint8_t ONEWAY_EXECUTE_FPI1_OFFSET = 4;
-constexpr uint8_t ONEWAY_EXECUTE_FP1_OFFSET = ONEWAY_EXECUTE_FPI1_OFFSET + 1;
-constexpr uint8_t ONEWAY_EXECUTE_FPI2_OFFSET_PLAIN = ONEWAY_EXECUTE_FPI1_OFFSET + 1;
-constexpr uint8_t ONEWAY_EXECUTE_FPI2_OFFSET_WITH_FP1 = ONEWAY_EXECUTE_FP1_OFFSET + ONEWAY_EXECUTE_FP_VALUE_SIZE;
-/// FPI1 bit announcing FP1 (FPI1 bit 7 = FP1 ... bit 0 = FP8).
-constexpr uint8_t ONEWAY_EXECUTE_FPI1_FP1 = 0x80;
-/// FPI1 / FPI2 of the frames without functional parameters: nothing announced.
-constexpr uint8_t ONEWAY_EXECUTE_FPI_NONE = 0x00;
 
 /// Shared frame-header setup for every 1W broadcast builder (build_1w_execute(),
 /// create_1w_add_controller(), create_1w_remove_controller()): all three address a device-class
@@ -276,17 +257,19 @@ void init_1w_broadcast_frame(IoFrame &f, const uint8_t src[NODE_ID_SIZE], Device
 /// derive `main0`/`main1`; every other byte on the wire is identical, so this is the one place
 /// that wiring lives — a second copy would risk drifting from the published IV vector this
 /// span is pinned against. See init_1w_broadcast_frame() above for why ctrl1 always comes out 0
-/// here. Without `fp1` the payload is the 14-byte form, with it 16 bytes: FPI1 = FP1 present, the
+/// here. Without `fp` the payload is the 14-byte form, with it 16 bytes: FPI1 = that parameter's bit, the
 /// two value bytes, then FPI2 (nothing). The MAC span grows with the parameters.
 bool build_1w_execute(IoFrame &f, const uint8_t src[NODE_ID_SIZE], DeviceType target_type, uint8_t main0, uint8_t main1,
                       uint16_t sequence, const uint8_t controller_key[AES_KEY_SIZE], uint8_t acei, bool broadcast_all,
-                      std::optional<uint16_t> fp1) {
+                      std::optional<OneWayExecuteFp> fp) {
+  if (fp.has_value() && (fp->number == 0 || fp->number > ONEWAY_EXECUTE_FP_MAX))
+    return false;
   uint8_t payload[ONEWAY_EXECUTE_PAYLOAD_SIZE_MAX] = {EXECUTE_ORIGINATOR, acei, main0, main1};
   uint8_t params_size = 0;
-  if (fp1.has_value()) {
-    payload[ONEWAY_EXECUTE_FPI1_OFFSET] = ONEWAY_EXECUTE_FPI1_FP1;
-    payload[ONEWAY_EXECUTE_FP1_OFFSET] = static_cast<uint8_t>(*fp1 >> BITS_PER_BYTE);
-    payload[ONEWAY_EXECUTE_FP1_OFFSET + 1] = static_cast<uint8_t>(*fp1 & MAIN_PARAMETER_LOW_BYTE_MASK);
+  if (fp.has_value()) {
+    payload[ONEWAY_EXECUTE_FPI1_OFFSET] = fp_bitmap_bit(fp->number);
+    payload[ONEWAY_EXECUTE_FP1_OFFSET] = static_cast<uint8_t>(fp->value >> BITS_PER_BYTE);
+    payload[ONEWAY_EXECUTE_FP1_OFFSET + 1] = static_cast<uint8_t>(fp->value & MAIN_PARAMETER_LOW_BYTE_MASK);
     payload[ONEWAY_EXECUTE_FPI2_OFFSET_WITH_FP1] = ONEWAY_EXECUTE_FPI_NONE;
     params_size = ONEWAY_EXECUTE_PARAMS_SIZE_WITH_FP1;
   } else {
@@ -422,7 +405,7 @@ bool create_clear_stored_position(IoFrame &f, const uint8_t *own, const uint8_t 
 /// always wire-position 0: IoDevice::inverted devices (e.g. horizontal awnings) have open/close
 /// swapped, so their fully-open wire position is 100. Hardcoding 0 here would, on a real inverted
 /// awning, target its already-*closed* resting position — a confirmed no-op rather than a lock
-/// bypass. The caller (execute_device_command_() in hub_operations.cpp) is responsible for
+/// bypass. The caller (ActuatorController::execute_device_command() in actuator_controller.cpp) is responsible for
 /// resolving the correct value from the target IoDevice.
 bool create_force_open(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool low_power, uint8_t open_position) {
   init_request(f, own, dst, low_power);
@@ -534,11 +517,11 @@ bool create_execute_heating_level(IoFrame &f, const uint8_t *own, const uint8_t 
 /// for the full contract.
 bool create_1w_execute_position(IoFrame &f, const uint8_t src[NODE_ID_SIZE], DeviceType target_type, uint8_t position,
                                 uint16_t sequence, const uint8_t controller_key[AES_KEY_SIZE], uint8_t acei,
-                                bool broadcast_all, std::optional<uint16_t> fp1) {
+                                bool broadcast_all, std::optional<OneWayExecuteFp> fp) {
   if (position > POSITION_PERCENT_MAX)
     return false;
   return build_1w_execute(f, src, target_type, static_cast<uint8_t>(POSITION_WIRE_SCALE * position), 0x00, sequence,
-                          controller_key, acei, broadcast_all, fp1);
+                          controller_key, acei, broadcast_all, fp);
 }
 
 /// Build a 1W named-command execute frame (CMD 0x00) targeting a device class. See
@@ -549,7 +532,7 @@ bool create_1w_execute_position(IoFrame &f, const uint8_t src[NODE_ID_SIZE], Dev
 /// returns false, matching 2W's create_execute_command().
 bool create_1w_execute_command(IoFrame &f, const uint8_t src[NODE_ID_SIZE], DeviceType target_type, CoverCommand cmd,
                                uint16_t sequence, const uint8_t controller_key[AES_KEY_SIZE], uint8_t acei,
-                               bool broadcast_all, std::optional<uint16_t> fp1) {
+                               bool broadcast_all, std::optional<OneWayExecuteFp> fp) {
   // 1W has no partial or pedestrian encoding, so only these three commands are sent, whatever
   // NAMED_POSITIONS lists.
   if (cmd != CoverCommand::STOP && cmd != CoverCommand::FAVORITE && cmd != CoverCommand::VENT)
@@ -559,7 +542,7 @@ bool create_1w_execute_command(IoFrame &f, const uint8_t src[NODE_ID_SIZE], Devi
     return false;
   const auto main0 = static_cast<uint8_t>(main_parameter >> BITS_PER_BYTE);
   const auto main1 = static_cast<uint8_t>(main_parameter & MAIN_PARAMETER_LOW_BYTE_MASK);
-  return build_1w_execute(f, src, target_type, main0, main1, sequence, controller_key, acei, broadcast_all, fp1);
+  return build_1w_execute(f, src, target_type, main0, main1, sequence, controller_key, acei, broadcast_all, fp);
 }
 
 /// Build a 1W add-controller frame (CMD 0x30). See proto_commands.h for the full contract,
@@ -669,8 +652,7 @@ bool create_write_private(IoFrame &f, const uint8_t *own, const uint8_t *dst, bo
 bool create_execute_tilt(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool low_power, uint8_t tilt_percent) {
   init_request(f, own, dst, low_power);
 
-  auto const tilt_value =
-      static_cast<uint16_t>((POSITION_PERCENT_MAX - tilt_percent) * STATUS_POS_MAX / POSITION_PERCENT_MAX);
+  const uint16_t tilt_value = tilt_parameter(tilt_percent);
   uint8_t d[EXECUTE_PAYLOAD_SIZE] = {EXECUTE_ORIGINATOR,
                                      EXECUTE_ACEI,
                                      POS_UNKNOWN,
@@ -689,8 +671,7 @@ bool create_execute_position_and_tilt(IoFrame &f, const uint8_t *own, const uint
     return false;
   init_request(f, own, dst, low_power);
 
-  auto const tilt_value =
-      static_cast<uint16_t>((POSITION_PERCENT_MAX - tilt_percent) * STATUS_POS_MAX / POSITION_PERCENT_MAX);
+  const uint16_t tilt_value = tilt_parameter(tilt_percent);
   uint8_t d[EXECUTE_PAYLOAD_SIZE] = {EXECUTE_ORIGINATOR,
                                      EXECUTE_ACEI,
                                      static_cast<uint8_t>(2 * position),
@@ -941,8 +922,8 @@ bool create_discovery_request(IoFrame &f, const uint8_t *own, uint8_t command, c
       uint8_t nonce[HMAC_SIZE];
       crypto::generate_challenge(nonce);
       // The HMAC covers the command byte *alone*, with the nonce as the challenge — not the
-      // nonce as transcript data, which is what this built until real bytes settled it (a Velux
-      // KLR200's own 0x2A, tests/corpus/captures/pairing/velux_kux100_pairing_full.yaml, recomputed
+      // nonce as transcript data, which is what this built until real bytes settled it (a VELUX
+      // KLR 200's own 0x2A, tests/corpus/captures/pairing/velux_kux100_pairing_full.yaml, recomputed
       // under that installation's key). The old [cmd, nonce] transcript produced an HMAC no
       // device could verify, so every 0x2A we emitted was silently unanswerable.
       uint8_t hmac[HMAC_SIZE];
@@ -1076,15 +1057,15 @@ bool recover_key_from_pull(const IoFrame &request, const uint8_t transfer_payloa
 
 /// Build a key-init request (0x31) to start the pairing key exchange with a discovered device.
 bool create_key_init(IoFrame &f, const uint8_t *own, const uint8_t *dst) {
-  // low_power=true, no ACK: the pairing key-init keeps the fixed `48 20` shape it was
-  // hardware-validated at (ADR 0029's out-of-scope note).
+  // low_power=true, no ACK: the pairing key-init keeps the fixed `48 20` shape that was
+  // confirmed on hardware (ADR 0029's out-of-scope note).
   return create_controller_start_frame(f, own, dst, CMD_KEY_INIT, /*low_power=*/true, /*ack=*/false);
 }
 
 /// Build a key-transfer frame (0x32) containing the system key encrypted with the transfer key.
 bool create_key_transfer(IoFrame &f, IoFrame &old_frame, const uint8_t *dst, const uint8_t *src,
                          const uint8_t key[AES_KEY_SIZE], const uint8_t challenge[HMAC_SIZE]) {
-  // low_power=true: the pairing key-transfer keeps a fixed frame shape, hardware-validated as-is.
+  // low_power=true: the pairing key-transfer keeps a fixed frame shape, confirmed on hardware as-is.
   // It is a non-start continuation frame and stays outside the per-device low_power rule (ADR 0029).
   init_two_way(f, FramePart::CONTINUATION, src, dst, /*low_power=*/true);
   // The pairing capture we matched derives the IV from the previous command byte only. Treating
@@ -1175,7 +1156,7 @@ bool create_challenge_resp(IoFrame &f, const uint8_t *dst, const uint8_t *src, c
 /// TODO(hardware-verify): ctrl1 is 0x00 here (no CTRL1_PRIORITY), matching every other device-role
 /// builder in this file, but the one real capture of this command
 /// (tests/corpus/captures/pairing/velux_kux100_pairing_full.yaml line 87) shows CTRL1_PRIORITY set on the
-/// KLR200's 0x37. In that same capture the device also mirrors CTRL1_PRIORITY from whatever the
+/// KLR 200's 0x37. In that same capture the device also mirrors CTRL1_PRIORITY from whatever the
 /// hub's preceding request set, and its 0x36 request is the one request in the whole exchange that
 /// sets PRIORITY — but every other device-role builder here also emits ctrl1=0 against frames that
 /// same capture shows with reserved/other bits set, and those builders are hardware-confirmed
@@ -1199,7 +1180,7 @@ bool create_challenge_resp_device_role(IoFrame &f, const uint8_t *dst, const uin
 /// The response is sent on all 3 channels to ensure the device receives it.
 bool create_status_update_resp(IoFrame &f, const uint8_t *own, const uint8_t *dst) {
   // end=true: final frame. low_power=true: this device-role response keeps a fixed shape,
-  // hardware-validated as-is, and stays outside the per-device low_power rule (ADR 0029).
+  // confirmed on hardware as-is, and stays outside the per-device low_power rule (ADR 0029).
   init_two_way(f, FramePart::FINAL, own, dst, /*low_power=*/true);
   return set_cmd(f, CMD_STATUS_UPDATE_RESP, STATUS_UPDATE_ACK_PAYLOAD, sizeof(STATUS_UPDATE_ACK_PAYLOAD));
 }
@@ -1207,8 +1188,8 @@ bool create_status_update_resp(IoFrame &f, const uint8_t *own, const uint8_t *ds
 /// Build a set-config command (0x6F) to tell the device to automatically send status updates
 /// when controlled by any remote (not just us). Not all devices support this.
 bool create_set_config1(IoFrame &f, const uint8_t *own, const uint8_t *dst) {
-  // low_power=true: this pairing phase-3 config write keeps the fixed `4D 20` CTRL bytes it was
-  // hardware-validated at; the per-device low_power rule deliberately does not reach pairing
+  // low_power=true: this pairing phase-3 config write keeps the fixed `4D 20` CTRL bytes that were
+  // confirmed on hardware; the per-device low_power rule deliberately does not reach pairing
   // frames (ADR 0029). Its preamble is chosen by the pairing engine, not by this flag alone.
   init_request(f, own, dst, /*low_power=*/true);
   // Set-config payload matched from working controller captures.

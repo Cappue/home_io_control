@@ -31,17 +31,19 @@
 #include "esphome/components/spi/spi.h"
 #include "proto_codecs.h"
 #include "proto_device_kinds.h"
-#include "proto_device_readings.h"
+#include "device_readings.h"
 #include "proto_frame.h"
-#include "proto_heater_clock.h"
-#include "proto_heater_push.h"
-#include "proto_heating.h"
-#include "proto_heating_profiles.h"
+#include "device_heater_clock.h"
+#include "device_heater_push.h"
+#include "device_heating.h"
+#include "device_heating_profiles.h"
+#include "device_transfer_tables.h"
 #include "radio_interface.h"
 #include "tuning_config.h"
 #include "hub_exchange.h"
 #include "decisions_oneway.h"
 #include "decisions_attempts.h"
+#include "automation_lock_tracker.h"
 #include "decisions_automation_lock.h"
 #include "decisions_status.h"
 #include "hub_pairing.h"
@@ -54,6 +56,8 @@
 #include "hub_events.h"
 #include "management_actions.h"
 #include "native_api_link.h"
+#include "actuator_controller.h"
+#include "reading_poller.h"
 #include "heater_controller.h"
 #include "transfer_reader.h"
 #include "hub_ports.h"
@@ -63,14 +67,14 @@
 #include "oneway_key_adoption.h"
 #include "oneway_receiver.h"
 #include "overheard_frame_observer.h"
-#include "device_event_log.h"
+#include "last_device_event.h"
 // lr1121_firmware_update_controller.h forward-declares FlashDecision / BootloaderUpgradePath /
 // Lr1121FirmwareUpdater so lr1121_firmware_decisions.h and radio_lr1121_firmware_updater.h are
 // NOT pulled into hub_core.h — that header weight stays in the collaborator's .cpp alone.
 #include "lr1121_firmware_update_controller.h"
-#include "bridge_firmware_update_controller.h"
-#ifdef IOHOME_BRIDGE_FIRMWARE_UPDATE
-#include "bridge_firmware_image.h"  // generated: the carried image
+#include "coprocessor_firmware_update_controller.h"
+#ifdef IOHOME_COPROCESSOR_FIRMWARE_UPDATE
+#include "coprocessor_firmware_image.h"  // generated: the carried image
 #endif
 #ifdef IOHOME_BRIDLE
 #include "uart_byte_stream.h"
@@ -118,7 +122,8 @@ static constexpr uint32_t PAIRING_STALE_PRESS_MS = 1000;
 /// Inherits SPIDevice so that ESPHome's Python codegen can configure SPI pins.
 /// Implements SpiAccess to provide the radio driver with SPI bus access.
 /// Implements the three entity ports of hub_ports.h (HubDevicePort, HubHeatingPort, HubControlPort): the
-/// entity platforms reach the hub only through them.
+/// entity platforms reach the hub only through them. A port method that a collaborator answers (HeaterController,
+/// KeyExtractionResponder and the others) is an inline one-line forwarder here, so the work stays in the collaborator.
 /// @ingroup hioc_hub
 class IOHomeControlComponent : public Component,
                                public spi::SPIDevice<spi::BIT_ORDER_MSB_FIRST, spi::CLOCK_POLARITY_LOW,
@@ -142,6 +147,11 @@ class IOHomeControlComponent : public Component,
         native_api_link_(management_actions_, hub_events_),
         heater_controller_(node_id_, &initialized_, &radio_, registry_, poll_policy_, exchange_engine_,
                            this->make_heater_controller_hub_()),
+        actuators_(node_id_, &initialized_, registry_, poll_policy_, tuning_, this->make_actuator_controller_hub_()),
+        readings_(node_id_, &initialized_, &radio_, registry_, device_reading_poll_policy_,
+                  this->make_device_reading_poller_hub_()),
+        automation_lock_(node_id_, &initialized_, &radio_, registry_, automation_lock_read_policy_,
+                         this->make_automation_lock_tracker_hub_()),
         transfer_reader_(node_id_, TRANSFER_RECIPES, this->make_transfer_reader_hub_()),
         // Capturing `this` is safe here: the callback is only ever invoked from send_burst(),
         // long after construction. It injects the *ability* to transmit rather than a reference
@@ -166,10 +176,10 @@ class IOHomeControlComponent : public Component,
             [this](const char *name, uint32_t delay_ms, std::function<void()> cb) {
               this->set_timeout(name, delay_ms, std::move(cb));
             })
-#ifdef IOHOME_BRIDGE_FIRMWARE_UPDATE
+#ifdef IOHOME_COPROCESSOR_FIRMWARE_UPDATE
         ,
-        bridge_firmware_update_(make_bridge_firmware_update_hub_(), BRIDGE_FIRMWARE_IMAGE, BRIDGE_FIRMWARE_IMAGE_SIZE,
-                                BRIDGE_FIRMWARE_IMAGE_VERSION)
+        coprocessor_firmware_update_(make_coprocessor_firmware_update_hub_(), COPROCESSOR_FIRMWARE_IMAGE,
+                                     COPROCESSOR_FIRMWARE_IMAGE_SIZE, COPROCESSOR_FIRMWARE_IMAGE_VERSION)
 #endif
 #ifdef IOHOME_LR1121_FIRMWARE_UPDATE
         // Guarded initializer for the guarded member. `busy_`/`warn_if_blocking_over_` are
@@ -452,10 +462,21 @@ class IOHomeControlComponent : public Component,
   /// @param controller_id Controller-identity handle from `oneway_controllers:`.
   /// @param position Target position 0–100 (0 = fully open, 100 = fully closed), as the user means it;
   ///        the transmitter mirrors it on the wire for an inverted identity (effective_inverted()).
-  /// @return The ticket of the queued position, carried by its OneWayCommandReport.
-  uint32_t send_oneway_position(const std::string &controller_id, uint8_t position) override {
-    return this->op_queue_.enqueue_oneway_position(controller_id, position);
-  }
+  /// @param tilt Tilt 0-100 sent in the same frame, never mirrored; none for the plain position. Guarded like
+  ///        send_oneway_tilt(): a tilt for an identity that takes none queues nothing, logs and returns 0.
+  /// @return The ticket of the queued position, carried by its OneWayCommandReport; 0 when nothing was queued.
+  uint32_t send_oneway_position(const std::string &controller_id, uint8_t position,
+                                std::optional<uint8_t> tilt) override;
+
+  /// @brief Queue a 1W absolute slat tilt, sent as the given controller identity (HubControlPort).
+  ///
+  /// Guarded like the two-way tilt: an identity whose kind lacks device_feature::ONEWAY_TILT (or an unknown handle)
+  /// queues nothing, logs and returns 0, so no caller can send a functional-parameter-3 frame to a kind that reads it
+  /// as something else (VELUX KLF 200 API v3.18, Appendix 2, Table 276).
+  /// @param controller_id Controller-identity handle from `oneway_controllers:`.
+  /// @param tilt Target tilt 0-100 (0 closed, 100 open), sent as it is, never mirrored.
+  /// @return The ticket of the queued tilt, carried by its OneWayCommandReport; 0 when nothing was queued.
+  uint32_t send_oneway_tilt(const std::string &controller_id, uint8_t tilt) override;
 
   /// @brief Queue whichever of position/command a generated button's action resolves to.
   ///
@@ -468,7 +489,7 @@ class IOHomeControlComponent : public Component,
   uint32_t send_oneway_action(const std::string &controller_id, OneWayButtonAction action) override {
     const OneWayActionEncoding encoding = encode_oneway_action(action);
     if (encoding.is_position)
-      return this->send_oneway_position(controller_id, encoding.position);
+      return this->send_oneway_position(controller_id, encoding.position, std::nullopt);
     return this->send_oneway_command(controller_id, encoding.command);
   }
 
@@ -515,6 +536,13 @@ class IOHomeControlComponent : public Component,
   [[nodiscard]] bool oneway_identity_inverted(const std::string &controller_id) const override {
     const OneWayControllerIdentity *identity = this->oneway_transmitter_.identities().get(controller_id);
     return identity != nullptr && effective_inverted(*identity);
+  }
+
+  /// @brief Whether the identity's kind takes a one-way tilt frame (HubControlPort, oneway_identity_tilts()).
+  /// @param controller_id Handle from `oneway_controllers:`.
+  [[nodiscard]] bool oneway_identity_tilts(const std::string &controller_id) const override {
+    const OneWayControllerIdentity *identity = this->oneway_transmitter_.identities().get(controller_id);
+    return identity != nullptr && ::esphome::home_io_control::oneway_identity_tilts(*identity);
   }
 
   /// @return The telemetry recorded for the most recent (or in-progress) pairing attempt.
@@ -649,7 +677,7 @@ class IOHomeControlComponent : public Component,
   /// @return Pointer to IoDevice, or nullptr.
   IoDevice *get_device(const std::string &device_id) override;
   /// True once loop() has acted on the radio's notification that it latched a failure (a runtime BUSY timeout, for
-  /// example). Sticky until a reboot, or until the driver takes its failure back (a bridge whose update made it
+  /// example). Sticky until a reboot, or until the driver takes its failure back (a co-processor whose update made it
   /// usable). Every device's Active Issue sensor reports it.
   [[nodiscard]] bool radio_stopped_responding() const override { return this->radio_failure_reported_; }
   /// Select a device's travel speed at runtime (see IOHomeCoverTravelSpeedSelect and
@@ -663,12 +691,14 @@ class IOHomeControlComponent : public Component,
   /// @brief The periodic polls, each with its own opt-in schedule (PeriodicPollPolicy).
   ///
   /// STATUS_REFRESH reads nothing of its own and queues an ordinary status request; DEVICE_READING reads one
-  /// reading of the reading table (a data object, an event or a limitation: see request_device_reading_()), one
-  /// schedule per device and reading.
+  /// reading of the reading table (a data object, an event or a limitation: see DeviceReadingPoller::read()), one
+  /// schedule per device and reading; AUTOMATION_LOCK_READ asks a cover whether automations are locked (ADR 0156).
   enum class PeriodicPoll : uint8_t {
     STATUS_REFRESH,  ///< A status read for a device that reported nothing for a whole interval.
     DEVICE_READING,  ///< A scheduled reading (DataObjectSource, EventSource, LimitationSource), keyed by device and
                      ///< reading.
+    AUTOMATION_LOCK_READ,  ///< The priority-level read of a cover with `automation_lock: true`: once after boot, then
+                           ///< hourly while its Automation Locked sensor is on (ADR 0156).
   };
 
   /// Configure the optional follow-up polling interval for a registered device.
@@ -689,7 +719,9 @@ class IOHomeControlComponent : public Component,
   ///        is a reading whose capability the device lacks.
   /// @param interval_ms Read interval in milliseconds; zero removes the reading from the schedule.
   void set_device_reading_poll_interval(const std::string &device_id, DeviceReading reading,
-                                        uint32_t interval_ms) override;
+                                        uint32_t interval_ms) override {
+    this->readings_.set_poll_interval(device_id, reading, interval_ms);
+  }
 
   // --- Heating and hot water: one-line forwarders to HeaterController (ADR 0083) ---
   // The contracts are documented on the HeaterController methods.
@@ -737,6 +769,16 @@ class IOHomeControlComponent : public Component,
   void enable_clock_sync(const std::string &device_id) override {
     this->heater_controller_.enable_clock_sync(device_id);
   }
+  /// @brief Mark a heater as one whose clock difference is shown (YAML `clock_difference:`).
+  /// @see HeaterController::enable_clock_difference()
+  void enable_clock_difference(const std::string &device_id) override {
+    this->heater_controller_.enable_clock_difference(device_id);
+  }
+  /// @brief Mark a heater as one whose heating slots are read (YAML `heating_slots:`).
+  /// @see HeaterController::enable_heating_slots()
+  void enable_heating_slots(const std::string &device_id) override {
+    this->heater_controller_.enable_heating_slots(device_id);
+  }
   /// @brief Queue an async position update; returns immediately, executed in loop().
   ///
   /// If a pending SET_TILT operation for the same device is already in the queue, the two are
@@ -759,23 +801,23 @@ class IOHomeControlComponent : public Component,
   ///         device is registered, and the command matches its capability class (so the command was enqueued); 0
   ///         otherwise.
   uint32_t queue_device_command(const std::string &device_id, CoverCommand cmd) override;
-  /// @brief Queue a position move at automation priority (set_device_position_automatic_()); returns immediately,
-  /// executed in loop(). Called by the management action only (through ManagementActionsHub), so it is not part of
-  /// HubDevicePort.
+  /// @brief Queue a position move at automation priority (ActuatorController::set_device_position_automatic()); returns
+  /// immediately, executed in loop(). Called by the management action only (through ManagementActionsHub), so it is not
+  /// part of HubDevicePort.
   /// @param device_id Target device ID.
   /// @param position Target position, 0–100 (IO scale: 0 = open).
   /// @return The operation's ticket (see queue_device_command()) when queued: the hub is running and the device is a
   ///         declared cover; 0 otherwise.
   uint32_t queue_set_device_position_automatic(const std::string &device_id, uint8_t position);
   /// @brief Queue an async favorite-position write; returns immediately, executed in loop()
-  /// through set_favorite_position_().
+  /// through ActuatorController::set_favorite_position().
   /// @param device_id Target device ID.
   /// @param position Position to store, 0-100 on the IO scale (0 = fully open, 100 = fully closed).
   /// @return The operation's ticket (see queue_device_command()) if the hub is initialized, the device is registered
   ///         and it has a favorite position to write, so the write was enqueued; 0 otherwise.
   uint32_t queue_set_favorite_position(const std::string &device_id, uint8_t position);
   /// @brief Queue an async clear of the favorite position; returns immediately, executed in loop() through
-  /// clear_favorite_position_().
+  /// ActuatorController::clear_favorite_position().
   /// @param device_id Target device ID.
   /// @return The operation's ticket (see queue_device_command()) if the hub is initialized, the device is registered
   ///         and it has a favorite position to clear, so the write was enqueued; 0 otherwise.
@@ -833,12 +875,12 @@ class IOHomeControlComponent : public Component,
   void run_management_action(const std::string &name, const std::vector<std::string> &args) override;
   /// Attach a listener to the hub's event exit (HubControlPort).
   void add_event_listener(HubEventListener &listener) override { this->hub_events_.add_listener(listener); }
-  /// Queue a light position; the loop sends it through the direct set_light_position_(), so radio work stays
+  /// Queue a light position; the loop sends it through ActuatorController::set_light_position(), so radio work stays
   /// serialized on the main loop. queue_set_light_state() is a thin binary-position wrapper around this.
   /// @param device_id Target device ID.
   /// @param position Desired IO position (0-100).
   void queue_set_light_position(const std::string &device_id, uint8_t position) override;
-  /// Queue a heat level for an exterior heater (set_fan_position_() runs it from the loop).
+  /// Queue a heat level for an exterior heater (ActuatorController::set_fan_position() runs it from the loop).
   /// @param device_id Target device ID.
   /// @param position Desired IO position (0-100).
   void queue_set_fan_position(const std::string &device_id, uint8_t position) override;
@@ -846,20 +888,21 @@ class IOHomeControlComponent : public Component,
   /// @param device_id Target device ID.
   /// @param on Desired on/off state.
   void queue_set_light_state(const std::string &device_id, bool on) override;
-  /// Queue a switch state (set_switch_state_() runs it from the loop).
+  /// Queue a switch state (ActuatorController::set_switch_state() runs it from the loop).
   /// @param device_id Target device ID.
   /// @param on Desired on/off state.
   void queue_set_switch_state(const std::string &device_id, bool on) override;
-  /// Queue a lock state (set_lock_state_() runs it from the loop).
+  /// Queue a lock state (ActuatorController::set_lock_state() runs it from the loop).
   /// @param device_id Target device ID.
   /// @param locked Desired locked/unlocked state.
   void queue_set_lock_state(const std::string &device_id, bool locked) override;
 
-#ifdef IOHOME_BRIDGE_FIRMWARE_UPDATE
-  /// The bridge update button: forwards to the BridgeFirmwareUpdateController, after the radio-work check (ADR 0141).
-  void trigger_bridge_firmware_update() override;
-  [[nodiscard]] std::string bridge_firmware_status() const override {
-    return this->bridge_firmware_update_.status_text();
+#ifdef IOHOME_COPROCESSOR_FIRMWARE_UPDATE
+  /// The co-processor update button: forwards to the CoprocessorFirmwareUpdateController, after the radio-work check
+  /// (ADR 0141).
+  void trigger_coprocessor_firmware_update() override;
+  [[nodiscard]] std::string coprocessor_firmware_status() const override {
+    return this->coprocessor_firmware_update_.status_text();
   }
 #endif
 
@@ -902,83 +945,17 @@ class IOHomeControlComponent : public Component,
   // controller's, the transfer reader's) reach the ones an action or a reader needs the result of. A caller that
   // only wants a command sent uses the queue_* form, which is public. tests/hub/hub_public_surface_test.cpp holds
   // this list. Access control keeps them out of the public part.
-  /// Send a position command to a device.
-  /// @param device_id Target device ID.
-  /// @param position Desired position, 0–100 (open→closed). Named commands (STOP, FAVORITE,
-  ///        VENT) go through execute_device_command_()/create_execute_command() instead.
-  /// @return true if device acknowledged; false on timeout or radio error, or when the device's
-  ///         features do not accept the value (an intermediate position on a device without
-  ///         device_feature::LEVELS): nothing is sent and the optimistic target is withdrawn.
-  bool set_device_position_(const std::string &device_id, uint8_t position);
-  /// Send a position move at automation priority (AUTOMATIC_EXECUTE_ACEI) and record the motor's answer in
-  /// IoDevice::automation_lock (decisions::automation_lock_after()). A refusal withdraws nothing on the device and
-  /// shows on the Active Issue sensor, like any refused command.
-  /// @param device_id Target device ID.
-  /// @param position Desired position, 0–100 (IO scale: 0 = open).
-  /// @return How the command ended: accepted() when it counts as delivered; NOT_STARTED for an unknown device and for
-  ///         a position the device's features do not accept (nothing is sent, as in set_device_position_()).
-  CommandAnswer set_device_position_automatic_(const std::string &device_id, uint8_t position);
-  /// Store a position as the device's favorite ("My") position, with CMD_SET_STORED_POSITION.
-  /// @param device_id Target device ID.
-  /// @param position Position to store, 0-100 on the IO scale (0 = fully open, 100 = fully closed).
-  /// @return How the write ended: accepted() when the device acknowledged it. NOT_STARTED when it is not a cover with
-  ///         a favorite position or the frame could not be built; the other kinds when the exchange failed. The
-  ///         position the device acknowledged is logged (INFO; WARN with the result code's name when the code is not
-  ///         0); that log does not change the answer.
-  CommandAnswer set_favorite_position_(const std::string &device_id, uint8_t position);
-  /// Clear the device's favorite ("My") position, with the CMD_SET_STORED_POSITION write of
-  /// create_clear_stored_position().
-  /// @param device_id Target device ID.
-  /// @return How the write ended, as set_favorite_position_(). The acknowledgement is logged as
-  /// set_favorite_position_()
-  ///         logs its own.
-  CommandAnswer clear_favorite_position_(const std::string &device_id);
-  /// The one exchange of set_favorite_position_() and clear_favorite_position_(): a stored-position write to a cover
-  /// that has a favorite position, with the acknowledgement logged.
-  /// @param device_id Target device ID.
-  /// @param action Phrase for the logs, e.g. "clear favorite position".
-  /// @param build_write Fills the write frame from the resolved device; returns false when it cannot be built.
-  /// @return How the write ended (CommandAnswer).
-  CommandAnswer write_favorite_position_(
-      const std::string &device_id, const char *action,
-      const std::function<bool(IoFrame &request, const IoDevice &device)> &build_write);
   /// The queue-time check of queue_set_favorite_position() and queue_clear_favorite_position(): the hub is running and
   /// the device is a registered cover with a favorite position. A device that cannot take it is logged as rejected.
   /// @param device_id Target device ID.
   /// @param action Phrase for the rejection log, e.g. "clear favorite position".
   /// @return true when the write may be queued.
   bool queue_favorite_write_accepted_(const std::string &device_id, const char *action);
-  /// Send a tilt command to a tilt‑capable cover.
-  /// @param device_id Target device ID.
-  /// @param tilt_percent Desired tilt (0–100).
-  /// @return true if device acknowledged; false otherwise.
-  bool set_device_tilt_(const std::string &device_id, uint8_t tilt_percent);
-  /// Set both position and tilt of a tilt-capable cover in one atomic command.
-  /// @param device_id Target device ID.
-  /// @param position Desired position (0–100, open→closed).
-  /// @param tilt_percent Desired tilt (0–100).
-  /// @return true if device acknowledged; false otherwise.
-  bool set_device_position_and_tilt_(const std::string &device_id, uint8_t position, uint8_t tilt_percent);
-  /// Request current status from a device.
+  /// Request current status from a device: a heater's goes to HeaterController::poll(), every other device's to
+  /// ActuatorController::read_status().
   /// @param device_id Target device ID.
   /// @return true if status frame was received and processed.
   bool request_device_status_(const std::string &device_id);
-  /// Read one reading that is a scheduled read: defer while the device moves, then ask for it by its source.
-  ///
-  /// A data-object reading queues a transfer read of its recipe; the answer arrives later, from the loop, and is
-  /// folded in by apply_device_reading_answer_(). An event or limitation reading is one exchange (the event
-  /// subscription, the limitation read) whose answer is the reading, accepted only inside it (ADR 0022, ADR 0064), so
-  /// it never reaches the position decode and cannot move a device's position or target; a moving device is not
-  /// asked and the poll is deferred instead.
-  /// @param device_id Target device ID.
-  /// @param reading A reading with a DataObjectSource, EventSource or LimitationSource.
-  /// A data-object reading whose last read is still queued or running is not queued again (ADR 0108).
-  /// @return true if a data-object read was queued or an answer of the captured shape arrived and was applied.
-  bool request_device_reading_(const std::string &device_id, DeviceReading reading);
-  /// Request the stored device name from a device.
-  /// @param device_id Target device ID.
-  /// @return true if a name response frame was received and processed.
-  bool request_device_name_(const std::string &device_id);
   /// Discover and pair a device that is in pairing mode.
   /// @return true if pairing completed successfully; false otherwise.
   bool discover_and_pair_();
@@ -992,32 +969,6 @@ class IOHomeControlComponent : public Component,
   /// @param controller Node ID of the controller (NODE_ID_SIZE bytes).
   /// @return The refusal before anything was sent, or how the pull ended.
   PullKeyResult pull_key_from_(const uint8_t controller[NODE_ID_SIZE]);
-  /// Send an arbitrary IO position (0-100) to a light entity. Internally mapped to the shared
-  /// execute path; a binary light sends the two extremes through queue_set_light_state(), a dimmable
-  /// one anything in between through queue_set_light_position().
-  /// @param device_id Target device ID.
-  /// @param position Desired IO position (0-100); this device family's convention maps 0 to full
-  ///        brightness and 100 to off, the same 0-100 scale platform_cover.cpp uses.
-  /// @return true if device acknowledged.
-  bool set_light_position_(const std::string &device_id, uint8_t position);
-  /// Send a heat level to an exterior heater (a fan entity) as an IO position. Mapped to the shared
-  /// execute path, like set_light_position_().
-  /// @param device_id Target device ID.
-  /// @param position Desired IO position (0-100): 0 = full heat, 100 = off (the KLF 200 exterior
-  ///        heating mapping, MP = position x 0x200).
-  /// @return true if device acknowledged.
-  bool set_fan_position_(const std::string &device_id, uint8_t position);
-  /// Semantic binary helper for switch entities. Internally mapped to the shared execute path.
-  /// @param device_id Target device ID.
-  /// @param on Desired on/off state.
-  /// @return true if device acknowledged.
-  bool set_switch_state_(const std::string &device_id, bool on);
-  /// Semantic lock helper for lock entities. Internally mapped to the shared execute path.
-  /// @param device_id Target device ID.
-  /// @param locked Desired locked/unlocked state.
-  /// @return true if device acknowledged.
-  bool set_lock_state_(const std::string &device_id, bool locked);
-
   /// Run one authenticated request/answer exchange on the command channel with the shared exchange bookkeeping
   /// (exchange counters, link health of every ending, result code of an error reply, device event reports) and
   /// no poll backoff. The path of the `read_object` probe and of the transfer reader.
@@ -1163,7 +1114,7 @@ class IOHomeControlComponent : public Component,
   void settle_ended_status_tracking_();
 
   /// Say once, when the driver's failed state changes: an error line, ESPHome's warning status and every device's
-  /// Active Issue sensor; and say when it ends (a bridge that was updated).
+  /// Active Issue sensor; and say when it ends (a co-processor that was updated).
   void report_radio_failure_change_();
   /// Hold ESPHome's continuous-loop request while the radio is set up and has not failed, release it
   /// otherwise (decisions::wants_continuous_loop()). Idempotent; called from loop() after the radio's state changed
@@ -1316,9 +1267,11 @@ class IOHomeControlComponent : public Component,
   /// @param request Outbound request frame that drew the refusal.
   /// @param response The CMD_ERROR_RESP frame.
   /// @param retry_after_fail_ms If non-zero, schedules next status poll after this delay.
+  /// @param caller_reads_reply True when the caller takes the error reply as its answer (RequestOptions::
+  ///        error_reply_is_answer): nothing is recorded, stamped or scheduled here.
   /// @return Always false; a refusal is never a success.
   bool handle_error_response_(const std::string &device_id, const IoFrame &request, const IoFrame &response,
-                              uint32_t retry_after_fail_ms);
+                              uint32_t retry_after_fail_ms, bool caller_reads_reply = false);
 
   /// The schedule of one periodic poll.
   /// @param poll Which poll.
@@ -1332,48 +1285,18 @@ class IOHomeControlComponent : public Component,
   /// @param interval_ms Poll interval in milliseconds; zero removes the device from the schedule.
   void set_periodic_poll_interval_(PeriodicPoll poll, const std::string &device_id, uint32_t interval_ms);
 
-  /// The exchange of an event or limitation reading: send the source kind's request, decode the answer, fold the
-  /// result into the device record. The device is registered, stopped and has the reading.
-  /// @param device_id Target device ID.
-  /// @param row The reading's row, whose source is an EventSource or a LimitationSource.
-  /// @return true if an answer of the captured shape arrived and was applied.
-  bool request_frame_reading_(const std::string &device_id, const DeviceReadingRow &row);
-
-  /// A scheduled event or limitation reading the device refused with "command unknown" (ADR 0146): warn once, mark
-  /// the reading absent (which drops the stored value), take it off the schedule until the next boot and tell
-  /// subscribers, the way a data object the device does not have ends its poll. Counts no miss.
-  /// @param device_id Target device ID.
-  /// @param row The refused reading's row.
-  /// @param yaml_key The YAML key that declares the reading's poll, named in the warning.
-  void stop_refused_reading_(const std::string &device_id, const DeviceReadingRow &row, const std::string &yaml_key);
-
-  /// Fold one scheduled read's outcome into the device record: a value replaces the stored one and clears the miss
-  /// count; a miss keeps the last value until PERIODIC_POLL_FAILURES_BEFORE_UNKNOWN, after which a reading with
-  /// ReadingStale::DROP loses it. Logs a change at INFO and tells subscribers in every case.
-  /// @param device_id Target device ID.
-  /// @param reading Which reading.
-  /// @param value The decoded value of an answered read, empty for a miss.
-  /// @param detail_text Extra text for the state-change log line, empty for a miss.
-  /// @param unanswered True when the device sent nothing back at all, so the miss is retried once
-  ///        after PERIODIC_POLL_MISS_RETRY_MS before it counts.
-  void apply_periodic_reading_(const std::string &device_id, DeviceReading reading, const std::optional<float> &value,
-                               const std::string &detail_text, bool unanswered);
-
-  /// Fold the end of a data-object read into the device record: a value is stored through
-  /// apply_periodic_reading_(); a failed read, an empty open or an open the device declines with a status other than
-  /// "no such object" (busy, another transfer open) counts as a miss and keeps the last value; an error reply to the
-  /// open, the status "no such object" (3) or a read the hub itself refuses marks the reading absent until the next
-  /// boot (one warning); a read another controller cut off is asked again soon without
-  /// counting (ADR 0102).
-  /// @param device_id Target device ID.
-  /// @param reading The reading that was read.
-  /// @param outcome How the transfer read ended.
-  /// @param data The bytes the read returned.
-  void apply_device_reading_answer_(const std::string &device_id, DeviceReading reading, TransferOutcome outcome,
-                                    const std::vector<uint8_t> &data);
-
-  /// The key under which the DEVICE_READING schedule holds a device's reading.
-  [[nodiscard]] static std::string device_reading_key(const std::string &device_id, DeviceReading reading);
+  /// Queue the priority-level read of a cover that comes due on the AUTOMATION_LOCK_READ schedule; executed in loop()
+  /// as a background operation. Does nothing for a device the hub no longer knows.
+  /// @param device_id Cover whose lock is read.
+  void queue_automation_lock_read_(const std::string &device_id);
+  /// Queue the one-off product number check (REQUEST_PRODUCT_CHECK) of a device that reported a status, when its kind
+  /// has a PRODUCT_NUMBER row, it was not checked in this boot and its runs are not used up (ADR 0167).
+  /// @param device_id Device that reported a status.
+  void queue_product_check_(const std::string &device_id);
+  /// Run the queued product number check: ask the device its number through the identity step and tell a declared
+  /// model that does not fit (decisions::classify_declared_model()). It never changes an entity or a frame.
+  /// @param device_id Declared device to ask.
+  void run_product_check_(const std::string &device_id);
 
   /// Log that @p device_id reported nothing for a refresh interval and queue its status read.
   void queue_status_refresh_(const std::string &device_id);
@@ -1389,21 +1312,14 @@ class IOHomeControlComponent : public Component,
   /// second silence ends it.
   void queue_due_catchup_reads_();
 
-  /// @brief What exchange_and_record_() found.
-  enum class RequestResult : uint8_t {
-    FAILED,               ///< No usable reply: silence.
-    ACCEPTED_NO_PAYLOAD,  ///< The device accepted a request that needs a payload (not a CMD_EXECUTE) but sent none;
-                          ///< bookkept as a failure exactly like FAILED, kept apart only so a caller can say so.
-    UNCONFIRMED,          ///< A CMD_EXECUTE the device accepted but never closed; counted as success, no reply frame.
-    ERROR_REPLY,          ///< The device refused with CMD_ERROR_RESP; handle_error_response_() has recorded it.
-    REPLY,                ///< The device answered; the caller interprets the reply frame.
-  };
-
   /// @brief Per-request knobs of exchange_and_record_().
   struct RequestOptions {
     bool warn_on_no_response;            ///< Log a warning when no response arrives.
     uint32_t retry_after_fail_ms;        ///< If non-zero, drives the status-poll backoff and failure streaks.
     decisions::AttemptRequest attempts;  ///< Attempt cap or read kind forwarded to send_and_receive_().
+    /// An error reply to this request is an answer of its own, not a fault: it is not recorded as the device's last
+    /// result and not warned. The caller reads it and stamps link health itself (the priority-level read).
+    bool error_reply_is_answer{false};
   };
 
   /// send_and_receive_() on the command channel, except that a device event report
@@ -1463,78 +1379,6 @@ class IOHomeControlComponent : public Component,
                                    uint32_t retry_after_fail_ms = 0,
                                    const decisions::AttemptRequest &attempts = EXCHANGE_RETRY_COUNT);
 
-  /// @brief Everything one execute-family operation needs beyond its own guard and frame builder.
-  struct ExecuteRequestSpec {
-    const char *action;   ///< Verb/phrase for the "Sending ..." and rejection logs.
-    bool settle_as_stop;  ///< Passed through to arm_execute_confirmation_poll_().
-  };
-  /// Funnel for the four execute-family operations: runs try_execute_operation_() and, on any
-  /// answer that is not accepted() (the command will not reach the device), withdraws the optimistic prediction the
-  /// entity applied at control() time via DeviceRegistry::rollback_optimistic(). Wrapping rather
-  /// than inlining the rollback keeps every current and future failure exit covered by one call.
-  /// @param device_id Target device ID.
-  /// @param spec Pre-formatted action phrase and the settle-as-stop flag.
-  /// @param accepts Capability guard; returns false to reject the operation for this device.
-  /// @param rejection_profile Expected-profile label for the rejection log.
-  /// @param build Fills the request frame from the resolved device; returns false on failure.
-  /// @return How the command ended, as try_execute_operation_() answers it.
-  CommandAnswer run_execute_operation_(const std::string &device_id, const ExecuteRequestSpec &spec,
-                                       const std::function<bool(const IoDevice &)> &accepts,
-                                       const char *rejection_profile,
-                                       const std::function<bool(IoFrame &, const IoDevice &)> &build);
-
-  /// Shared skeleton for the four execute-family operations (position, named command, tilt,
-  /// position+tilt): device lookup + initialized guard, capability guard, poll-tracking start,
-  /// "Sending ..." log, frame build, exchange, failure backoff, and the settle poll. The four
-  /// public methods supply only their guard predicate, rejection profile label, and frame
-  /// builder. A movement goes through run_execute_operation_(), which owns the failure rollback; a command
-  /// with nothing to roll back (a stored favourite, a water heater's command) calls this directly.
-  /// @param device_id Target device ID.
-  /// @param spec Pre-formatted action phrase and the settle-as-stop flag.
-  /// @param accepts Capability guard; returns false to reject the operation for this device.
-  /// @param rejection_profile Expected-profile label for the rejection log.
-  /// @param build Fills the request frame from the resolved device; returns false on failure.
-  /// @param reply_out If not null, receives the device's reply when the command was taken (see exchange_and_update_()).
-  /// @return How the command ended: accepted() when the exchange succeeded and the settle poll was armed;
-  ///         CommandAnswer::Kind::NOT_STARTED when nothing went out (unknown device or hub not set up, a guard
-  ///         rejection or a frame that could not be built, each logged here except the first); otherwise the
-  ///         device's answer.
-  CommandAnswer try_execute_operation_(const std::string &device_id, const ExecuteRequestSpec &spec,
-                                       const std::function<bool(const IoDevice &)> &accepts,
-                                       const char *rejection_profile,
-                                       const std::function<bool(IoFrame &, const IoDevice &)> &build,
-                                       IoFrame *reply_out = nullptr);
-
-  /// Attempts for a cover's status read: its read kind (a settling read or a look at a busy device,
-  /// decisions::scheduled_poll_read_kind()), consuming the poll's STOP and confirming-read marks.
-  /// @param device_id Device being polled.
-  /// @param scheduler_managed True when StatusPollPolicy is tracking the device (a ladder stands behind the poll).
-  /// @param state_unknown True for a catch-up read (StatusPollPolicy::take_state_unknown()).
-  [[nodiscard]] decisions::AttemptRequest cover_poll_attempts_(const std::string &device_id, bool scheduler_managed,
-                                                               bool state_unknown = false);
-
-  /// Execute a named device command (STOP, FAVORITE, VENT, PARTIAL, PEDESTRIAN, FORCE_OPEN) via the
-  /// authenticated exchange.
-  /// A named position (NAMED_POSITIONS) goes out only to a device whose features include its bit.
-  /// @param device_id Target device ID.
-  /// @param cmd Named command to execute.
-  /// @return How the command ended: accepted() when the device acknowledged it; NOT_STARTED when nothing went out,
-  ///         including a named position the device's features lack.
-  CommandAnswer execute_device_command_(const std::string &device_id, CoverCommand cmd);
-  /// Open a window in rain the way its remote does (CoverCommand::RAIN_OVERRIDE_OPEN, ADR 0154): the rain-override
-  /// EXECUTE (create_execute_rain_override()), then, only when the window closed that exchange with a reply, the move
-  /// to RAIN_OVERRIDE_OPEN_POSITION_PERCENT. A refusal, no answer or a challenge it never closed ends the command with
-  /// the second frame unsent. Both go through the normal authenticated exchange, one after the other, in the radio work
-  /// of the command that called this.
-  /// @param device_id Target device ID.
-  /// @return How the command ended: the move's answer when the window took the override; NOT_STARTED if the device
-  ///         lacks device_feature::RAIN_OVERRIDE (nothing is sent); the override's own answer when the window refused
-  ///         it or did not answer, with a challenge it never closed counted as no answer (no move follows it).
-  CommandAnswer open_in_rain_(const std::string &device_id);
-  /// Set IoDevice::automation_lock and notify subscribers; nothing happens when it already has that value.
-  /// @param device_id Target device ID.
-  /// @param lock The new value.
-  void set_automation_lock_(const std::string &device_id, AutomationLock lock);
   /// Let the automation lock of the covers a heard A/M switch reaches (its `linked_remotes` covers) follow its flip
   /// (decisions::automation_lock_after()).
   /// @param info The decoded 1W frame.
@@ -1560,8 +1404,15 @@ class IOHomeControlComponent : public Component,
   /// Send a queued 1W numeric position. See execute_oneway_command_().
   /// @param controller_id Controller-identity handle.
   /// @param position Target position 0–100.
+  /// @param tilt Tilt 0–100 sent in the same frame, or none.
   /// @param ticket The operation's ticket, carried by the report.
-  void execute_oneway_position_(const std::string &controller_id, uint8_t position, uint32_t ticket);
+  void execute_oneway_position_(const std::string &controller_id, uint8_t position, std::optional<uint8_t> tilt,
+                                uint32_t ticket);
+  /// Send a queued 1W absolute tilt. See execute_oneway_command_().
+  /// @param controller_id Controller-identity handle.
+  /// @param tilt Target tilt 0–100, never mirrored.
+  /// @param ticket The operation's ticket, carried by the report.
+  void execute_oneway_tilt_(const std::string &controller_id, uint8_t tilt, uint32_t ticket);
   /// Send a queued 1W enrollment (add-controller). See execute_oneway_command_().
   /// @param controller_id Controller-identity handle.
   void execute_oneway_enroll_(const std::string &controller_id);
@@ -1577,6 +1428,26 @@ class IOHomeControlComponent : public Component,
   /// exchange and execute helpers; called from the initializer list, so every lambda only captures `this`.
   /// @return The injected calls.
   HeaterControllerHub make_heater_controller_hub_();
+  /// @brief Build the calls the actuator controller reaches the hub through (ADR 0157).
+  ///
+  /// Lives on the hub for the same reasons as make_heater_controller_hub_(): the calls need the hub's exchange
+  /// bookkeeping, its poll tracking and the automation lock, which are not public. Called from the initializer list, so
+  /// every lambda only captures `this`.
+  /// @return The injected calls.
+  ActuatorControllerHub make_actuator_controller_hub_();
+  /// @brief Build the calls the device reading poller reaches the hub through (ADR 0157).
+  ///
+  /// Lives on the hub for the same reasons as make_heater_controller_hub_(): the calls need the exchange bookkeeping,
+  /// the status read queue and the transfer reader, which are not public. Called from the initializer list, so every
+  /// lambda only captures `this`.
+  /// @return The injected calls.
+  DeviceReadingPollerHub make_device_reading_poller_hub_();
+  /// @brief Build the call the automation lock tracker reaches the hub through (ADR 0156).
+  ///
+  /// Lives on the hub for the same reasons as make_heater_controller_hub_(): the call needs the exchange bookkeeping,
+  /// which is not public. Called from the initializer list, so the lambda only captures `this`.
+  /// @return The injected call.
+  AutomationLockTrackerHub make_automation_lock_tracker_hub_();
   /// @brief Build the calls the management actions reach the hub through (ADR 0143).
   ///
   /// Lives on the hub for the same reasons as make_heater_controller_hub_(): the calls need the direct operations
@@ -1725,7 +1596,7 @@ class IOHomeControlComponent : public Component,
   std::string system_key_str_;
   std::string radio_type_;  ///< "sx1276", "sx1262", "lr1121" or "bridle"; required by the YAML schema.
 #ifdef IOHOME_BRIDLE
-  /// dump_config() lines of a Bridle bridge: its UART, band, trace switch and requested TX power.
+  /// dump_config() lines of a Bridle co-processor: its UART, band, trace switch and requested TX power.
   void dump_bridle_config_();
   UartByteStream uart_stream_;                 ///< The byte stream to a Bridle co-processor.
   std::optional<int8_t> bridle_tx_power_dbm_;  ///< Requested TX power; unset = the radio's maximum.
@@ -1787,18 +1658,10 @@ class IOHomeControlComponent : public Component,
   bool diagnostic_probes_enabled_{false};
   decisions::HeardSourceLog heard_sources_;  ///< Which overheard request sources log_heard_controller_() names.
   StatusPollPolicy poll_policy_;
-  PeriodicPollPolicy status_refresh_policy_;       ///< Schedule of the opt-in status refresh at rest.
-  PeriodicPollPolicy device_reading_poll_policy_;  ///< Schedule of the scheduled readings, by device_reading_key().
-  /// One scheduled reading: the key it has in device_reading_poll_policy_ and what it names.
-  struct DeviceReadingPoll {
-    std::string key;
-    std::string device_id;
-    DeviceReading reading;
-    bool in_flight{false};  ///< A data-object read of it is queued or running in the transfer reader (ADR 0108).
-  };
-  std::vector<DeviceReadingPoll> device_reading_polls_;  ///< Every reading with a schedule entry.
-  /// Keys of the entries written with TransferWriteEntry::read_back_twice that no read has reached since.
-  std::set<std::string> read_back_twice_keys_;
+  PeriodicPollPolicy status_refresh_policy_;  ///< Schedule of the opt-in status refresh at rest.
+  /// Schedule of the scheduled readings, by DeviceReadingPoller::reading_key().
+  PeriodicPollPolicy device_reading_poll_policy_;
+  PeriodicPollPolicy automation_lock_read_policy_;  ///< Schedule of the priority-level reads, by device id.
   OperationQueue op_queue_;
   /// Per-attempt pairing telemetry. PairingEngine records into it and, during an attempt, attaches it
   /// to ExchangeEngine as its TransmitObserver.
@@ -1824,6 +1687,18 @@ class IOHomeControlComponent : public Component,
   /// initialized_, node_id_ and exchange_engine_, which it references, so member-init order matches the
   /// initializer list.
   HeaterController heater_controller_;
+  /// Owns the commands to covers, lights, fans, switches and locks and the status and name reads of those devices
+  /// (ADR 0157). Declared after registry_, poll_policy_, initialized_, node_id_ and tuning_, which it references, so
+  /// member-init order matches the initializer list.
+  ActuatorController actuators_;
+  /// Owns the scheduled readings of the devices and the schedule entries they run on (ADR 0157). Declared after
+  /// registry_, radio_, initialized_, node_id_ and device_reading_poll_policy_, which it references, so member-init
+  /// order matches the initializer list.
+  DeviceReadingPoller readings_;
+  /// Owns the automation lock of covers, its priority-level read and the schedule of that read (ADR 0156). Declared
+  /// after registry_, radio_, initialized_, node_id_ and automation_lock_read_policy_, which it references, so
+  /// member-init order matches the initializer list.
+  AutomationLockTracker automation_lock_;
   /// The local time of the `time:` entry `time_id:` names; empty without one (set_time_source()). Read through
   /// HeaterControllerHub::wall_clock, only for a heater that asked for its clock.
   std::function<std::optional<HeaterClock>()> time_source_;
@@ -1847,22 +1722,22 @@ class IOHomeControlComponent : public Component,
   /// (which it references) and after oneway_key_adoption_ so member-init order matches the
   /// initializer list.
   KeyExtractionResponder key_extraction_;
-#if defined(IOHOME_BRIDGE_FIRMWARE_UPDATE) || defined(IOHOME_LR1121_FIRMWARE_UPDATE)
+#if defined(IOHOME_COPROCESSOR_FIRMWARE_UPDATE) || defined(IOHOME_LR1121_FIRMWARE_UPDATE)
   /// Action names of the firmware-update results, as `on_action_result` and the native API event carry them.
-  static constexpr const char *ACTION_UPDATE_BRIDGE_FIRMWARE = "update_bridge_firmware";
+  static constexpr const char *ACTION_UPDATE_COPROCESSOR_FIRMWARE = "update_coprocessor_firmware";
   static constexpr const char *ACTION_UPDATE_LR1121_FIRMWARE = "update_lr1121_firmware";
   /// Say that a firmware update finished: the log line, and the ACTION_RESULT event through HubEvents. The one path for
-  /// both the bridge update and the LR1121 update.
-  /// @param action Name of the result (`update_bridge_firmware`, `update_lr1121_firmware`).
+  /// both the co-processor update and the LR1121 update.
+  /// @param action Name of the result (`update_coprocessor_firmware`, `update_lr1121_firmware`).
   void publish_firmware_update_result_(const char *action, bool success, const std::string &message);
 #endif
-#ifdef IOHOME_BRIDGE_FIRMWARE_UPDATE
-  /// The update of the Bridle bridge's firmware (bridge_firmware_update_controller.h): the carried image, the
-  /// two-press confirmation and the update run. Guarded member and guarded initializer.
-  BridgeFirmwareUpdateController bridge_firmware_update_;
+#ifdef IOHOME_COPROCESSOR_FIRMWARE_UPDATE
+  /// The update of the Bridle co-processor's firmware (coprocessor_firmware_update_controller.h): the carried image,
+  /// the two-press confirmation and the update run. Guarded member and guarded initializer.
+  CoprocessorFirmwareUpdateController coprocessor_firmware_update_;
   /// The calls the controller gets: the radio, the radio-work question, the busy state, the confirmation timeout and
   /// the result event.
-  BridgeFirmwareUpdateHub make_bridge_firmware_update_hub_();
+  CoprocessorFirmwareUpdateHub make_coprocessor_firmware_update_hub_();
 #endif
 #ifdef IOHOME_LR1121_FIRMWARE_UPDATE
   /// Orchestrates the compile-gated LR1121 transceiver-firmware-update feature

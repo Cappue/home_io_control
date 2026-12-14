@@ -7,6 +7,7 @@
 #include "proto_crypto.h"
 #include "proto_device_kinds.h"
 #include "proto_frame.h"
+#include "proto_main_parameters.h"
 #include "proto_sizes.h"
 
 #include <algorithm>
@@ -30,6 +31,9 @@ constexpr uint8_t UTF8_CONTINUATION_MASK = 0x3F;
 constexpr uint8_t UTF8_TWO_BYTE_SHIFT = 6;
 constexpr uint8_t NAME_PADDING_NUL = 0x00;
 constexpr uint8_t NAME_PADDING_SPACE = 0x20;
+constexpr uint8_t ASCII_NUL = 0x00;
+constexpr uint8_t ASCII_PRINTABLE_FIRST = 0x20;  ///< Space.
+constexpr uint8_t ASCII_PRINTABLE_LAST = 0x7E;   ///< Tilde.
 constexpr uint8_t UTF8_TWO_BYTE_MASK = 0xE0;
 constexpr uint8_t UTF8_TWO_BYTE_PREFIX = 0xC0;
 constexpr uint8_t UTF8_THREE_BYTE_MASK = 0xF0;
@@ -40,7 +44,6 @@ constexpr uint8_t UTF8_CONTINUATION_PREFIX_MASK = 0xC0;
 constexpr uint8_t UTF8_CONTINUATION_PREFIX = 0x80;
 constexpr uint8_t UTF8_TWO_BYTE_VALUE_MASK = 0x1F;
 constexpr uint8_t ASCII_MAX = 0x7F;
-constexpr uint8_t DISCOVERY_TIMESTAMP_MSB_SHIFT = 8;  ///< Shift for the timestamp field's big-endian MSB.
 
 // CMD_ONEWAY_ADD_CONTROLLER (0x30) declared-payload layout: enc_key[16] + man_id[1] + data[1] +
 // sequence[2] = 20 bytes. Offsets are into `frame.data`, never into the out-of-length MAC trailer
@@ -108,6 +111,25 @@ std::string decode_device_name_payload(const uint8_t *data, uint8_t len) {
     return {};
 
   return latin1_to_utf8(data + begin, raw_len);
+}
+
+bool decode_get_info1_product_number(const IoFrame &frame, std::string &number) {
+  number.clear();
+  if (frame.cmd != CMD_GET_INFO1_RESP)
+    return false;
+  const size_t field = std::min<size_t>(frame.data_len, GET_INFO1_PRODUCT_NUMBER_SIZE);
+  size_t length = 0;
+  while (length < field && frame.data[length] != ASCII_NUL)
+    length++;
+  for (size_t i = 0; i < length; i++) {
+    if (frame.data[i] < ASCII_PRINTABLE_FIRST || frame.data[i] > ASCII_PRINTABLE_LAST)
+      return true;  // not text: no number
+  }
+  for (size_t i = 0; i < length; i++)
+    number += static_cast<char>(frame.data[i]);
+  const size_t end = number.find_last_not_of(' ');
+  number.resize(end == std::string::npos ? 0 : end + 1);
+  return true;
 }
 
 DeviceNameValidationError encode_device_name_payload(const std::string &name,
@@ -288,6 +310,13 @@ void encode_discovery_address(DeviceType type, uint8_t out[NODE_ID_SIZE]) {
   out[2] = static_cast<uint8_t>((out[2] & ~DEVICE_SUBTYPE_MASK) | ADDRESS_SUFFIX_DISCOVERY);
 }
 
+/// @brief The whole percent a position main byte carries (0 = open, 100 = closed on the wire scale).
+/// @param main0 A main byte at or below POSITION_WIRE_MAX.
+static uint8_t wire_position_percent(uint8_t main0) {
+  // The wire doubles the percent (0 = open, 200 = closed); whole percent first, as the intent label shows it.
+  return static_cast<uint8_t>(main0 / POSITION_WIRE_SCALE);
+}
+
 void decode_1w_main_intent(uint8_t main0, uint8_t main1, char *out, size_t out_size) {
   if (out_size == 0)
     return;
@@ -326,7 +355,7 @@ void decode_1w_main_intent(uint8_t main0, uint8_t main1, char *out, size_t out_s
   }
   // Numeric position: wire value is position_percent * POSITION_WIRE_SCALE (0=open, 200=closed).
   if (main0 <= POSITION_WIRE_MAX) {
-    uint8_t const percent = main0 / POSITION_WIRE_SCALE;
+    uint8_t const percent = wire_position_percent(main0);
     if (percent == 0) {
       snprintf(out, out_size, "OPEN");
       // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
@@ -349,13 +378,17 @@ std::optional<float> oneway_intent_to_target(uint8_t main0, uint8_t main1) {
       main0 == POS_SECURED_TARGET || main0 == POS_DEFAULT) {
     return std::nullopt;
   }
-  // Wire value is position_percent * POSITION_WIRE_SCALE (0=open, 200=closed); divide as an
-  // integer first, matching decode_1w_main_intent()'s percent computation, then convert to float.
-  if (main0 <= POSITION_WIRE_MAX) {
-    uint8_t const percent = main0 / POSITION_WIRE_SCALE;
-    return static_cast<float>(percent);
-  }
+  if (main0 <= POSITION_WIRE_MAX)
+    return static_cast<float>(wire_position_percent(main0));
   return std::nullopt;
+}
+
+std::optional<float> oneway_frame_target(const OneWayFrameInfo &info) {
+  // The force-open alias is the one position byte a heard frame is not read as; a sender known to mean a position
+  // means 50 % by it.
+  if (info.main_is_position && info.main0 == POS_FORCE_OPEN)
+    return static_cast<float>(wire_position_percent(info.main0));
+  return oneway_intent_to_target(info.main0, info.main1);
 }
 
 /// @brief Minimum data bytes for decode of execute/activate‑mode intent fields.
@@ -408,6 +441,79 @@ static void read_1w_sequence(const IoFrame &frame, OneWayFrameInfo &info) {
   const uint8_t at = frame.data_len - ONEWAY_TRAILER_SIZE;
   info.has_sequence = true;
   info.sequence = static_cast<uint16_t>((frame.data[at] << BITS_PER_BYTE) | frame.data[at + 1]);
+}
+
+/// @brief Read the functional parameters of an EXECUTE.
+///
+/// The parameter block is `[originator][ACEI][main (2)][FPI1][one 2-byte value per FPI1 bit, FP1 first][FPI2]` and
+/// the payload ends with the sequence and the MAC (ONEWAY_TRAILER_SIZE). Only a frame whose length fits that layout
+/// exactly and whose FPI2 is empty is read: a frame with extra bytes (the A/M switch report) or an FPI2 announcement
+/// has a layout this decoder does not know, and its parameters stay undecoded.
+static void decode_1w_execute_fps(const IoFrame &frame, OneWayFrameInfo &info) {
+  if (frame.cmd != CMD_EXECUTE || frame.data_len < ONEWAY_EXECUTE_PARAMS_SIZE + ONEWAY_TRAILER_SIZE)
+    return;
+  const uint8_t fpi1 = frame.data[ONEWAY_EXECUTE_FPI1_OFFSET];
+  uint8_t value_count = 0;
+  for (uint8_t fp = 1; fp <= ONEWAY_EXECUTE_FP_MAX; fp++)
+    value_count += (fpi1 & fp_bitmap_bit(fp)) != 0 ? 1 : 0;
+  const uint8_t fpi2_offset = ONEWAY_EXECUTE_FP1_OFFSET + (value_count * ONEWAY_EXECUTE_FP_VALUE_SIZE);
+  if (frame.data_len != fpi2_offset + 1 + ONEWAY_TRAILER_SIZE || frame.data[fpi2_offset] != ONEWAY_EXECUTE_FPI_NONE)
+    return;
+  uint8_t offset = ONEWAY_EXECUTE_FP1_OFFSET;
+  for (uint8_t fp = 1; fp <= ONEWAY_EXECUTE_FP_MAX; fp++) {
+    if ((fpi1 & fp_bitmap_bit(fp)) == 0)
+      continue;
+    info.functional_parameters[info.functional_parameter_count++] = {.number = fp,
+                                                                     .value = read_u16_be(&frame.data[offset])};
+    offset += ONEWAY_EXECUTE_FP_VALUE_SIZE;
+  }
+}
+
+/// @brief Write a percent given in tenths: whole percent, with one decimal only when not zero.
+/// @param tenths Tenths of a percent (negative allowed).
+/// @param with_sign Whether a positive value (and zero) carries a `+`.
+/// @param out Receives the text.
+/// @param out_size Size of `out`.
+static void format_tenths_percent(int tenths, bool with_sign, char *out, size_t out_size) {
+  const int magnitude = tenths < 0 ? -tenths : tenths;
+  const char *sign = with_sign ? "+" : "";
+  if (tenths < 0)
+    sign = "-";
+  if (magnitude % ACCESS_PERCENT_UNITS_PER_PERCENT == 0) {
+    snprintf(out, out_size, "%s%d%%", sign, magnitude / ACCESS_PERCENT_UNITS_PER_PERCENT);
+    return;
+  }
+  snprintf(out, out_size, "%s%d.%d%%", sign, magnitude / ACCESS_PERCENT_UNITS_PER_PERCENT,
+           magnitude % ACCESS_PERCENT_UNITS_PER_PERCENT);
+}
+
+bool format_1w_tilt_intent(uint8_t main0, uint8_t main1, uint16_t fp, char *out, size_t out_size) {
+  char tilt[ONEWAY_INTENT_BUFFER_SIZE];
+  if (const std::optional<float> absolute = tilt_percent_of(fp); absolute.has_value()) {
+    format_tenths_percent(static_cast<int>(std::lround(*absolute * ACCESS_PERCENT_UNITS_PER_PERCENT)), false, tilt,
+                          sizeof(tilt));
+  } else if (const std::optional<int16_t> step = tilt_step_tenths_of(fp); step.has_value()) {
+    format_tenths_percent(*step, true, tilt, sizeof(tilt));
+  } else {
+    return false;
+  }
+  if (main_parameter_is_current(main0, main1)) {
+    snprintf(out, out_size, "TILT %s", tilt);
+    return true;
+  }
+  char main_text[ONEWAY_INTENT_BUFFER_SIZE];
+  decode_1w_main_intent(main0, main1, main_text, sizeof(main_text));
+  snprintf(out, out_size, "%s TILT %s", main_text, tilt);
+  return true;
+}
+
+/// @brief Name the slat tilt a frame carries in its intent text.
+static void decode_1w_tilt_intent(OneWayFrameInfo &info) {
+  if (!info.has_intent)
+    return;
+  const std::optional<uint16_t> fp = info.functional_parameter(ONEWAY_ORIENTATION_FP);
+  if (fp.has_value())
+    format_1w_tilt_intent(info.main0, info.main1, *fp, info.intent, sizeof(info.intent));
 }
 
 /// @brief Read a VELUX remote's UP press (see ONEWAY_VELUX_PRIVATE_OPEN_PARAMS) out of a WRITE_PRIVATE frame.
@@ -504,6 +610,9 @@ OneWayFrameInfo decode_1w_frame(const IoFrame &frame) {
   if (frame.cmd == CMD_EXECUTE && frame.data_len >= ONEWAY_EXECUTE_MIN_DATA_LEN + ONEWAY_TRAILER_SIZE)
     read_1w_sequence(frame, info);
 
+  decode_1w_execute_fps(frame, info);
+  decode_1w_tilt_intent(info);
+
   decode_1w_dim_step(frame, info);
   decode_1w_mode_switch(frame, info);
   decode_1w_velux_private_open(frame, info);
@@ -511,44 +620,23 @@ OneWayFrameInfo decode_1w_frame(const IoFrame &frame) {
   return info;
 }
 
-const char *oneway_target_label(const OneWayFrameInfo &info) {
-  return info.address_class == AddressClass::BROADCAST_ALL ? "all" : device_type_name(info.target_type);
+// ============================================================================
+// Packed Device Metadata
+// ============================================================================
+
+DeviceType decode_packed_device_type(uint8_t type_msb, uint8_t type_subtype) {
+  return static_cast<DeviceType>((type_msb << DEVICE_TYPE_LOW_BITS_SHIFT) |
+                                 (type_subtype >> DEVICE_TYPE_HIGH_BITS_SHIFT));
 }
 
-DiscoveryResponseInfo decode_discovery_response(const IoFrame &frame, IoDevice &device, std::string &device_id) {
-  DiscoveryResponseInfo info{};
+uint8_t decode_packed_device_subtype(uint8_t type_subtype) { return type_subtype & DEVICE_SUBTYPE_MASK; }
 
-  memcpy(device.node_id, frame.src, NODE_ID_SIZE);
-  info.metadata_complete = frame.data_len >= DEVICE_METADATA_SIZE;
-  if (info.metadata_complete) {
-    device.type = decode_packed_device_type(frame.data[0], frame.data[1]);
-    device.subtype = decode_packed_device_subtype(frame.data[1]);
-  } else {
-    device.type = DeviceType::UNKNOWN;
-    device.subtype = 0;
-  }
-  device.position = UNKNOWN_POSITION;
-  device.target = UNKNOWN_POSITION;
-  device.is_stopped = true;
-  device_id = node_id_to_string(device.node_id);
-
-  info.has_extended = frame.data_len >= DISCOVERY_RESP_FULL_SIZE;
-  if (frame.data_len > DISCOVERY_RESP_MANUFACTURER_OFFSET) {
-    info.manufacturer = frame.data[DISCOVERY_RESP_MANUFACTURER_OFFSET];
-  }
-  if (frame.data_len > DISCOVERY_RESP_BACKBONE_OFFSET + NODE_ID_SIZE - 1) {
-    memcpy(info.backbone, &frame.data[DISCOVERY_RESP_BACKBONE_OFFSET], NODE_ID_SIZE);
-  }
-  if (frame.data_len > DISCOVERY_RESP_FLAGS_OFFSET) {
-    info.flags = frame.data[DISCOVERY_RESP_FLAGS_OFFSET];
-  }
-  if (frame.data_len > DISCOVERY_RESP_TIMESTAMP_OFFSET + 1) {
-    info.timestamp =
-        static_cast<uint16_t>((frame.data[DISCOVERY_RESP_TIMESTAMP_OFFSET] << DISCOVERY_TIMESTAMP_MSB_SHIFT) |
-                              frame.data[DISCOVERY_RESP_TIMESTAMP_OFFSET + 1]);
-  }
-
-  return info;
+void encode_packed_device_type(DeviceType type, uint8_t subtype, uint8_t &type_msb, uint8_t &type_subtype) {
+  // The wire field holds ten type bits; anything above is dropped here rather than aliasing the
+  // subtype bits below.
+  const auto raw = static_cast<uint16_t>(static_cast<uint16_t>(type) & DEVICE_TYPE_WIRE_MASK);
+  type_msb = static_cast<uint8_t>(raw >> DEVICE_TYPE_LOW_BITS_SHIFT);
+  type_subtype = static_cast<uint8_t>((raw << DEVICE_TYPE_HIGH_BITS_SHIFT) | (subtype & DEVICE_SUBTYPE_MASK));
 }
 
 // ============================================================================
@@ -569,7 +657,7 @@ OneWayAddControllerDecodeError decode_1w_add_controller(const IoFrame &frame, On
 
   const uint8_t *enc_key = &frame.data[ONEWAY_ADD_CONTROLLER_ENC_KEY_OFFSET];
   // Self-inverse wrap (crypto::crypt_1w_key()'s @warning) -- no direction flag: this same call
-  // decrypts the overheard ciphertext back to the plaintext network key.
+  // decrypts the overheard ciphertext back to the plaintext system key.
   if (!crypto::crypt_1w_key(frame.src, enc_key, out.system_key))
     return OneWayAddControllerDecodeError::KEY_UNWRAP_FAILED;
 

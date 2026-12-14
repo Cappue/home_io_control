@@ -13,6 +13,7 @@
 #include "oneway_controller.h"
 #include "stubs/radio_test_common.h"
 #include "test_bands.h"
+#include "hub_rig.h"
 
 #include <algorithm>
 #include <cstring>
@@ -307,7 +308,7 @@ TEST(HubWifi, TheLoopEvaluatesTheHintUntilWifiHasAChannel) {
   comp.radio_ = nullptr;
 }
 
-// === A Bridle bridge: the composition root builds the driver over the configured UART ===
+// === A Bridle co-processor: the composition root builds the driver over the configured UART ===
 
 namespace {
 /// The UART bus the hub is configured with, backed by a scripted co-processor's byte stream.
@@ -399,8 +400,8 @@ TEST(HubCore, RadioTypeBridleWithoutAUartBuildsNoDriver) {
   EXPECT_NE(comp.radio_failure_reason_.find("bridle"), std::string::npos) << comp.radio_failure_reason_;
 }
 
-TEST(HubCore, SetupBringsUpTheBridgeAndStartsTheHub) {
-  BridleHub<Bridge2g4> hub("io_2g4");
+TEST(HubCore, SetupBringsUpTheCoprocessorAndStartsTheHub) {
+  BridleHub<Coprocessor2g4> hub("io_2g4");
 
   hub.comp.setup();
 
@@ -413,10 +414,10 @@ TEST(HubCore, SetupBringsUpTheBridgeAndStartsTheHub) {
   hub.comp.radio_ = nullptr;
 }
 
-// setup() makes the hub the driver's state listener: a bridge that restarts with other firmware while the hub runs
-// reaches the radio state callbacks from the hub's own loop, with no poll.
-TEST(HubCore, SetupListensToTheDriverSoABridgeRestartWithOtherFirmwareReachesTheCallbacks) {
-  BridleHub<Bridge2g4> hub("io_2g4");
+// setup() makes the hub the driver's state listener: a co-processor that restarts with other firmware while the hub
+// runs reaches the radio state callbacks from the hub's own loop, with no poll.
+TEST(HubCore, SetupListensToTheDriverSoACoprocessorRestartWithOtherFirmwareReachesTheCallbacks) {
+  BridleHub<Coprocessor2g4> hub("io_2g4");
   size_t callbacks = 0;
   std::string seen_version;
   hub.comp.add_radio_state_callback([&] {
@@ -444,7 +445,7 @@ TEST(HubCore, SetupListensToTheDriverSoABridgeRestartWithOtherFirmwareReachesThe
 // The call in setup() that hands the band's default to the registry (ADR 0132): a device that declares no
 // `low_power:` takes it, a declared value stays.
 TEST(HubCore, AfterSetupOnThe2g4BandADeviceWithoutLowPowerIsLowPowerAndOneDeclaringFalseIsNot) {
-  BridleHub<Bridge2g4> hub("io_2g4");
+  BridleHub<Coprocessor2g4> hub("io_2g4");
   hub.comp.setup();
   ASSERT_TRUE(hub.comp.initialized_) << hub.comp.radio_failure_reason_;
 
@@ -464,7 +465,7 @@ TEST(HubCore, AfterSetupOnThe2g4BandADeviceWithoutLowPowerIsLowPowerAndOneDeclar
 }
 
 TEST(HubCore, AfterSetupOnThe868BandADeviceWithoutLowPowerIsNotLowPower) {
-  BridleHub<Bridge868> hub("io_868");
+  BridleHub<Coprocessor868> hub("io_868");
   hub.comp.setup();
   ASSERT_TRUE(hub.comp.initialized_) << hub.comp.radio_failure_reason_;
 
@@ -479,7 +480,7 @@ TEST(HubCore, AfterSetupOnThe868BandADeviceWithoutLowPowerIsNotLowPower) {
   hub.comp.radio_ = nullptr;
 }
 
-TEST(HubCore, DumpConfigNamesTheBridgesLinkBandAndTxPower) {
+TEST(HubCore, DumpConfigNamesTheCoprocessorsLinkBandAndTxPower) {
   TestableHubComponent comp;
   comp.set_radio_type("bridle");
   comp.set_bridle_band("io_2g4");
@@ -764,7 +765,7 @@ TEST(HubCore, LoopReportsARadioThatFailsAfterSetupOnce) {
 }
 
 TEST(HubCore, LoopClearsTheReportWhenTheRadioTakesItsFailureBack) {
-  // A bridge in its loader is reported as a failed radio; the update that brings it back clears the
+  // A co-processor in its loader is reported as a failed radio; the update that brings it back clears the
   // warning and the devices' Active Issue without a reboot, and a later failure is reported again.
   TestableHubComponent comp;
   auto *radio = new LatchingRadio();
@@ -877,14 +878,6 @@ TEST(HubCore, FormatPositionHelper) {
 
 namespace {
 
-class LBTTestableComponent : public IOHomeControlComponent {
- public:
-  using IOHomeControlComponent::oneway_transmitter_;
-  using IOHomeControlComponent::transmit_frame_;
-  using IOHomeControlComponent::initialized_;
-  using IOHomeControlComponent::radio_;
-};
-
 IoFrame make_simple_frame() {
   IoFrame f{};
   init_frame(f, true, true, false, false);
@@ -899,7 +892,7 @@ IoFrame make_simple_frame() {
 }  // namespace
 
 TEST(HubCore, LBT_ChannelClear_TransmitsImmediately) {
-  LBTTestableComponent comp;
+  test::TestableHub comp;
   comp.initialized_ = true;
   MockRadio radio;
   comp.radio_ = &radio;
@@ -911,7 +904,7 @@ TEST(HubCore, LBT_ChannelClear_TransmitsImmediately) {
 }
 
 TEST(HubCore, LBT_ChannelBusy_BacksOffThenTransmits) {
-  LBTTestableComponent comp;
+  test::TestableHub comp;
   comp.initialized_ = true;
   MockRadio radio;
   comp.radio_ = &radio;
@@ -928,7 +921,7 @@ TEST(HubCore, LBT_ChannelBusy_BacksOffThenTransmits) {
 }
 
 TEST(HubCore, LBT_ChannelBusyAllRetries_TransmitsAnyway) {
-  LBTTestableComponent comp;
+  test::TestableHub comp;
   comp.initialized_ = true;
   MockRadio radio;
   comp.radio_ = &radio;
@@ -942,7 +935,7 @@ TEST(HubCore, LBT_ChannelBusyAllRetries_TransmitsAnyway) {
 }
 
 TEST(HubCore, LBT_ExactThreshold_IsConsideredClear) {
-  LBTTestableComponent comp;
+  test::TestableHub comp;
   comp.initialized_ = true;
   MockRadio radio;
   comp.radio_ = &radio;
@@ -957,7 +950,7 @@ TEST(HubCore, LBT_ExactThreshold_IsConsideredClear) {
 }
 
 TEST(HubCore, LBT_JustBelowThreshold_TransmitsImmediately) {
-  LBTTestableComponent comp;
+  test::TestableHub comp;
   comp.initialized_ = true;
   MockRadio radio;
   comp.radio_ = &radio;
@@ -970,7 +963,7 @@ TEST(HubCore, LBT_JustBelowThreshold_TransmitsImmediately) {
 }
 
 TEST(HubCore, LBT_ReadsTheChannelItTransmitsOn) {
-  LBTTestableComponent comp;
+  test::TestableHub comp;
   comp.initialized_ = true;
   MockRadio radio;
   comp.radio_ = &radio;
@@ -991,7 +984,7 @@ TEST(HubCore, OneWaySendReadsTheHubsLiveTuningForAnAlwaysAliveIdentity) {
   // oneway_transmitter_'s constructor takes `&tuning_` (hub_core.h); this proves the wiring
   // actually reaches the radio, not just that it compiles. ALWAYS_ALIVE puts the start preamble on
   // every copy, so it is the class that can tell the hub's tuning apart from some other value.
-  LBTTestableComponent comp;
+  test::TestableHub comp;
   comp.initialized_ = true;
   MockRadio radio;
   comp.radio_ = &radio;

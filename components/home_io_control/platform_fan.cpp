@@ -6,7 +6,7 @@
 
 #include "entity_helpers.h"
 #include "proto_device_kinds.h"
-#include "proto_device_types.h"
+#include "device_types.h"
 
 #include "esphome/core/log.h"
 
@@ -94,7 +94,7 @@ void IOHomeFan::dump_config() {
   ESP_LOGCONFIG(TAG, "IO-Homecontrol Exterior Heating Fan:");
   ESP_LOGCONFIG(TAG, "  Device ID: %s", this->device_id_.c_str());
   this->log_poll_interval_config_(TAG);
-  ESP_LOGCONFIG(TAG, "  Status: experimental, unvalidated on hardware");
+  ESP_LOGCONFIG(TAG, "  Status: experimental, untested on hardware");
 }
 
 }  // namespace home_io_control

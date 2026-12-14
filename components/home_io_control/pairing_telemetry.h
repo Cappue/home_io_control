@@ -67,7 +67,7 @@ struct PairingTelemetryEvent {
 /// discovery telemetry window only starts recording at `PairingTelemetry::begin()`, so a PROG
 /// press completed just before "Discover & Pair" is pressed could otherwise be invisible to the
 /// pairing advisor even though the radio heard it just fine). `seen_ms == 0` means none has been
-/// observed since boot. Owned by the hub, written from hub_status.cpp's passive RX path, read by
+/// observed since boot. Owned by the hub, written from hub_receive.cpp's passive RX path, read by
 /// PairingEngine at the start of every attempt.
 struct RecentOneWayPairingSighting {
   uint8_t src[NODE_ID_SIZE]{};  ///< Sender node ID.
@@ -143,7 +143,9 @@ class PairingTelemetry : public TransmitObserver {
   /// Record a pairing state-machine phase transition.
   /// @param phase New phase.
   void set_phase(pairing::PairingState phase);
-  /// Record the final outcome of the attempt.
+  /// Stop the attempt's clock: duration_ms() keeps the time up to now, also when set_outcome() follows later.
+  void stop_clock();
+  /// Record the final outcome of the attempt and stop its clock, unless stop_clock() already did.
   /// @param outcome Final disposition.
   void set_outcome(PairingOutcome outcome);
   /// Record the successfully paired device, if any.

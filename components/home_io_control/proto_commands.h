@@ -48,7 +48,6 @@
 #include "proto_codecs.h"
 #include "proto_constants.h"
 #include "proto_device_kinds.h"
-#include "proto_device_model.h"
 #include "proto_frame.h"
 
 #include <optional>
@@ -76,7 +75,7 @@ bool create_execute_position(IoFrame &f, const uint8_t *own, const uint8_t *dst,
 
 /// @brief Build a named-command execute frame (0x00) for STOP or a named position.
 ///
-/// The named positions are the entries of NAMED_POSITIONS (proto_device_types.h); each maps to a
+/// The named positions are the entries of NAMED_POSITIONS (device_types.h); each maps to a
 /// specific wire encoding in the 6-byte special CMD_EXECUTE payload:
 ///   - STOP:       main=0xD2, modifier=0x00
 ///   - FAVORITE:   main=0xD8, modifier=0x00
@@ -240,7 +239,7 @@ static constexpr uint8_t HEATING_LEVEL_MAX = 0x3F;
 /// @brief Build an EXECUTE (0x00) that sets a heater's heating level.
 ///
 /// The heating level sits in the main parameter (high byte HEATING_LEVEL_MP_PREFIX, low byte the
-/// level; see proto_heating_profiles.h). The frame has the eight data bytes a vendor bridge sends with
+/// level; see proto_main_parameters.h). The frame has the eight data bytes a vendor bridge sends with
 /// every heating level (corpus `thermor_pilot_wire_interface_exchange_heating_level_execute`, issue #228):
 /// ACEI 0xE7, FP11 present in the FP9-FP16 bitmap, FP11 = 0xFFFF. That evidence does not establish what
 /// FP11 = 0xFFFF means; it is sent as the bridge sends it.
@@ -320,8 +319,7 @@ static constexpr uint8_t RAIN_OVERRIDE_OPEN_POSITION_PERCENT = 50;
 /// VELUX KLF 200 API gives for a command. The remote follows it 50 ms later with the move to
 /// RAIN_OVERRIDE_OPEN_POSITION_PERCENT.
 /// A VELUX INTEGRA CVP 060090 took the pair from the hub, opened to 50 % and closed again by itself after about
-/// 15 minutes (issue #272).
-/// \todo Experimental (ADR 0154) until a capture of the hub's pair and the window's replies is in the corpus.
+/// 15 minutes (corpus `velux_window_exchange_rain_override_by_hub`, issue #272).
 /// @param f IoFrame to populate.
 /// @param own Controller's 3-byte node ID (source address).
 /// @param dst Target device's 3-byte node ID (destination address).
@@ -370,6 +368,15 @@ bool create_private_function(IoFrame &f, const uint8_t *own, const uint8_t *dst,
 // identity registry that own those concerns (OneWayControllerRegistry, oneway_controller.h)
 // arrive in a later step; until then callers are responsible for supplying both.
 
+/// @brief One functional parameter of a 1W EXECUTE: its number and its raw 16-bit value.
+/// @details The builders know functional parameters by number only; what a number means for a device (a light's FP1,
+///          a blind's tilt in FP3) is the caller's business. A tilt frame is the command STOP, whose main parameter is
+///          "current", with `{ONEWAY_ORIENTATION_FP, tilt_parameter(percent)}`.
+struct OneWayExecuteFp {
+  uint8_t number{0};  ///< Functional parameter number, 1-8 (FPI1 bit 7 = FP1 ... bit 0 = FP8).
+  uint16_t value{0};  ///< The value, sent raw, most significant byte first.
+};
+
 /// @brief Build a 1W position execute frame (CMD 0x00) targeting a device class.
 ///
 /// Encodes a 0–100 position into the 2-byte main field (wire value is `2 * position`, matching
@@ -398,21 +405,22 @@ bool create_private_function(IoFrame &f, const uint8_t *own, const uint8_t *dst,
 ///        oneway_controller.h's effective_execute_acei(); this builder just writes it.
 /// @param broadcast_all When true, address the all-devices broadcast `00 00 3F` instead of the
 ///        typed `target_type` class — what a handheld cover remote does (`execute_broadcast: all`).
-/// @param fp1 Optional functional parameter 1, sent raw (`FPI1 = 0x80`, then the two value bytes, then
+/// @param fp Optional functional parameter, sent raw (FPI1 = the bit of its number, then the two value bytes, then
 ///        `FPI2 = 0x00`; the frame grows by two bytes and the MAC span with it). Empty (the default) sends the
-///        6-byte form with no functional parameters. A Somfy Situo io press ends with a frame to the light
-///        class that carries FP1 = `0xC800`; from this builder, with that value, a Somfy White LED Receiver io
-///        switches instantly instead of fading, and with `0xD300` it still fades (issue #290).
+///        6-byte form with no functional parameters; a number of 0 or above 8 returns false. A Somfy Situo io press
+///        ends with a frame to the light class that carries FP1 = `0xC800`; from this builder, with that value, a Somfy
+///        White LED Receiver io switches instantly instead of fading, and with `0xD300` it still fades (issue #290).
 ///        The layout and the MAC span (the command byte through FPI2) reproduce a Somfy remote's light-class
 ///        frames byte for byte, MAC included
 ///        (tests/corpus/captures/oneway/somfy_smoove_oneway_held_press_on_air.yaml).
 ///        \todo Experimental: the instant switch is confirmed on one receiver unit only (issue #290).
-/// @return true on success; false if `position > 100` or if crypto::create_1w_hmac() fails — no
+/// @return true on success; false if `position > 100`, if `fp` names an impossible parameter or if
+/// crypto::create_1w_hmac() fails — no
 ///         partially-populated frame is left behind on failure.
 bool create_1w_execute_position(IoFrame &f, const uint8_t src[NODE_ID_SIZE], DeviceType target_type, uint8_t position,
                                 uint16_t sequence, const uint8_t controller_key[AES_KEY_SIZE],
                                 uint8_t acei = ONEWAY_EXECUTE_ACEI, bool broadcast_all = false,
-                                std::optional<uint16_t> fp1 = std::nullopt);
+                                std::optional<OneWayExecuteFp> fp = std::nullopt);
 
 /// @brief Build a 1W named-command execute frame (CMD 0x00) targeting a device class.
 ///
@@ -452,8 +460,9 @@ bool create_1w_execute_position(IoFrame &f, const uint8_t src[NODE_ID_SIZE], Dev
 /// known 1W encoding for a real force-open, so it is unimplemented rather than shipped on a
 /// mislabeled byte.
 ///
-/// The MAC span is the 7 bytes `cmd, origin, acei, main0, main1, fp1, fp2` — the command byte
-/// through fp2, stopping before the sequence, which is not frame data and never enters the MAC.
+/// The MAC span is the 7 bytes `cmd, origin, acei, main0, main1, fpi1, fpi2` — the command byte
+/// through FPI2, stopping before the sequence, which is not frame data and never enters the MAC; with a
+/// functional parameter its two value bytes sit between FPI1 and FPI2 and the span is 9 bytes.
 /// Pinned by the published IV vector at
 /// tests/corpus/captures/oneway/reference_1w_oneway_execute_iv_vector.yaml.
 /// This span is command-specific and does not generalise: CMD 0x30's span is `cmd + enc_key`
@@ -472,13 +481,13 @@ bool create_1w_execute_position(IoFrame &f, const uint8_t src[NODE_ID_SIZE], Dev
 /// @param acei ACEI byte for payload[1] — see create_1w_execute_position().
 /// @param broadcast_all Address `00 00 3F` instead of the typed class — see
 ///        create_1w_execute_position().
-/// @param fp1 Optional functional parameter 1 — see create_1w_execute_position().
+/// @param fp Optional functional parameter — see create_1w_execute_position().
 /// @return true on success; false if `cmd` is CoverCommand::FORCE_OPEN (no 1W encoding exists) or
 ///         if crypto::create_1w_hmac() fails.
 bool create_1w_execute_command(IoFrame &f, const uint8_t src[NODE_ID_SIZE], DeviceType target_type, CoverCommand cmd,
                                uint16_t sequence, const uint8_t controller_key[AES_KEY_SIZE],
                                uint8_t acei = ONEWAY_EXECUTE_ACEI, bool broadcast_all = false,
-                               std::optional<uint16_t> fp1 = std::nullopt);
+                               std::optional<OneWayExecuteFp> fp = std::nullopt);
 
 // ============================================================================
 // 1W Enrollment (CMD 0x30 add-controller / CMD 0x39 remove-controller)
@@ -584,8 +593,8 @@ bool create_general_info3(IoFrame &f, const uint8_t *own, const uint8_t *dst, bo
 
 /// @brief Build a CMD_GET_INFO1 (0x54) request. No payload.
 ///
-/// The request is field-observed — a real hub sends it — but no `0x55` answer has ever been
-/// captured. Diagnostic probe only; nothing in this codebase decodes a `0x55`.
+/// The request is field-observed: a real hub sends it, and two `0x55` answers are in the corpus
+/// (decode_get_info1_product_number()). The identity step asks it, to suggest a device's model (ADR 0167).
 /// @param f IoFrame to populate.
 /// @param own Controller's 3-byte node ID.
 /// @param dst Target device's 3-byte node ID.
@@ -669,7 +678,7 @@ bool create_identify(IoFrame &f, const uint8_t *own, const uint8_t *dst, bool lo
 ///
 /// The single builder behind every heating/climate register read and write (power, setpoint, mode,
 /// presence, open-window detection, the measurement and sensor reads). The payload is produced by
-/// encode_heating_payload(), encode_heating_read() or encode_heating_write() in proto_heating.h; this
+/// encode_heating_payload(), encode_heating_read() or encode_heating_write() in device_heating.h; this
 /// builder only frames it. Framing (StartFrame=1, EndFrame=0, Protocol=0) is cross-checked against real
 /// Atlantic AGILIA heater writes
 /// (tests/corpus/captures/exchange/atlantic_agilia_exchange_setpoint_and_off_read_back.yaml: start,
@@ -772,7 +781,8 @@ bool create_limitation_status_read(IoFrame &f, const uint8_t *own, const uint8_t
 /// CMD_LIMITATION_STATUS_REQ (0x25) with data `{selector, 0x00, 0x00}`, byte for byte what the remote was heard
 /// sending (issue #272). Only the three selectors heard on the air are accepted (is_limitation_entry_selector()),
 /// so the builder cannot produce a limitation write. The window answers with LIMITATION_ENTRY_RESP_DATA_SIZE bytes
-/// (decode_limitation_entry()); whether it answers the hub's read at all is untested.
+/// (decode_limitation_entry()), to the hub's read as to the remote's (corpus
+/// `velux_window_probe_limitation_entry_rain_lock_sx1262` and its three siblings).
 /// @param f IoFrame to populate.
 /// @param own Controller's 3-byte node ID.
 /// @param dst Target device's 3-byte node ID.
@@ -820,12 +830,12 @@ bool create_unsubscribe_event(IoFrame &f, const uint8_t *own, const uint8_t *dst
 /// @param object The class and id to open; must be the object of a step of a TRANSFER_RECIPES row.
 /// @param offset Offset of the part wanted, sent big-endian; must be allowed by that row (0 when it lists none).
 /// @param low_power True if the target is a low-power / duty-cycled device (sets CTRL1_LOW_POWER).
-/// @param allowlist The recipes that name what may be opened. Production code leaves the default, TRANSFER_RECIPES;
-///        a test passes its own table, which is how a recipe with offsets or several steps is exercised.
+/// @param allowlist The recipes that name what may be opened. Production code passes TRANSFER_RECIPES
+///        (device_transfer_tables.h); a test passes its own table, which is how a recipe with offsets or several steps
+///        is exercised.
 /// @return true on success, false for an object or offset outside the allowlist.
 bool create_transfer_open(IoFrame &f, const uint8_t *own, const uint8_t *dst, const TransferObject &object,
-                          uint16_t offset, bool low_power,
-                          std::span<const TransferRecipe> allowlist = TRANSFER_RECIPES);
+                          uint16_t offset, bool low_power, std::span<const TransferRecipe> allowlist);
 
 /// Build the request that reads one chunk of an opened transfer (CMD_UNKNOWN4A_REQ 0x4A):
 /// `<handle> <chunk hi> <chunk lo>`, nothing else. Chunk numbers count down from ceil(length/18) to 1;
@@ -844,18 +854,18 @@ bool create_transfer_read(IoFrame &f, const uint8_t *own, const uint8_t *dst, ui
 
 /// Build the request that opens a write of one entry of a device object (CMD_TRANSFER_WRITE_OPEN 0x48, ADR 0152). The
 /// payload is `<ORIGINATOR_USER_REMOTE> <class> 00 <id hi> <id lo> <offset hi> <offset lo> <length hi> <length lo>`,
-/// the form an Atlantic boiler took from the hub's own node ID (issue #281). Only an entry equal to a row of
-/// TRANSFER_WRITE_ENTRIES is accepted, so this builder cannot open any other object, offset or length.
+/// the form an Atlantic boiler took from the hub's own node ID (issue #281). Only an entry equal to a row of the
+/// allowlist is accepted, so this builder cannot open any other object, offset or length.
 /// @param f IoFrame to populate.
 /// @param own Controller's 3-byte node ID.
 /// @param dst Target device's 3-byte node ID.
 /// @param entry The entry to open; must equal a row of @p allowlist (same_transfer_write_entry()).
 /// @param low_power True if the target is a low-power / duty-cycled device (sets CTRL1_LOW_POWER).
-/// @param allowlist The entries that may be written. Production code leaves the default, TRANSFER_WRITE_ENTRIES; a
-///        test passes its own table.
+/// @param allowlist The entries that may be written. Production code passes TRANSFER_WRITE_ENTRIES
+///        (device_transfer_tables.h); a test passes its own table.
 /// @return true on success, false for an entry outside the allowlist.
 bool create_transfer_write_open(IoFrame &f, const uint8_t *own, const uint8_t *dst, const TransferWriteEntry &entry,
-                                bool low_power, std::span<const TransferWriteEntry> allowlist = TRANSFER_WRITE_ENTRIES);
+                                bool low_power, std::span<const TransferWriteEntry> allowlist);
 
 /// Build the data block of a write (CMD_UNKNOWN4A_REQ with data, ADR 0152): `<handle> 00 01 <value bytes>`. The value
 /// is encoded by the entry's form (encode_value()) and a value the form refuses builds nothing, so a request never
@@ -871,7 +881,7 @@ bool create_transfer_write_open(IoFrame &f, const uint8_t *own, const uint8_t *d
 /// @return true on success, false for an entry outside the allowlist or a value the entry's form refuses.
 bool create_transfer_write_block(IoFrame &f, const uint8_t *own, const uint8_t *dst, uint8_t handle,
                                  const TransferWriteEntry &entry, float value, bool low_power,
-                                 std::span<const TransferWriteEntry> allowlist = TRANSFER_WRITE_ENTRIES);
+                                 std::span<const TransferWriteEntry> allowlist);
 
 /// Build a tilt‑aware get‑status request (0x03 with extended payload) that returns
 /// the 16‑byte tilt block in the response.
@@ -985,10 +995,10 @@ bool create_key_confirm(IoFrame &f, const uint8_t *own, const uint8_t *dst);
 /// freshly-discovered device, before proceeding to the key exchange (0x31).
 ///
 /// Every real controller in this project's corpus sends 0x2C between the device's discovery
-/// response (0x29) and its own key-init (0x31): KLR200→KUX100
+/// response (0x29) and its own key-init (0x31): KLR 200→KUX 100
 /// (tests/corpus/captures/pairing/velux_kux100_pairing_full.yaml), TaHoma→VELUX SSL
 /// (tests/corpus/captures/discovery/velux_ssl_discovery_tahoma_pairing.yaml), and this project's
-/// own key-extraction responder answering KIG300/KLR200/KLR300/Somfy TaHoma/Somfy Connectivity
+/// own key-extraction responder answering KIG 300/KLR 200/KLR 300/Somfy TaHoma/Somfy Connectivity
 /// Kit (tests/corpus/captures/pairing/velux_kig300_pairing_key_extraction_success.yaml and
 /// siblings). Every one of those real hubs sets CTRL1_ACK for an always-alive target (`48 10`) and
 /// clears it for a low-power one (`48 20`, CTRL1_LOW_POWER only, no ACK) — see the `ack` param doc
@@ -1185,14 +1195,14 @@ bool verify_challenge_resp(const IoFrame &origin, const uint8_t challenge[HMAC_S
 /// (tests/corpus/corpus_device_role_builder_test.cpp) pins that these two builders agree with *each
 /// other*, not that this matches a real device's own backbone value: the one real capture of this
 /// exchange (tests/corpus/captures/pairing/velux_kux100_pairing_full.yaml) shows a genuine device whose 0x37
-/// payload — a persistent identity the io-homecontrol wire format tracks separately from a device's
+/// payload — a persistent identity the IO-Homecontrol wire format tracks separately from a device's
 /// node/session address — does NOT equal that device's own node ID. Our emulated device only ever
 /// generates one identity per arm cycle, so it structurally cannot reproduce a real device's
 /// separate backbone value; whether any real hub requires the two to differ, or even inspects this
 /// field at all rather than treating it as informational, is unconfirmed. See
 /// docs/key-extraction.md's "Known limitations" for the field-facing version of this note.
 /// Also unverified: the full CTRL1 framing. This builder's ctrl1 is 0x00 (see init_frame() call in
-/// the .cpp), but the KLR200 capture's 0x37 carries CTRL1_PRIORITY set. See the
+/// the .cpp), but the KLR 200 capture's 0x37 carries CTRL1_PRIORITY set. See the
 /// TODO(hardware-verify) on the .cpp definition for why that bit is not mirrored here.
 /// No controller-role counterpart exists to share with: this codebase has never sent 0x36, so there
 /// is no analogous controller-role code that receives a 0x37 to keep in sync with.

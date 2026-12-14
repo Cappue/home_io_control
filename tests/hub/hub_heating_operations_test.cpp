@@ -208,6 +208,27 @@ IoFrame build_level_status_response(const uint8_t dst[3], uint16_t mp, uint8_t f
   return f;
 }
 
+/// A 0x04 status reply with @p target_mp in the target field and @p current_mp in the current field, @p data_len
+/// bytes of payload (the full reply has 8).
+IoFrame build_split_status_response(const uint8_t dst[3], uint16_t target_mp, uint16_t current_mp,
+                                    size_t data_len = 8) {
+  IoFrame f{};
+  init_frame(f, true, false, true, false);
+  uint8_t device_node_id[3] = {0xAB, 0xC1, 0x23};
+  set_dst(f, dst);
+  set_src(f, device_node_id);
+  const uint8_t payload[8] = {test::STATUS_BYTE_AT_REST,
+                              0x00,
+                              static_cast<uint8_t>(target_mp >> 8U),
+                              static_cast<uint8_t>(target_mp),
+                              static_cast<uint8_t>(current_mp >> 8U),
+                              static_cast<uint8_t>(current_mp),
+                              0x00,
+                              0x00};
+  set_cmd(f, CMD_PRIVATE_RESP, payload, data_len);
+  return f;
+}
+
 }  // namespace
 
 TEST(HubOperations, ALevelHeaterGetsNoRegisterFrameFromAnyEntryPoint) {
@@ -477,7 +498,7 @@ TEST(HubOperations, ExteriorHeatingHeatLevelTravelsAsTheInvertedPosition) {
     radio.queue_rx(
         test::make_rx_packet(build_position_status_response(comp.node_id_, tc.position, test::STATUS_BYTE_AT_REST)));
 
-    EXPECT_TRUE(comp.set_fan_position_("ABC123", tc.position)) << +tc.heat;
+    EXPECT_TRUE(comp.actuators_.set_fan_position("ABC123", tc.position)) << +tc.heat;
 
     ASSERT_GE(radio.get_sent_data().size(), 1u);
     const auto &tx = radio.get_sent_data().front();
@@ -494,7 +515,7 @@ TEST(HubOperations, EveryExteriorHeaterIsSentTheMainParameterOnly) {
     make_exterior_heater(comp, radio, subtype);
     radio.queue_rx(test::make_rx_packet(build_position_status_response(comp.node_id_, 0, test::STATUS_BYTE_AT_REST)));
 
-    EXPECT_TRUE(comp.set_fan_position_("ABC123", 0)) << +subtype;
+    EXPECT_TRUE(comp.actuators_.set_fan_position("ABC123", 0)) << +subtype;
 
     const auto &tx = radio.get_sent_data().front();
     EXPECT_EQ(tx[8], CMD_EXECUTE);
@@ -512,12 +533,12 @@ TEST(HubOperations, SetFanPositionRefusesWhatIsNotAnExteriorHeater) {
   TestableComponent cover;
   MockRadio cover_radio;
   setup_cover_component(cover, cover_radio);  // ROLLER_SHUTTER
-  EXPECT_FALSE(cover.set_fan_position_("ABC123", 0));
+  EXPECT_FALSE(cover.actuators_.set_fan_position("ABC123", 0));
 
   TestableComponent heater;
   MockRadio heater_radio;
   make_heater(heater, heater_radio);  // 52/1 climate
-  EXPECT_FALSE(heater.set_fan_position_("ABC123", 0));
+  EXPECT_FALSE(heater.actuators_.set_fan_position("ABC123", 0));
   EXPECT_TRUE(cover_radio.get_sent_data().empty());
   EXPECT_TRUE(heater_radio.get_sent_data().empty());
 }
@@ -555,7 +576,7 @@ TEST(HubOperations, ExteriorHeatingReplyThatSaysMovingGetsOneFollowUpPollNotASer
   radio.queue_rx(
       test::make_rx_packet(build_position_status_response(comp.node_id_, 0, /*flags=*/test::STATUS_BYTE_MOVING)));
 
-  EXPECT_TRUE(comp.set_fan_position_("ABC123", 0));
+  EXPECT_TRUE(comp.actuators_.set_fan_position("ABC123", 0));
   EXPECT_TRUE(dev->is_stopped) << "an exterior heater has no motion, whatever its flags byte says";
   EXPECT_NE(comp.poll_policy_.get_next_update("ABC123"), 0u) << "one read-back poll is scheduled";
 
@@ -703,6 +724,34 @@ TEST(HubOperations, ATemperatureStatusReplyIsDecodedOverTheDevicesRange) {
   EXPECT_NEAR(test::number_read(*dev, DeviceReading::STATUS_SETPOINT), 15.0F, 0.003F) << "a quarter of 10..30";
 }
 
+TEST(HubOperations, ATemperatureStatusReplyHoldsTheTargetAndTheRoomTemperatureInTwoFields) {
+  for (const DeviceType type : {DeviceType::HEATING_TEMPERATURE_INTERFACE, DeviceType::HEAT_PUMP}) {
+    TestableComponent comp;
+    MockRadio radio;
+    auto *dev = make_temperature_heater(comp, radio, type);
+    // Range -40..80: 0x6400 is 20 C and 0x5555 is about 11.2 C.
+    radio.queue_rx(test::make_rx_packet(build_split_status_response(comp.node_id_, 0x6400, 0x5555)));
+    EXPECT_TRUE(comp.request_device_status_("ABC123"));
+    EXPECT_NEAR(test::number_read(*dev, DeviceReading::STATUS_SETPOINT), 20.0F, 0.003F);
+    EXPECT_NEAR(test::number_read(*dev, DeviceReading::STATUS_ROOM_TEMPERATURE), 11.2F, 0.1F);
+  }
+}
+
+TEST(HubOperations, AShortTemperatureStatusReplyIsNotReadForEitherField) {
+  TestableComponent comp;
+  MockRadio radio;
+  auto *dev = make_temperature_heater(comp, radio, DeviceType::HEATING_TEMPERATURE_INTERFACE);
+  test::store_reading(*dev, DeviceReading::STATUS_SETPOINT, 19.0F);
+  test::store_reading(*dev, DeviceReading::STATUS_ROOM_TEMPERATURE, 17.0F);
+
+  // The current field would end past a payload of 5 bytes.
+  radio.queue_rx(test::make_rx_packet(build_split_status_response(comp.node_id_, 0x6400, 0x5555, 5)));
+  comp.request_device_status_("ABC123");
+
+  EXPECT_FLOAT_EQ(test::number_read(*dev, DeviceReading::STATUS_SETPOINT), 19.0F);
+  EXPECT_FLOAT_EQ(test::number_read(*dev, DeviceReading::STATUS_ROOM_TEMPERATURE), 17.0F);
+}
+
 TEST(HubOperations, AnAliasStatusReplyIsKeptAsAnAliasNotATemperature) {
   TestableComponent comp;
   MockRadio radio;
@@ -731,6 +780,8 @@ TEST(HubOperations, ATemperatureHeaterReplyThatSaysMovingGetsOneFollowUpPoll) {
                                                             HeatingFp{HeatingFpKind::FP9, heating_mode_flags::MANUAL}),
             HeaterWriteStepResult::ACCEPTED);
   EXPECT_TRUE(dev->is_stopped) << "a thermostat has no motion, whatever its flags byte says";
+  EXPECT_FALSE(reading_value(*dev, DeviceReading::STATUS_SETPOINT)) << "the answer to a command is no reading";
+  EXPECT_FALSE(reading_value(*dev, DeviceReading::STATUS_ROOM_TEMPERATURE)) << "the answer to a command is no reading";
   EXPECT_NE(comp.poll_policy_.get_next_update("ABC123"), 0u) << "one read-back poll is scheduled";
 
   radio.queue_rx(

@@ -4,13 +4,12 @@
 /// @brief Device-name, address-classification and 1W-frame codecs.
 /// @ingroup hioc_protocol
 ///
-/// Higher-level decode/encode helpers layered on the frame and device model:
+/// Higher-level decode/encode helpers layered on the frame container:
 /// Latin-1 device-name round-tripping, broadcast address classification and
 /// structured decoding of overheard 1W remote frames.
 
 #include "proto_constants.h"
 #include "proto_device_kinds.h"
-#include "proto_device_model.h"
 #include "proto_sizes.h"
 
 #include <array>
@@ -49,7 +48,7 @@ enum class DeviceNameValidationError : uint8_t {
   UNSUPPORTED_CHAR = 0x04,  ///< Name contains characters outside Latin-1.
 };
 
-/// @brief Decode a device-name payload from IO-homecontrol's Latin-1 wire format into UTF-8.
+/// @brief Decode a device-name payload from IO-Homecontrol's Latin-1 wire format into UTF-8.
 /// Some devices prepend an extra byte before the first character and many pad the payload with
 /// trailing 0x00 or 0x20 bytes. This helper normalizes those quirks and truncates the result to
 /// fit DEVICE_NAME_BUFFER_SIZE - 1 bytes when copied into IoDevice::name.
@@ -57,6 +56,23 @@ enum class DeviceNameValidationError : uint8_t {
 /// @param len Raw payload length in bytes.
 /// @return Normalized UTF-8 name, or an empty string when the payload carries no usable characters.
 std::string decode_device_name_payload(const uint8_t *data, uint8_t len);
+
+/// Width of the product number at the start of a CMD_GET_INFO1_RESP payload: the ten ASCII characters of the RS100
+/// Solar io's answer (corpus somfy_rs100_probe_get_info1_sx1262). The window of the other capture
+/// (velux_window_probe_metadata_replies) starts with nine zeros.
+static constexpr uint8_t GET_INFO1_PRODUCT_NUMBER_SIZE = 10;
+
+/// @brief Decode the product number of a CMD_GET_INFO1_RESP (0x55).
+/// @details The payload starts with the number as ASCII text, ended by a zero byte or by the width of the field
+///          (GET_INFO1_PRODUCT_NUMBER_SIZE). A device with no number answers zeros there, which is a normal answer and
+///          gives an empty number. Anything that is not printable ASCII before the end of the text (a number that
+///          would need a guess to read) gives an empty number too; trailing spaces are dropped. The rest of the payload
+///          is not decoded.
+/// @param frame A received frame.
+/// @param number Receives the number; empty when the answer carries none.
+/// @return false when `frame` is not a CMD_GET_INFO1_RESP; true otherwise, also with an empty number.
+bool decode_get_info1_product_number(const IoFrame &frame, std::string &number);
+
 /// @brief Trim leading and trailing ASCII whitespace from a string.
 /// This is shared by device-name validation and management actions so both paths normalize input
 /// consistently before comparing or writing device metadata.
@@ -209,13 +225,36 @@ void decode_1w_main_intent(uint8_t main0, uint8_t main1, char *out, size_t out_s
 /// empty for POS_STOP (the caller must clear any optimistic target instead — stop is not a
 /// target) and for codes with no settled position (FAVORITE/VENT/FORCE_OPEN/SECURED_TARGET/
 /// DEFAULT/UNKNOWN) — those cases still get a confirmation poll, just no optimistic claim.
+/// This is the reading of a heard frame; whatever follows a decoded frame reads it through oneway_frame_target(),
+/// which also knows the hub's own 50 %.
 /// @param main0 First main byte (position or special code).
 /// @param main1 Second main byte (modifier); unused by every branch that resolves a target.
 /// @return IO target position (0=open, 100=closed) if resolvable; empty otherwise.
 std::optional<float> oneway_intent_to_target(uint8_t main0, uint8_t main1);
 
+/// Functional parameter number a 1W frame carries the slat orientation of an exterior venetian blind in (VELUX KLF 200
+/// API v3.18, Appendix 2, Table 276). Only the intent text assumes it: FP3 means the travel speed of an interior
+/// venetian blind and other things for other kinds, and decode_1w_frame() keeps every parameter by its number.
+static constexpr uint8_t ONEWAY_ORIENTATION_FP = 3;
+
+/// @brief Write the intent text of a frame whose functional parameter ONEWAY_ORIENTATION_FP is read as a slat tilt.
+///
+/// A Relative value is an absolute tilt on the user scale (100 = open): `TILT 40%`. A Percent+- value is a step in
+/// the same scale: `TILT +7%` turns the slats 7 points toward open, `TILT -7%` toward closed (the wire value of a
+/// step is the other way round, see tilt_step_tenths_of()). A tenth shows only when it is not zero. The main
+/// parameter "current" (MAIN_PARAMETER_STOP), which a wheel step carries, gives way to the tilt text; any other main
+/// parameter keeps its text and the tilt follows it (`CLOSE TILT +7%`).
+/// @param main0 First main byte.
+/// @param main1 Second main byte.
+/// @param fp Value of the functional parameter.
+/// @param out Receives the text, ONEWAY_INTENT_BUFFER_SIZE bytes at most.
+/// @param out_size Size of `out`.
+/// @return true when `fp` is a tilt and `out` is written; false for the Current and Ignore values and for every value
+///         outside the two methods, which leave the intent of the main parameter alone.
+bool format_1w_tilt_intent(uint8_t main0, uint8_t main1, uint16_t fp, char *out, size_t out_size);
+
 /// @brief Buffer size for the decoded 1W main-intent string.
-static constexpr size_t ONEWAY_INTENT_BUFFER_SIZE = 24;
+static constexpr size_t ONEWAY_INTENT_BUFFER_SIZE = 32;
 
 /// @brief The auto/manual state an A/M wall switch reports when its slider is flipped.
 ///
@@ -239,6 +278,12 @@ enum class OneWayReport : uint8_t {
   TEMPERATURE,  ///< A room-temperature report (layout at ONEWAY_TEMPERATURE_REPORT_FIXED in proto_constants.h).
 };
 
+/// @brief One functional parameter of a 1W EXECUTE, as the frame carries it.
+struct OneWayFunctionalParameter {
+  uint8_t number{0};  ///< Functional parameter number, 1-8 (FPI1 bit 7 = FP1 ... bit 0 = FP8).
+  uint16_t value{0};  ///< The 16-bit value, most significant byte first on the wire.
+};
+
 /// @brief Decoded representation of a 1W remote frame.
 ///
 /// Captures all fields extractable from a 1W broadcast frame in a structured form
@@ -253,17 +298,47 @@ struct OneWayFrameInfo {
   uint8_t originator{0};            ///< Originator byte (has_originator_acei only), e.g. ORIGINATOR_USER_REMOTE.
   uint8_t acei_level{0};            ///< ACEI priority level 0–7 (has_originator_acei only).
   char intent[ONEWAY_INTENT_BUFFER_SIZE]{};  ///< Human-readable command intent (e.g., "CLOSE").
-  /// First main byte (has_intent only); feeds oneway_intent_to_target(). A frame without main bytes gets those of the
+  /// First main byte (has_intent only); feeds oneway_frame_target(). A frame without main bytes gets those of the
   /// EXECUTE with the same intent.
   uint8_t main0{0};
-  uint8_t main1{0};          ///< Second main byte, likewise (has_intent only).
+  uint8_t main1{0};  ///< Second main byte, likewise (has_intent only).
+  /// True when the sender is known to mean a numeric position by its main bytes. decode_1w_frame() never sets it: a
+  /// heard frame cannot say whether `0x64` is 50 % or a remote's force-open button (POS_FORCE_OPEN). The hub sets it
+  /// on the report of a position frame it built itself, so its own 50 % is followed as a position
+  /// (oneway_frame_target()).
+  bool main_is_position{false};
   uint8_t data_len{0};       ///< Raw data length (for commands without decoded intent).
   bool has_sequence{false};  ///< True if the rolling sequence was read (see decode_1w_frame()).
   uint16_t sequence{0};      ///< The sender's rolling sequence; every copy of one press carries the same value.
   OneWayModeSwitch mode_switch{OneWayModeSwitch::NONE};  ///< An A/M switch's reported state, NONE otherwise.
   uint8_t mode_switch_raw{0};                            ///< The raw state byte when mode_switch is not NONE.
   OneWayReport report{OneWayReport::NONE};               ///< A known report that moves nothing, NONE otherwise.
+  /// The functional parameters of an EXECUTE (see decode_1w_execute_fps() in the implementation), lowest number first.
+  OneWayFunctionalParameter functional_parameters[ONEWAY_EXECUTE_FP_MAX]{};
+  uint8_t functional_parameter_count{0};  ///< Entries of `functional_parameters` in use.
+
+  /// @brief The value of one functional parameter.
+  /// @param number Functional parameter number, 1-8.
+  /// @return Its value, or empty when the frame carries none by that number.
+  [[nodiscard]] std::optional<uint16_t> functional_parameter(uint8_t number) const {
+    for (uint8_t i = 0; i < functional_parameter_count; i++) {
+      if (functional_parameters[i].number == number)
+        return functional_parameters[i].value;
+    }
+    return std::nullopt;
+  }
 };
+
+/// @brief The position a decoded one-way frame asks for, on the wire scale, or nothing.
+///
+/// The one reading of a frame's main bytes as a position, for everything that follows a frame (a cover, a driven
+/// or linked device). A heard frame is read by oneway_intent_to_target(), which takes `0x64` as the force-open
+/// alias and resolves no position. A frame whose sender is known to mean a position (`main_is_position`, the hub's
+/// own position frames) is read as its number, 50 % included.
+/// @param info The frame, from decode_1w_frame() or the hub's own report.
+/// @return 0-100 on the wire scale (0 = open for a kind that is not inverted), or empty when the frame names no
+///         position.
+[[nodiscard]] std::optional<float> oneway_frame_target(const OneWayFrameInfo &info);
 
 /// @brief Decode a parsed 1W frame into a structured OneWayFrameInfo.
 ///
@@ -275,52 +350,45 @@ struct OneWayFrameInfo {
 /// OPEN with a rolling sequence, without originator and ACEI. A Situo Variation wheel step (an ACTIVATE_MODE of
 /// the ONEWAY_DIM_STEP_PARAM_LEN layout) keeps its originator and ACEI, names its direction and its detents in
 /// `intent` ("DIM UP 1"), carries the main bytes of a keep-position EXECUTE (POS_UNKNOWN) and yields its rolling
-/// sequence. A frame whose command, length and fixed bytes match a known report layout (OneWayReport) is marked in
-/// `report`; it never carries a decoded command.
+/// sequence. An EXECUTE whose parameter block is complete also yields its functional parameters by number (FP1 of a
+/// light's frames, FP3 of a blind's), and a wheel step's or an absolute tilt's FP3 changes the intent text
+/// (format_1w_tilt_intent()). A frame whose command, length and fixed bytes match a known report layout (OneWayReport)
+/// is marked in `report`; it never carries a decoded command.
 /// @param frame Parsed IoFrame with CTRL0_PROTOCOL_1W set.
 /// @return Populated OneWayFrameInfo.
 OneWayFrameInfo decode_1w_frame(const IoFrame &frame);
 
-/// @brief The destination label a decoded 1W frame renders as in a log line.
-///
-/// Shared by the RX path (hub_internal.h's `log_1w_remote_frame()`) and the TX path
-/// (`OneWayTransmitter::send_burst()`) so the two cannot drift into naming the same address
-/// differently. The all-devices broadcast decodes to the sentinel `DeviceType::UNKNOWN`, whose
-/// bare `device_type_name()` would render as `unknown`; this special-cases it to `all` instead.
-/// @param info Already-decoded frame info (see decode_1w_frame()).
-/// @return `"all"` for the all-devices broadcast, else the target class's name.
-const char *oneway_target_label(const OneWayFrameInfo &info);
-
 // ============================================================================
-// Discovery Response Decode
+// Packed Device Metadata
 // ============================================================================
 
-/// @brief Extended discovery-response fields (manufacturer, Multi Information Byte, backbone
-/// address, timestamp) plus flags recording how much of the payload was actually present.
-struct DiscoveryResponseInfo {
-  bool metadata_complete{false};     ///< data_len >= DEVICE_METADATA_SIZE (type/subtype present).
-  bool has_extended{false};          ///< data_len >= DISCOVERY_RESP_FULL_SIZE (mfr/flags/timestamp present).
-  uint8_t manufacturer{0};           ///< Raw manufacturer ID; name via manufacturer_name().
-  uint8_t flags{0};                  ///< Multi Information Byte; decode with DISCOVERY_FLAGS_* masks.
-  uint8_t backbone[NODE_ID_SIZE]{};  ///< Backbone address as reported by the device.
-  uint16_t timestamp{0};             ///< Device timestamp field (advances between replies).
-};
+/// Packed device metadata uses two bytes where the high 8 bits carry the upper type bits and the
+/// low byte carries both the remaining type bits and the 6-bit manufacturer subtype.
+static constexpr uint8_t DEVICE_METADATA_SIZE = 2;
+static constexpr uint8_t DEVICE_TYPE_LOW_BITS_SHIFT = 2;
+static constexpr uint8_t DEVICE_TYPE_HIGH_BITS_SHIFT = 6;
+static constexpr uint16_t DEVICE_TYPE_WIRE_MASK = 0x3FF;  ///< The node-type wire field is ten bits wide.
+static constexpr uint8_t DEVICE_SUBTYPE_MASK = 0x3F;
 
-/// @brief Decode a discovery-response payload (CMD_DISCOVER_RESP 0x29 or CMD_DISCOVER_SPE_RESP 0x2B —
-/// both carry the identical DISCOVERY_RESP_FULL_SIZE layout) into device metadata.
-///
-/// Pure: no logging, no side effects. Extended fields (manufacturer, flags, timestamp) are
-/// returned rather than logged so each caller can present them its own way. Sets
-/// `device.node_id`/`type`/`subtype`/`position`/`target`/`is_stopped` and
-/// `device_id` exactly as a discovery reply implies: type/subtype come from the
-/// packed metadata bytes when present, position/target default to the unknown sentinel, and
-/// the device is assumed stopped. Every field read is guarded on `frame.data_len`, so a short
-/// or truncated payload degrades gracefully instead of reading past the end.
-/// @param frame Parsed discovery-response frame.
-/// @param device Output: device record populated from the frame.
-/// @param device_id Output: hex device ID string derived from `frame.src`.
-/// @return Extended discovery fields (manufacturer/flags/timestamp) and length flags.
-DiscoveryResponseInfo decode_discovery_response(const IoFrame &frame, IoDevice &device, std::string &device_id);
+/// @brief Decode the 10-bit node type from two packed metadata bytes.
+/// @param type_msb First metadata byte.
+/// @param type_subtype Second metadata byte containing the remaining type bits and subtype.
+/// @return Decoded node type; a value the enum has no enumerator for is returned as is.
+DeviceType decode_packed_device_type(uint8_t type_msb, uint8_t type_subtype);
+
+/// @brief Decode a protocol-packed device subtype from the second metadata byte.
+/// @param type_subtype Second metadata byte containing subtype in bits [5:0].
+/// @return Manufacturer-specific subtype.
+uint8_t decode_packed_device_subtype(uint8_t type_subtype);
+
+/// @brief Encode a DeviceType/subtype pair into the two-byte packed metadata format used by
+/// discovery responses — the inverse of decode_packed_device_type()/decode_packed_device_subtype().
+/// @param type Device type to encode.
+/// @param subtype Manufacturer-specific subtype; only bits [5:0] are used.
+/// @param type_msb Output: first metadata byte. Only the low ten bits of `type` fit the wire field;
+///        higher bits are dropped.
+/// @param type_subtype Output: second metadata byte (top 2 type bits + 6-bit subtype).
+void encode_packed_device_type(DeviceType type, uint8_t subtype, uint8_t &type_msb, uint8_t &type_subtype);
 
 // ============================================================================
 // 1W Add-Controller Key Adoption (CMD 0x30)
@@ -343,7 +411,7 @@ enum class OneWayMacStatus : uint8_t {
 /// @brief Recovered controller identity from a decoded CMD_ONEWAY_ADD_CONTROLLER (0x30) frame.
 ///
 /// Fixed-size, no heap, no `std::string`, no vectors. Deliberately carries no logging or
-/// `to_string()` helper: `system_key` is a real 1W installation's network key, and the surest
+/// `to_string()` helper: `system_key` is a real 1W installation's system key, and the surest
 /// way to leak a key is to make it convenient to print. Route `system_key` through the single
 /// intentional user-facing "adopted key" emission (a later step) and nowhere else — see
 /// `crypto::crypt_1w_key()`'s `@warning` in proto_crypto.h.

@@ -36,7 +36,7 @@ Use the Ubuntu command above inside a WSL2 distribution.
 
 ## Testing
 
-Host tests live in one directory per layer: `tests/proto/`, `tests/radio/`, `tests/hub/`,
+Host tests live in one directory per layer: `tests/proto/` (the wire protocol, `log_frame` and `redaction`), `tests/device/` (the `device_*` knowledge files), `tests/radio/`, `tests/hub/`,
 `tests/platform/`, `tests/oneway/` and `tests/tuning/` test that layer's code; `tests/corpus/` replays
 the golden-frame corpus, `tests/sync/` checks that C++ and Python tables agree, and `tests/harness/`
 tests the host stubs themselves. The doubles the suites share are in `tests/support/` (a hub-free `HeaterController` fixture, the hub port doubles, timed replay, a log capture that counts the lines a call logs) and `tests/stubs/` (scripted SPI, the software-PHY test driver); `tests/include/` holds the ESPHome header stubs. Put a new `*_test.cpp` in the directory of the code it tests; the
@@ -51,6 +51,12 @@ sanitizers in the fast check. `make unit-test-framelog` runs it alone. A test fi
 `IOHOME_FRAME_LOG`: put the expectations on a frame-log line in an `#ifdef IOHOME_FRAME_LOG` block of the test file of
 the code, read the line through `test::LogCapture` in text mode, and the Makefile selects the file by itself. A file that
 joins runs whole in that binary.
+
+`make unit-test` ends with `make wire-symbol-check`, which reads the symbol tables of the default build's objects with
+`nm` and fails when a `proto_*` or `radio_*` object uses a function or variable that a `device_*` file defines out of
+line. It finds what the include rules cannot: a device function declared by hand in a wire file. Inline functions and
+templates are not judged, and a header-only file has no object; the include rules cover those. It needs `nm`, which
+comes with binutils. Its own tests run in `make include-graph`.
 
 `tests/fullstack/` is the exception: its tests need a Bridle simulator, a program that speaks the
 [simulator control channel](https://github.com/laberning/bridle/blob/bridle-v0.11.0/SPECIFICATION.md#111-simulator-control-channel)
@@ -205,7 +211,7 @@ co-processor that carries an SX1262
 ([boards/esp32c3-supermini-868.yaml](https://github.com/laberning/home_io_control/blob/main/config/boards/esp32c3-supermini-868.yaml),
 [ADR 0048](adr/0048-io-868-over-bridle.md)). It exists for testing and development. On a bench its transmissions
 decode on a Heltec V3 and it receives the V3's frames, and a Somfy Izymo dimmer and a Somfy Sunea io awning have
-answered through it ([ADR 0148](adr/0148-real-devices-answer-through-the-868-mhz-bridge.md)). A user
+answered through it ([ADR 0148](adr/0148-real-devices-answer-through-the-868-mhz-coprocessor.md)). A user
 with 868 MHz devices takes a board from [Hardware for 868 MHz](hardware.md).
 
 | Config (`make compile-…`) | What it is |

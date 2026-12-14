@@ -4,7 +4,7 @@
 /// @brief IO-Homecontrol 2W frame container: control bytes, IoFrame and (de)serialization.
 /// @ingroup hioc_protocol
 ///
-/// IO-Homecontrol is a proprietary wireless protocol used by Somfy, Velux, and other
+/// IO-Homecontrol is a proprietary wireless protocol used by Somfy, VELUX, and other
 /// manufacturers for controlling shutters, awnings, blinds, and similar devices.
 /// "2W" means two-way: the controller sends commands and receives status feedback.
 ///
@@ -13,7 +13,7 @@
 /// Each installation has a unique 16-byte "system key" shared between controller and devices.
 ///
 /// This header owns only the frame container itself. The rest of the protocol model lives in
-/// cohesive headers (proto_sizes/proto_timing/proto_constants/proto_device_model/proto_codecs).
+/// cohesive headers (proto_sizes/proto_timing/proto_constants/device_model/proto_codecs).
 /// New code should include the specific header it needs.
 
 #include "proto_sizes.h"

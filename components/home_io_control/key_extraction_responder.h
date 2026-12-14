@@ -9,7 +9,7 @@
 /// replies, and the security-sensitive result log block. The pure state-transition decisions live
 /// in pairing_responder.h/.cpp; this collaborator owns a
 /// pairing_responder::ResponderContext and dispatches the six RX branches through
-/// try_handle_frame(), called from process_received_packet_() (hub_status.cpp).
+/// try_handle_frame(), called from process_received_packet_() (hub_receive.cpp).
 
 #include "hub_hooks.h"
 #include "pairing_responder.h"
@@ -206,7 +206,7 @@ class KeyExtractionResponder {
   /// Handle an inbound CMD_KEY_TRANSFER (0x32) addressed to our throwaway node ID while armed.
   void handle_key_transfer_(const IoFrame &frame);
   /// Handle an inbound CMD_NODE_VERIFY_REQ (0x36) addressed to our throwaway node ID while armed.
-  /// Some hubs (Velux KLR200) send this after completing the key exchange, to verify the backbone
+  /// Some hubs (VELUX KLR 200) send this after completing the key exchange, to verify the backbone
   /// address they were given — see pairing_responder::on_node_verify_req().
   void handle_node_verify_req_(const IoFrame &frame);
   /// Handle an inbound CMD_CHALLENGE_REQ (0x3C) addressed to our throwaway node ID while armed and

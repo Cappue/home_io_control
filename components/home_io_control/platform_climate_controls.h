@@ -31,7 +31,7 @@
 #include "platform_device_readings.h"
 #include "platform_entity_base.h"
 #include "platform_light.h"
-#include "proto_device_model.h"
+#include "device_model.h"
 
 #include <string>
 
@@ -45,7 +45,7 @@ namespace home_io_control {
 /// companions) and the opt-in `occupancy_detection:` key (register 0x0101). It shows a reading
 /// (set_reading(), DeviceReading::OPEN_WINDOW_DETECTION or OCCUPANCY_DETECTION) and writes the
 /// register that reading is (reading_register()), or a reading whose row says how it is written (ADR 0110, an Atlantic
-/// boiler's `heating:`, `hot_water:` and `hot_water_boost:` keys) through that row. A write queues a request
+/// boiler's switch keys) through that row. A write queues a request
 /// (HubHeatingPort::queue_heater_write()) and returns at once; the hub sends it when the radio is free and reads the
 /// value back. The switch shows what the heater answered, so it has no state until the first read (the boot poll),
 /// never shows a command the heater did not confirm, and shows a new one a moment after the command, once the heater
@@ -156,7 +156,8 @@ class IOHomeRunLengthNumber : public IOHomeHeaterSettingNumber {
   float saved_{NAN};          ///< The value last saved or restored; NaN while none is.
 };
 
-/// @brief Select for one writable named setting of a heater: the icon of a towel dryer's weather display.
+/// @brief Select for one writable named setting of a heater: the icon of a towel dryer's weather display, a mode of an
+/// Atlantic boiler or the operating range of a heat-pump water heater (`operating_range:`, ADR 0168).
 /// @ingroup hioc_platforms
 ///
 /// The opt-in `weather_condition:` key of a towel dryer's climate entry. It shows a named reading (set_reading(),
@@ -165,8 +166,8 @@ class IOHomeRunLengthNumber : public IOHomeHeaterSettingNumber {
 /// (HubHeatingPort::queue_heater_write()), which the hub sends when the radio is free and reads back. The select shows
 /// what the dryer answered, as the name the row gives the code it holds (DeviceReadingRow::value_name): it has no state
 /// until the first read, either code of an icon's pair shows the icon's name, a code the row does not name leaves the
-/// state as it was, and a write the dryer does not acknowledge is logged and leaves the old state. A change made by the
-/// vendor's bridge shows at the next poll.
+/// state as it was and is logged once, and a write the dryer does not acknowledge is logged and leaves the old state. A
+/// change made by the vendor's bridge shows at the next poll.
 ///
 /// Confirmed on a Thermor Allure 3 G, written and read back with the vendor bridge off (issue #285).
 /// \todo Experimental on every other dryer. Which other dryers have the
@@ -193,7 +194,8 @@ class IOHomeHeaterSettingSelect : public select::Select, public Component, publi
   /// not sent (HeaterWriteStepResult::NOT_SENT) was logged by the controller with its reason, so nothing is added.
   void on_write_report_(const HeaterWriteReport &report);
 
-  HeaterWriteFollower writes_;  ///< The select's queued writes and their reports.
+  HeaterWriteFollower writes_;           ///< The select's queued writes and their reports.
+  std::optional<uint8_t> unnamed_code_;  ///< The code without an option that was logged last; empty after a named one.
 };
 
 /// @brief Dimmable light for a heater's night light (`night_light:` on a heater with io_model

@@ -7,13 +7,16 @@
 #include "proto_codecs.h"
 #include "proto_commands.h"
 #include "proto_device_kinds.h"
+#include "proto_main_parameters.h"
 #include "proto_timing.h"
+#include "device_model.h"
 
 #include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
 #include <cmath>
+#include <cstring>
 
 namespace esphome {
 namespace home_io_control {
@@ -68,7 +71,7 @@ bool OneWayTransmitter::seed_sequence(const std::string &controller_id, uint16_t
 
 bool OneWayTransmitter::send_(const std::string &controller_id,
                               const std::function<bool(IoFrame &, const OneWayControllerIdentity &, uint16_t)> &build,
-                              const char *explicit_intent, bool enrollment, uint32_t ticket) {
+                              const char *explicit_intent, bool enrollment, uint32_t ticket, bool numeric_position) {
   const OneWayControllerIdentity *identity = this->identities_.get(controller_id);
   if (identity == nullptr) {
     ESP_LOGW(TAG, "1W tx: no controller identity '%s'", controller_id.c_str());
@@ -108,7 +111,10 @@ bool OneWayTransmitter::send_(const std::string &controller_id,
   // The wire values of what went out, for the hub to follow. An enrollment frame reports none: its
   // follow-up commands (the VELUX registration STOP and DOWN) belong to the gesture and must not move a
   // device the hub follows.
-  const OneWayFrameInfo wire = enrollment ? OneWayFrameInfo{} : decoded;
+  OneWayFrameInfo wire = enrollment ? OneWayFrameInfo{} : decoded;
+  // The hub knows what it meant: its own position frame is a number, also at the byte a heard frame's
+  // decode takes for the force-open alias (50 %).
+  wire.main_is_position = numeric_position && wire.has_intent;
   // Always the identity's own class, never the frame's decoded destination: with
   // `execute_broadcast: all` the wire dst is `00 00 3F` -> DeviceType::UNKNOWN, which would render
   // "unknown" in the sensor (the sensor has no distinct "all" case the way the frame log does via
@@ -141,18 +147,26 @@ void OneWayTransmitter::report_failure_(const std::string &controller_id, uint16
                         ticket);
 }
 
+/// @brief The functional parameter every EXECUTE of an identity carries (`execute_fp1:`), as the builders take it.
+static std::optional<OneWayExecuteFp> execute_fp_of(const OneWayControllerIdentity &identity) {
+  if (!identity.execute_fp1.has_value())
+    return std::nullopt;
+  return OneWayExecuteFp{.number = 1, .value = *identity.execute_fp1};
+}
+
 bool OneWayTransmitter::send_command(const std::string &controller_id, CoverCommand cmd, uint32_t ticket) {
   return this->send_(
       controller_id,
       [cmd](IoFrame &frame, const OneWayControllerIdentity &identity, uint16_t sequence) {
         return create_1w_execute_command(frame, identity.node_id, identity.io_device_type, cmd, sequence,
                                          identity.system_key, effective_execute_acei(identity),
-                                         identity.execute_broadcast_all, identity.execute_fp1);
+                                         identity.execute_broadcast_all, execute_fp_of(identity));
       },
       "", /*enrollment=*/false, ticket);
 }
 
-bool OneWayTransmitter::send_position(const std::string &controller_id, uint8_t position, uint32_t ticket) {
+bool OneWayTransmitter::send_position(const std::string &controller_id, uint8_t position, uint32_t ticket,
+                                      std::optional<uint8_t> tilt) {
   // The caller's position is the user's (0 = open). An inverted kind wants wire 0 = closed, so the
   // value is mirrored here and only here. The intent label is computed from the user position
   // before mirroring, because decoding the built frame would report CLOSE for a user OPEN.
@@ -165,17 +179,46 @@ bool OneWayTransmitter::send_position(const std::string &controller_id, uint8_t 
   } else {
     snprintf(intent, sizeof(intent), "position %u%%", static_cast<unsigned>(position));
   }
+  if (tilt.has_value()) {
+    // The tilt joins the label in the words the decoder uses for a frame that carries both ("CLOSE TILT 40%").
+    const size_t used = strlen(intent);
+    snprintf(intent + used, sizeof(intent) - used, " TILT %u%%", static_cast<unsigned>(*tilt));
+  }
   return this->send_(
       controller_id,
-      [position](IoFrame &frame, const OneWayControllerIdentity &identity, uint16_t sequence) {
+      [position, tilt](IoFrame &frame, const OneWayControllerIdentity &identity, uint16_t sequence) {
         // Out-of-range input is passed through so the builder refuses it, never wrapped by the mirror.
         const bool mirror = effective_inverted(identity) && position <= ONEWAY_POSITION_FULLY_CLOSED;
         const uint8_t wire_position = mirror ? static_cast<uint8_t>(ONEWAY_POSITION_FULLY_CLOSED - position) : position;
+        if (tilt.has_value() && *tilt > POSITION_PERCENT_MAX)
+          return false;  // tilt_parameter() would clamp it; a request above 100 is refused instead
+        // The tilt is an angle: it rides in the orientation parameter and is never mirrored.
+        const std::optional<OneWayExecuteFp> fp =
+            tilt.has_value() ? std::optional<OneWayExecuteFp>{OneWayExecuteFp{.number = ONEWAY_ORIENTATION_FP,
+                                                                              .value = tilt_parameter(*tilt)}}
+                             : execute_fp_of(identity);
         return create_1w_execute_position(frame, identity.node_id, identity.io_device_type, wire_position, sequence,
                                           identity.system_key, effective_execute_acei(identity),
-                                          identity.execute_broadcast_all, identity.execute_fp1);
+                                          identity.execute_broadcast_all, fp);
       },
-      intent, /*enrollment=*/false, ticket);
+      intent, /*enrollment=*/false, ticket, /*numeric_position=*/true);
+}
+
+bool OneWayTransmitter::send_tilt(const std::string &controller_id, uint8_t tilt, uint32_t ticket) {
+  // The frame is the command STOP (main parameter "current": the blind stops to turn its slats) with the absolute
+  // tilt in the orientation parameter. A tilt is an angle, not a direction of travel: it is never mirrored for an
+  // inverted identity. The intent text comes from decoding the built frame ("TILT 40%").
+  return this->send_(
+      controller_id,
+      [tilt](IoFrame &frame, const OneWayControllerIdentity &identity, uint16_t sequence) {
+        if (tilt > POSITION_PERCENT_MAX)
+          return false;  // tilt_parameter() would clamp it; a request above 100 is refused instead
+        return create_1w_execute_command(
+            frame, identity.node_id, identity.io_device_type, CoverCommand::STOP, sequence, identity.system_key,
+            effective_execute_acei(identity), identity.execute_broadcast_all,
+            OneWayExecuteFp{.number = ONEWAY_ORIENTATION_FP, .value = tilt_parameter(tilt)});
+      },
+      "", /*enrollment=*/false, ticket);
 }
 
 bool OneWayTransmitter::send_enrollment(const std::string &controller_id) {
@@ -328,7 +371,7 @@ bool OneWayTransmitter::send_burst(const IoFrame &frame, OneWayPowerClass power_
   const OneWayFrameInfo info = decode_1w_frame(frame);
   // Same vocabulary as the RX line (hub_internal.h's log_1w_remote_frame()): "all" for the
   // all-devices broadcast, else the target class's bare name -- one decision, made once, by
-  // oneway_target_label() (proto_codecs.h), so the two paths cannot render the same address
+  // oneway_target_label() (device_model.h), so the two paths cannot render the same address
   // differently. "to <class>" is a fair claim here and only here: we choose the class we transmit
   // to (enrollment_classes). The RX line says dst-class= instead, because a received class says
   // nothing about what the sending remote drives.

@@ -2,18 +2,20 @@
 
 /// @file decisions_status.h
 /// @brief Pure rules about device status: overheard commands, rain limitation, execution state, stopped reports,
-/// status-update acknowledgement order, which overheard sources to name in the log, poll timer ids and the heater
-/// model check.
+/// status-update acknowledgement order, which overheard sources to name in the log, poll timer ids, the heater
+/// model check and the remaining time and settle delay of a status reply.
 /// @ingroup hioc_hub
 ///
 /// Inline, stateless helpers, testable without radio hardware or timing.
 
 #include "proto_codecs.h"
+#include "proto_commands.h"
 #include "proto_constants.h"
 #include "proto_device_kinds.h"
-#include "proto_device_model.h"
+#include "device_model.h"
 #include "proto_frame.h"
 #include "proto_timing.h"
+#include "status_poll_policy.h"
 
 #include <array>
 #include <cstddef>
@@ -343,6 +345,93 @@ static constexpr uint16_t RAIN_MINIMUM_LIMIT_RAW = POSITION_RAW_PER_PERCENT * RA
   return rain_from_minimum_limit(status.value_raw);
 }
 
+/// @brief Whether a limitation reply with this minimum limit needs the window's entry read as well.
+/// @details The minimum read alone settles a window that reads no limit (dry) and one that reads a rain-sized limit
+///          (RAIN_MINIMUM_LIMIT_RAW or more). Only a limit in between has more than one possible cause: a remote's
+///          rain override or another lock. Such a poll asks the window's entry (create_limitation_entry_read()), so
+///          every other poll sends the frames it always sent. While the hub's own rain override runs, the sensor is on
+///          whatever the entry says (rain_from_limitation_answers()), so nothing more is asked then.
+/// @param status A decoded minimum-limitation reply.
+/// @param own_override_running own_rain_override_shows_rain() of the device.
+/// @return True for a reply with result code 0 and a limit above 0 % and below RAIN_MINIMUM_LIMIT_RAW, while the hub's
+///         own rain override does not run.
+[[nodiscard]] inline bool rain_poll_needs_entry_read(const LimitationStatus &status, bool own_override_running) {
+  return !own_override_running && result_code_of(status.status_byte) == 0 && status.value_raw > 0 &&
+         status.value_raw < RAIN_MINIMUM_LIMIT_RAW;
+}
+
+/// How long after its first command the hub holds the sensor on for a rain override it started itself: the override
+/// time the command asked for (RAIN_OVERRIDE_DURATION_S) plus one limitation time step, so a window that counts the
+/// time in whole steps has ended its override by then.
+static constexpr uint32_t OWN_RAIN_OVERRIDE_HOLD_MS = (RAIN_OVERRIDE_DURATION_S + LIMITATION_TIME_STEP_S) * 1000U;
+/// The minimum limit a window reads during a rain override the hub started: none, like dry weather (corpus
+/// `velux_window_probe_limitation_entry_hub_override_sx1262`, issue #272).
+static constexpr uint16_t OWN_RAIN_OVERRIDE_MINIMUM_LIMIT_RAW = 0x0000;
+
+/// @brief Whether the rain override that the hub started itself still runs.
+/// @details After the hub's own override the window reads like dry weather in every limitation read (corpus
+///          `velux_window_probe_limitation_entry_hub_override_sx1262`, issue #272), so the hub remembers it
+///          (IoDevice::own_rain_override_started_ms), for its own next open in rain (ADR 0165) and for the rain
+///          reading (own_rain_override_shows_rain()). It ends at OWN_RAIN_OVERRIDE_HOLD_MS, or when a status read
+///          after the start shows the cover closed and stopped: closing the window ends the override at once. The
+///          rain poll forgets an override that is over, so a wrapped millis() never brings it back.
+/// @param dev The device record.
+/// @param now_ms The current millis() value.
+/// @return False when the hub started no override, or it has ended.
+[[nodiscard]] inline bool own_rain_override_running(const IoDevice &dev, uint32_t now_ms) {
+  if (!dev.own_rain_override_started_ms.has_value())
+    return false;
+  const uint32_t started = *dev.own_rain_override_started_ms;
+  if (now_ms - started >= OWN_RAIN_OVERRIDE_HOLD_MS)
+    return false;
+  const bool status_after_start = static_cast<int32_t>(dev.last_status - started) > 0;
+  const bool closed = dev.position != UNKNOWN_POSITION &&
+                      (dev.inverted ? dev.position <= 0.0F : dev.position >= static_cast<float>(POSITION_FULL_PERCENT));
+  return !(status_after_start && closed && dev.is_stopped);
+}
+
+/// @brief Whether the hub's own rain override holds the rain reading on: it runs, and it opened the window while the
+/// reading showed rain. One that started in weather the reading called dry changes nothing the sensor should show.
+/// @param dev The device record.
+/// @param now_ms The current millis() value.
+[[nodiscard]] inline bool own_rain_override_shows_rain(const IoDevice &dev, uint32_t now_ms) {
+  return dev.own_rain_override_in_rain && own_rain_override_running(dev, now_ms);
+}
+
+/// @brief The rain state from the minimum-limitation reply, the window's entry answer and what the hub knows.
+/// @details A limit of RAIN_MINIMUM_LIMIT_PERCENT or more is rain, as always (ADR 0050). Below it the value rule
+///          reads dry, except where a cause is known:
+///          - the hub's own rain override runs (@p own_override_running): rain, because the window then reads dry;
+///          - the entry names the rain sensor as originator: rain;
+///          - the entry names the user as originator, which is a remote's rain override: the state it had before,
+///            because the limit says nothing about the weather then (dry when none was known, the value rule).
+///          The entry is read only for a limit that rain_poll_needs_entry_read() accepts; a missing or refused
+///          entry leaves the value rule.
+///          One VELUX window confirmed the rule in rain, through a remote's override and the hub's own (issue #272).
+/// @param status The decoded minimum-limitation reply.
+/// @param entry The decoded entry answer, empty when none was asked for or none came.
+/// @param previous The rain state before this poll, empty when none was known.
+/// @param own_override_running own_rain_override_shows_rain() of the device.
+/// @return nullopt for a non-zero result code or a value that is not a percentage, else the rain state.
+[[nodiscard]] inline std::optional<bool> rain_from_limitation_answers(const LimitationStatus &status,
+                                                                      const std::optional<LimitationEntry> &entry,
+                                                                      std::optional<bool> previous,
+                                                                      bool own_override_running) {
+  const std::optional<bool> by_value = rain_from_limitation_reply(status);
+  if (!by_value.has_value() || *by_value)
+    return by_value;
+  if (own_override_running)
+    return true;
+  if (!entry.has_value() || result_code_of(entry->status_byte) != 0 ||
+      !rain_poll_needs_entry_read(status, own_override_running))
+    return by_value;
+  if (entry->originator == ORIGINATOR_RAIN_SENSOR)
+    return true;
+  if (entry->originator == ORIGINATOR_USER_REMOTE)
+    return previous.value_or(false);
+  return by_value;
+}
+
 /// @brief Whether a changed reading is a reason to read the device's status.
 /// @details A limitation of the device (rain protection, a lock) can move it by itself, so a change the hub learns
 ///          of through a poll may have moved the device without a word to the hub; one status read shows where it
@@ -356,6 +445,19 @@ static constexpr uint16_t RAIN_MINIMUM_LIMIT_RAW = POSITION_RAW_PER_PERCENT * RA
 [[nodiscard]] inline bool reading_change_reads_status(bool may_move_device, const std::optional<float> &before,
                                                       const std::optional<float> &now) {
   return may_move_device && before.has_value() && now.has_value() && *before != *now;
+}
+
+/// @brief Whether a changed minimum limit is a reason to read the device's status.
+/// @details The rain state can stay the same while the limit changes: it stays on through a rain override
+///          (rain_from_limitation_answers()), and a window closes by itself when the override ends and its limit comes
+///          back. So the limit is compared as well as the reading (reading_change_reads_status()).
+///          The first limit after boot says nothing about a change.
+/// @param before IoDevice::minimum_limit_raw before the poll.
+/// @param now IoDevice::minimum_limit_raw after the poll.
+/// @return True when both limits are known and differ.
+[[nodiscard]] inline bool limit_change_reads_status(const std::optional<uint16_t> &before,
+                                                    const std::optional<uint16_t> &now) {
+  return before.has_value() && now.has_value() && *before != *now;
 }
 
 // === Execution state ===
@@ -600,6 +702,72 @@ struct StoppedReportInput {
 [[nodiscard]] inline bool stopped_report_keeps_candidate(StoppedReport report) {
   return report == StoppedReport::STOPPED_CONFIRMED || report == StoppedReport::STOPPED_UNCONFIRMABLE ||
          report == StoppedReport::SETTLING;
+}
+
+// === Status reply layout and settle delay ===
+
+/// MSB of the 16-bit remaining travel time (seconds) in a status reply (0x04 to a 0x03 poll).
+constexpr uint8_t PRIVATE_RESPONSE_REMAINING_TIME_OFFSET = 6;
+/// A status reply shorter than this (a 6-byte VELUX reply) carries no remaining time.
+constexpr uint8_t PRIVATE_RESPONSE_REMAINING_TIME_MIN_DATA_LEN = 8;
+constexpr uint16_t PRIVATE_RESPONSE_REMAINING_TIME_NONE = 0xFFFF;    ///< All bits set: no remaining time provided.
+constexpr uint32_t PRIVATE_RESPONSE_REMAINING_TIME_SCALE_MS = 1000;  ///< The remaining time counts in seconds.
+/// Observed covers come to rest up to about a second after the count runs out (issue #178).
+constexpr uint32_t PRIVATE_RESPONSE_REMAINING_TIME_BIAS_MS = 1000;
+
+/// @brief Decode the remaining travel time of a status reply.
+///
+/// A 0x04 answering a status poll carries the device's remaining travel time in seconds at bytes
+/// 6-7 (big-endian), after status, functional-parameter indicator, target and current position:
+/// the order of the "main info" status answer in the VELUX KLF 200 API.
+/// The 0x04 answering a command (EXECUTE) has a request-dependent layout: there those bytes hold
+/// something else (`06 00` from a Somfy Izymo, a tilt block's `8D 00`), so they are read only when
+/// the reply's position is trusted, i.e. on a status-poll reply.
+/// @param frame The private response frame.
+/// @param trust_position True for a status-poll reply (see apply_private_response_status()).
+/// @return The remaining time in seconds, or nullopt when the reply carries none.
+[[nodiscard]] inline std::optional<uint16_t> decode_remaining_time_s(const IoFrame &frame, bool trust_position) {
+  if (!trust_position || frame.data_len < PRIVATE_RESPONSE_REMAINING_TIME_MIN_DATA_LEN)
+    return std::nullopt;
+  const uint16_t remaining = (frame.data[PRIVATE_RESPONSE_REMAINING_TIME_OFFSET] << 8) |
+                             frame.data[PRIVATE_RESPONSE_REMAINING_TIME_OFFSET + 1];
+  if (remaining == PRIVATE_RESPONSE_REMAINING_TIME_NONE)
+    return std::nullopt;
+  return remaining;
+}
+
+/// @brief Compute the delay before the next status poll for a private‑response device.
+/// @param dev Device record.
+/// @param remaining_s Usable remaining travel time in seconds (nullopt when there is none).
+/// @param interval_ms The device's configured poll interval in ms, 0 when it has none
+/// (StatusPollPolicy::get_interval()).
+/// @return Delay in milliseconds, or 0 if the device is stopped.
+[[nodiscard]] inline uint32_t compute_private_response_delay_ms(const IoDevice &dev,
+                                                                std::optional<uint16_t> remaining_s,
+                                                                uint32_t interval_ms) {
+  if (effective_is_stopped(dev))
+    return 0;
+  // The remaining time plus a second is when the device should be at rest; settle_delay_ms()
+  // reconciles it with the configured interval and the default (it can only shorten them).
+  const uint32_t remaining_delay_ms =
+      remaining_s.has_value()
+          ? (*remaining_s * PRIVATE_RESPONSE_REMAINING_TIME_SCALE_MS) + PRIVATE_RESPONSE_REMAINING_TIME_BIAS_MS
+          : 0;
+  // A private response is the shared reply to both polls (0x03) and commands (0x00); it carries no
+  // marker for STOP, so the STOP cap is applied by the command path, not here.
+  return settle_delay_ms(interval_ms, remaining_delay_ms, /*cap_for_stop=*/false);
+}
+
+/// @brief Compute the delay before the next status poll for a device‑originated status update.
+/// @param dev Device record.
+/// @param interval_ms The device's configured poll interval in ms, 0 when it has none
+/// (StatusPollPolicy::get_interval()).
+/// @return Delay in milliseconds for tracked polling; 0 if stopped.
+[[nodiscard]] inline uint32_t compute_status_update_delay_ms(const IoDevice &dev, uint32_t interval_ms) {
+  if (effective_is_stopped(dev))
+    return 0;
+  // Device-originated updates carry no remaining time and are never STOP replies.
+  return settle_delay_ms(interval_ms, /*remaining_delay_ms=*/0, /*cap_for_stop=*/false);
 }
 
 }  // namespace decisions

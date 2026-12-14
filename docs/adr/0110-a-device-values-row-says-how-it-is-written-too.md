@@ -2,7 +2,7 @@
 
 <!-- doxygen-label: adr0110 -->
 
-**Status:** Accepted, amends [ADR 0068](0068-a-domestic-hot-water-device-is-a-water-heater.md), [ADR 0081](0081-a-water-heaters-boost-and-away-travel-in-the-operating-mode-word.md), [ADR 0101](0101-device-readings-are-one-named-table-with-sources-and-one-codec-vocabulary.md), [ADR 0105](0105-every-device-value-write-is-judged-by-one-rule-per-register.md) and [ADR 0106](0106-a-water-heaters-values-are-readings-of-the-same-table.md); amended by [ADR 0142](0142-a-write-names-the-readings-it-changes-and-a-queued-step-can-carry-a-condition.md) (a write side may name the readings its write changes), by [ADR 0152](0152-an-atlantic-appliances-data-transport-writes-the-entries-of-a-write-table.md) (a data-transport write is encoded by its entry's form) and in place by decision 11 (a writable reading can be shown as a number, or as a select when its values have names; a register write may carry the limit the device reported) · **Recorded:** 2026-11
+**Status:** Accepted, amends [ADR 0068](0068-a-domestic-hot-water-device-is-a-water-heater.md), [ADR 0081](0081-a-water-heaters-boost-and-away-travel-in-the-operating-mode-word.md), [ADR 0101](0101-device-readings-are-one-named-table-with-sources-and-one-codec-vocabulary.md), [ADR 0105](0105-every-device-value-write-is-judged-by-one-rule-per-register.md) and [ADR 0106](0106-a-water-heaters-values-are-readings-of-the-same-table.md); amended by [ADR 0142](0142-a-write-names-the-readings-it-changes-and-a-queued-step-can-carry-a-condition.md) (a write side may name the readings its write changes), by [ADR 0152](0152-an-atlantic-appliances-data-transport-writes-the-entries-of-a-write-table.md) (a data-transport write is encoded by its entry's form) and in place by decision 11 (a writable reading can be shown as a number, or as a select when its values have names; a register write may carry the limit the device reported) and decision 5 (a group member may stand for the absence of a reading) · **Recorded:** 2026-11
 
 Builds on [ADR 0067](0067-a-model-below-the-subtype-for-products-that-share-a-wire-type.md) (a model row carries its own
 capabilities) and [ADR 0098](0098-device-capabilities-are-a-named-set.md) (capabilities are names).
@@ -44,9 +44,13 @@ Adding each as code in the controller would repeat the problem the readings tabl
    - A **before-write** is a fixed register write sent first. Its failure is logged and the target is sent anyway, as
      the boost's duration register always was ([ADR 0081](0081-a-water-heaters-boost-and-away-travel-in-the-operating-mode-word.md)).
    - A **rounding policy** (`EXACT` by default, `NEAREST`, `DOWN`, `UP`, with an optional step) says what a value
-     between the steps of a stepped target becomes. The steps are the knots of a scaled register form, or the row's
-     step for a main parameter; no step means any value. `EXACT` refuses a value between steps without sending, so a
-     later change of the policy is one table word.
+     between the steps of a stepped target becomes. The steps are the knots of a scaled register form, the knots of a
+     main-parameter row, or the row's step for a main parameter; no step means any value. A main-parameter row's knots
+     are a few fixed targets, each paired with the main parameter that is read and sent for it, and may lie unevenly
+     apart: an Atlantic Calypso Split V2's 50, 52 and 55 °C, rounded with `NEAREST` because the heater pulls a value
+     to its nearest step itself ([issue #308](https://github.com/laberning/home_io_control/issues/308)); any other
+     main parameter reads as no value. `EXACT` refuses a value between steps without sending, so a later change of the policy
+     is one table word.
 3. **After a write the hub reads the row's read side again**: a register read for a register source, a status read for a
    status source. A write side carries no read-back of its own.
 4. **Several rows may play one part of a reading.** The device's capabilities select exactly one
@@ -99,6 +103,12 @@ Adding each as code in the controller would repeat the problem the readings tabl
       refused, with a log line, while the device has reported no limit, and a value above the limit is refused with the
       range of the register's row. The shape of this write is an assumption taken from the shape of the read: no device
       has been written these registers, so the rows are experimental until a tester's report confirms them.
+    - A register that counts the steps of a scale may start its count at another number on another heater of the same
+      kind: an electric storage water heater takes 2, 3 and 4 showers for 50, 60 and 70 °C on a Sauter Guelma and 1, 2
+      and 3 on a Thermor Malicio. The heater reports its range in register `0x0042`, whose two numbers are readings of
+      their own, read once after boot. The write names them (`RegisterWrite::scale_range`), and the count its row gives
+      is shifted to the heater's range. While no range has been reported, or when it has another number of steps than
+      the scale, no value is sent: a count from another heater's range is another temperature.
 
 ## Consequences
 

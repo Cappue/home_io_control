@@ -7,15 +7,17 @@
 /// They work on a HeaterControllerFixture, so a test file names its subject and not the plumbing.
 
 #include "heater_controller.h"
-#include "proto_dhw.h"
-#include "proto_heating.h"
-#include "proto_heating_profiles.h"
+#include "device_dhw.h"
+#include "device_heating.h"
+#include "device_heating_profiles.h"
 
 #include "heater_controller_fixture.h"
 #include "test_helpers.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -39,6 +41,17 @@ inline IoDevice *make_towel_dryer(HeaterControllerFixture &fx) {
 inline IoDevice *make_water_heater(HeaterControllerFixture &fx) {
   DeviceConfig config;
   config.type = DeviceType::DOMESTIC_HOT_WATER;
+  config.entity_class = DeviceCapabilityClass::WATER_HEATER;
+  IoDevice *dev = fx.add_device(config);
+  EXPECT_NE(dev, nullptr);
+  return dev;
+}
+
+/// An Atlantic Calypso Split V2, a water heater model whose target is one of three fixed steps.
+inline IoDevice *make_calypso_split(HeaterControllerFixture &fx) {
+  DeviceConfig config;
+  config.type = DeviceType::DOMESTIC_HOT_WATER;
+  config.model = DeviceModel::CALYPSO_SPLIT;
   config.entity_class = DeviceCapabilityClass::WATER_HEATER;
   IoDevice *dev = fx.add_device(config);
   EXPECT_NE(dev, nullptr);
@@ -107,6 +120,23 @@ constexpr uint8_t DRYER_TIMED_RUN = 0x3E;
 constexpr uint8_t DRYER_IN_FORCE = 0x37;
 constexpr uint8_t OVERRIDE_REGISTER = 0x1D;
 constexpr uint8_t COMFORT_REGISTER = 0x03;
+constexpr uint8_t ROOM_TEMPERATURE_REGISTER = 0x15;
+constexpr uint8_t WORKING_RATE_REGISTER = 0x26;
+
+/// How often the sent frames read one register.
+inline std::ptrdiff_t reads_of(const HeaterControllerFixture &fx, uint8_t reg) {
+  const auto registers = sent_registers(fx);
+  return std::count(registers.begin(), registers.end(), reg);
+}
+
+/// The answers of a towel dryer's five core registers, each different from the one before it.
+inline void queue_core_registers(HeaterControllerFixture &fx) {
+  queue_read_reply(fx, ROOM_TEMPERATURE_REGISTER, {0x1B, 0x08});
+  queue_read_reply(fx, COMFORT_REGISTER, {0xC3, 0x00});
+  queue_read_reply(fx, DRYER_MODE, {0x01});
+  queue_read_reply(fx, DRYER_TIMED_RUN, {0x00});
+  queue_read_reply(fx, WORKING_RATE_REGISTER, {0x05});
+}
 
 constexpr uint8_t RADIATOR_HEAT = static_cast<uint8_t>(HeatingMode::MANUAL);
 constexpr uint8_t RADIATOR_PROGRAMME = static_cast<uint8_t>(HeatingMode::PROG);

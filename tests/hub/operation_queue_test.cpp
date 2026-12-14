@@ -192,6 +192,49 @@ TEST(OperationQueue, ADeviceReadingIsBackgroundWorkQueuedOncePerDeviceAndReading
   EXPECT_EQ(q.front().reading, 4);
 }
 
+TEST(OperationQueue, APriorityLockReadIsBackgroundWorkQueuedOncePerDevice) {
+  EXPECT_TRUE(OperationQueue::is_background_op(PendingOperationType::REQUEST_PRIORITY_LOCK));
+
+  OperationQueue q;
+  EXPECT_TRUE(q.enqueue_request_priority_lock("DEV"));
+  EXPECT_FALSE(q.enqueue_request_priority_lock("DEV")) << "a read of the device is already waiting";
+  EXPECT_TRUE(q.enqueue_request_priority_lock("OTHER"));
+  EXPECT_EQ(q.size(), 2u);
+}
+
+TEST(OperationQueue, AProductCheckIsBackgroundWorkQueuedOncePerDeviceAndYieldsToACommand) {
+  EXPECT_TRUE(OperationQueue::is_background_op(PendingOperationType::REQUEST_PRODUCT_CHECK));
+
+  OperationQueue q;
+  EXPECT_TRUE(q.enqueue_request_product_check("DEV"));
+  EXPECT_FALSE(q.enqueue_request_product_check("DEV"));
+  EXPECT_TRUE(q.enqueue_request_product_check("OTHER"));
+  q.enqueue_set_position("DEV", 50);
+
+  ASSERT_EQ(q.size(), 3u);
+  EXPECT_EQ(q[0].type, PendingOperationType::SET_POSITION);
+  EXPECT_EQ(q[1].type, PendingOperationType::REQUEST_PRODUCT_CHECK);
+}
+
+TEST(OperationQueue, ACommandRunsAheadOfAPriorityLockReadAndKeepsItQueued) {
+  OperationQueue q;
+  q.enqueue_request_priority_lock("DEV");
+  q.enqueue_set_position("DEV", 50);
+
+  ASSERT_EQ(q.size(), 2u) << "a command reply does not answer the lock question";
+  EXPECT_EQ(q[0].type, PendingOperationType::SET_POSITION);
+  EXPECT_EQ(q[1].type, PendingOperationType::REQUEST_PRIORITY_LOCK);
+}
+
+TEST(OperationQueue, PairingFlushesAWaitingPriorityLockRead) {
+  OperationQueue q;
+  q.enqueue_request_priority_lock("DEV");
+  q.enqueue_discover_and_pair();
+
+  ASSERT_EQ(q.size(), 1u);
+  EXPECT_EQ(q.front().type, PendingOperationType::DISCOVER_AND_PAIR);
+}
+
 TEST(OperationQueue, ACommandIsQueuedAheadOfADeviceReading) {
   OperationQueue q;
   q.enqueue_request_device_reading("DEV", 4);
@@ -403,7 +446,7 @@ TEST(OperationQueue, RepeatedOneWayCommandsAreNeitherCoalescedNorDeduplicated) {
   OperationQueue q;
   q.enqueue_oneway_command("awning_remote", CoverCommand::STOP);
   q.enqueue_oneway_command("awning_remote", CoverCommand::STOP);
-  q.enqueue_oneway_position("awning_remote", 50);
+  q.enqueue_oneway_position("awning_remote", 50, std::nullopt);
 
   EXPECT_EQ(q.size(), 3u) << "every 1W press must survive as its own operation";
 }
@@ -411,7 +454,7 @@ TEST(OperationQueue, RepeatedOneWayCommandsAreNeitherCoalescedNorDeduplicated) {
 TEST(OperationQueue, EveryOneWayCommandAndPositionGetsItsOwnNonZeroTicketThatTheOperationCarries) {
   OperationQueue q;
   const uint32_t first = q.enqueue_oneway_command("awning_remote", CoverCommand::STOP);
-  const uint32_t second = q.enqueue_oneway_position("awning_remote", 50);
+  const uint32_t second = q.enqueue_oneway_position("awning_remote", 50, std::nullopt);
   const uint32_t third = q.enqueue_oneway_command("other_remote", CoverCommand::STOP);
 
   EXPECT_NE(first, 0u);
@@ -438,7 +481,7 @@ TEST(OperationQueue, EveryCoverOperationAnActionMayAwaitGetsATicketFromTheSameCo
   const uint32_t automatic = q.enqueue_set_position_automatic("DEV", 50);
   const uint32_t store = q.enqueue_set_favorite_position("DEV", 40);
   const uint32_t clear = q.enqueue_clear_favorite_position("DEV");
-  const uint32_t oneway = q.enqueue_oneway_position("awning_remote", 50);
+  const uint32_t oneway = q.enqueue_oneway_position("awning_remote", 50, std::nullopt);
 
   const std::vector<uint32_t> tickets{command, automatic, store, clear, oneway};
   for (size_t i = 0; i < tickets.size(); i++) {
@@ -484,10 +527,75 @@ TEST(OperationQueue, AOneWayCommandDoesNotDropADeviceStatusPoll) {
   EXPECT_EQ(q[1].type, PendingOperationType::REQUEST_STATUS);
 }
 
+TEST(OperationQueue, ATiltIsATicketedControlOperationThatKeepsItsValueInItsOwnField) {
+  OperationQueue q;
+  q.enqueue_request_status("DEV");
+  const uint32_t ticket = q.enqueue_oneway_tilt("blind_remote", 40);
+
+  EXPECT_NE(ticket, 0u);
+  ASSERT_EQ(q.size(), 2u);
+  EXPECT_EQ(q[0].type, PendingOperationType::ONEWAY_TILT) << "a control operation runs before waiting polls";
+  EXPECT_EQ(q[0].device_id, "blind_remote");
+  EXPECT_EQ(q[0].ticket, ticket);
+  ASSERT_TRUE(q[0].oneway_tilt.has_value());
+  EXPECT_EQ(*q[0].oneway_tilt, 40);
+  EXPECT_EQ(q[0].position, 0) << "the value is not in the position field";
+}
+
+TEST(OperationQueue, TwoTiltsOfOneIdentityAreNeverMerged) {
+  // Each tilt is its own burst and its own sequence, as with positions.
+  OperationQueue q;
+  const uint32_t first = q.enqueue_oneway_tilt("blind_remote", 40);
+  const uint32_t second = q.enqueue_oneway_tilt("blind_remote", 40);
+  q.enqueue_oneway_position("blind_remote", 0, std::nullopt);
+
+  EXPECT_EQ(q.size(), 3u);
+  EXPECT_NE(first, second);
+}
+
+TEST(OperationQueue, ATiltDoesNotCancelAStatusPollThatSharesItsHandle) {
+  OperationQueue q;
+  q.enqueue_request_status("SAME");
+  q.enqueue_oneway_tilt("SAME", 10);
+
+  ASSERT_EQ(q.size(), 2u) << "1W handles name identities, not devices";
+  EXPECT_EQ(q[1].type, PendingOperationType::REQUEST_STATUS);
+}
+
+TEST(OperationQueue, APositionCarriesItsTiltInTheTiltFieldAndKeepsItsPosition) {
+  OperationQueue q;
+  const uint32_t ticket = q.enqueue_oneway_position("blind_remote", 30, std::optional<uint8_t>(60));
+
+  EXPECT_NE(ticket, 0u);
+  ASSERT_EQ(q.size(), 1u);
+  EXPECT_EQ(q[0].type, PendingOperationType::ONEWAY_POSITION) << "no further operation kind carries both";
+  EXPECT_EQ(q[0].position, 30);
+  ASSERT_TRUE(q[0].oneway_tilt.has_value());
+  EXPECT_EQ(*q[0].oneway_tilt, 60);
+}
+
+TEST(OperationQueue, APlainPositionCarriesNoTilt) {
+  OperationQueue q;
+  q.enqueue_oneway_position("blind_remote", 30, std::nullopt);
+
+  ASSERT_EQ(q.size(), 1u);
+  EXPECT_FALSE(q[0].oneway_tilt.has_value());
+}
+
+TEST(OperationQueue, TwoPositionsWithTiltsOfOneIdentityAreNeverMerged) {
+  OperationQueue q;
+  const uint32_t first = q.enqueue_oneway_position("blind_remote", 30, std::optional<uint8_t>(60));
+  const uint32_t second = q.enqueue_oneway_position("blind_remote", 30, std::optional<uint8_t>(60));
+
+  EXPECT_EQ(q.size(), 2u);
+  EXPECT_NE(first, second);
+}
+
 TEST(OperationQueue, OneWayOpsAreNotBackgroundWork) {
   EXPECT_FALSE(OperationQueue::is_background_op(PendingOperationType::ONEWAY_COMMAND))
       << "a 1W press is a user command and must never yield to one";
   EXPECT_FALSE(OperationQueue::is_background_op(PendingOperationType::ONEWAY_POSITION));
+  EXPECT_FALSE(OperationQueue::is_background_op(PendingOperationType::ONEWAY_TILT));
   EXPECT_FALSE(OperationQueue::is_background_op(PendingOperationType::ONEWAY_ENROLL));
   EXPECT_FALSE(OperationQueue::is_background_op(PendingOperationType::ONEWAY_UNENROLL));
 }
@@ -720,7 +828,7 @@ TEST(OperationQueueHeaterWrite, ARunningWriteIsNeverReplacedBecauseItIsNoLongerI
 
 TEST(OperationQueueHeaterWrite, TicketsAreNeverZeroAndDifferFromTheOneWayOnes) {
   OperationQueue q;
-  const uint32_t oneway = q.enqueue_oneway_position("abc", 10);
+  const uint32_t oneway = q.enqueue_oneway_position("abc", 10, std::nullopt);
   const auto write = q.enqueue_heater_write(write_of("AAA111", {register_step(DeviceRegister::NIGHT_LIGHT, 1.0F)}));
   EXPECT_NE(write.ticket, 0u);
   EXPECT_NE(write.ticket, oneway);

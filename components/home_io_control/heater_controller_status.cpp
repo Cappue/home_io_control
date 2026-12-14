@@ -9,10 +9,10 @@
 #include "heater_controller.h"
 #include "proto_codecs.h"
 #include "proto_constants.h"
-#include "proto_device_readings.h"
-#include "proto_dhw.h"
-#include "proto_heating.h"
-#include "proto_heating_profiles.h"
+#include "device_readings.h"
+#include "device_dhw.h"
+#include "device_heating.h"
+#include "device_heating_profiles.h"
 
 #include "esphome/core/log.h"
 
@@ -23,10 +23,47 @@
 namespace esphome {
 namespace home_io_control {
 
-void apply_heating_main_parameter(const std::string &id, IoDevice &dev, std::span<const uint8_t> main_parameter) {
+namespace {
+
+/// Store what the target field of a temperature heater's status reply holds: an alias (a preset) or a plain
+/// temperature, which ends an alias reported before. Any other value leaves the readings as they were.
+void apply_temperature_heater_target(const std::string &id, IoDevice &dev, const HeatingProfile &profile,
+                                     std::span<const uint8_t> target_field) {
+  if (store_status_main_parameter(dev, DeviceReading::HEATING_LEVEL, target_field, profile.mp_prefix).value)
+    return;
+  if (store_status_main_parameter(dev, DeviceReading::STATUS_SETPOINT, target_field, profile.mp_prefix).value) {
+    clear_reading(dev, DeviceReading::HEATING_LEVEL);
+    return;
+  }
+  ESP_LOGD(detail::TAG, "Device %s: status target 0x%02X%02X is not a temperature or a preset", id.c_str(),
+           target_field[0], target_field[1]);
+}
+
+/// Store what the current field of a temperature heater's status reply holds: the room temperature. A value that is
+/// no temperature (an alias, a special value) clears it, so the card shows none; the target field never stands in.
+void apply_temperature_heater_room(const std::string &id, IoDevice &dev, const HeatingProfile &profile,
+                                   std::span<const uint8_t> current_field) {
+  if (store_status_main_parameter(dev, DeviceReading::STATUS_ROOM_TEMPERATURE, current_field, profile.mp_prefix).value)
+    return;
+  ESP_LOGD(detail::TAG, "Device %s: status current value 0x%02X%02X is not a room temperature", id.c_str(),
+           current_field[0], current_field[1]);
+  clear_reading(dev, DeviceReading::STATUS_ROOM_TEMPERATURE);
+}
+
+}  // namespace
+
+void apply_heating_main_parameter(const std::string &id, IoDevice &dev, std::span<const uint8_t> target_field,
+                                  std::span<const uint8_t> current_field) {
   const HeatingProfile *profile = find_heating_profile(dev);
   if (profile == nullptr || profile->path == HeatingControlPath::PRIVATE_REGISTERS)
     return;
+  if (profile->path == HeatingControlPath::TEMPERATURE_EXECUTE) {
+    apply_temperature_heater_target(id, dev, *profile, target_field);
+    apply_temperature_heater_room(id, dev, *profile, current_field);
+    return;
+  }
+  // A level heater reports its level in the current field.
+  const std::span<const uint8_t> main_parameter = current_field;
   if (profile->path == HeatingControlPath::HEATING_LEVEL && !profile->status_reports_level) {
     // A heater whose status carries no level (a pilot-wire interface): whatever its main parameter holds is not
     // shown as one, and the card keeps the order last sent.
@@ -39,12 +76,6 @@ void apply_heating_main_parameter(const std::string &id, IoDevice &dev, std::spa
       level.value) {
     if (level.changed)
       ESP_LOGI(detail::TAG, "Device %s: heating value 0x%02X", id.c_str(), static_cast<unsigned>(*level.value));
-    return;
-  }
-  if (profile->path == HeatingControlPath::TEMPERATURE_EXECUTE &&
-      store_status_main_parameter(dev, DeviceReading::STATUS_SETPOINT, main_parameter, profile->mp_prefix).value) {
-    // A plain temperature ends an alias the heater reported before.
-    clear_reading(dev, DeviceReading::HEATING_LEVEL);
     return;
   }
   ESP_LOGD(detail::TAG, "Device %s: status main parameter 0x%02X%02X is not a heating value", id.c_str(),
@@ -95,15 +126,16 @@ void apply_dhw_status_reply(const std::string &id, IoDevice &dev, const IoFrame 
              static_cast<unsigned>(std::max(0, reading_wire(dev, DeviceReading::HOT_WATER_CAPABILITIES))));
   }
 
-  // A water heater's main parameter is its target, over the range of the heater's model (the row its capabilities
-  // select): no level prefix applies.
+  // A water heater's main parameter is its target, over the range or in the fixed steps of the heater's model (the row
+  // its capabilities select): no level prefix applies.
   if (const StatusStore target = store_status_main_parameter(dev, DeviceReading::HOT_WATER_TARGET, main_parameter, 0);
       target.value) {
     if (target.changed)
       ESP_LOGI(detail::TAG, "Device %s: hot water target %.1f C", id.c_str(), static_cast<double>(*target.value));
     return;
   }
-  // An alias or an out-of-range value is not a target temperature: it is logged and the target shows unknown.
+  // An alias, an out-of-range value or a value that is none of the model's steps is not a target temperature: it is
+  // logged and the target shows unknown.
   ESP_LOGD(detail::TAG, "Device %s: status main parameter 0x%02X%02X is not a hot water target", id.c_str(),
            main_parameter[0], main_parameter[1]);
   clear_reading(dev, DeviceReading::HOT_WATER_TARGET);

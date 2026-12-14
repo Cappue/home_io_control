@@ -109,6 +109,23 @@ TEST(PlatformCover, ControlRoundsQuantizedPositionInsteadOfTruncating) {
   EXPECT_EQ(hub.last_set_position(), 50u) << "128/255 (HA's '50%') should round to IO position 50, not truncate to 49";
 }
 
+TEST(PlatformCover, ACoverThatDeclaresTheAutomationLockHandsTheHubTheLockReadAtSetup) {
+  MockHub hub;
+  TestableCover asking;
+  asking.set_parent(&hub);
+  asking.set_device_id("ABC123");
+  asking.set_automation_lock_read(true);
+  TestableCover quiet;
+  quiet.set_parent(&hub);
+  quiet.set_device_id("ABC124");
+
+  asking.setup();
+  quiet.setup();
+
+  EXPECT_TRUE(hub.get_device("ABC123")->automation_lock_read);
+  EXPECT_FALSE(hub.get_device("ABC124")->automation_lock_read) << "no `automation_lock: true`, no read";
+}
+
 TEST(PlatformCover, DeviceUpdateToHAPosition) {
   MockHub hub;
   TestableCover cover;
@@ -523,7 +540,7 @@ TEST(PlatformCover, FailedCommandRevertsEntityToIdleAtLastKnownPosition) {
   cover.control(call);
   ASSERT_EQ(cover.current_operation, COVER_OPERATION_CLOSING);
 
-  // The command fails on the wire; run_execute_operation_() withdraws the prediction.
+  // The command fails on the wire; run_execute_operation() withdraws the prediction.
   ASSERT_TRUE(hub.rollback_optimistic("ABC123"));
 
   EXPECT_EQ(cover.current_operation, COVER_OPERATION_IDLE) << "a withdrawn prediction must stop the animation";

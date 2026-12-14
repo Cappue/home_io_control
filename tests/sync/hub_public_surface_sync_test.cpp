@@ -100,6 +100,8 @@ const std::map<std::string, Kind> PUBLIC_MEMBERS = {
     {"set_run_length", Kind::CONFIGURE},
     {"enable_device_reading", Kind::CONFIGURE},
     {"enable_clock_sync", Kind::CONFIGURE},
+    {"enable_clock_difference", Kind::CONFIGURE},
+    {"enable_heating_slots", Kind::CONFIGURE},
     {"add_heater_write_report_callback", Kind::CONFIGURE},
     {"add_event_listener", Kind::CONFIGURE},
     // --- Read what the hub holds ---
@@ -108,11 +110,12 @@ const std::map<std::string, Kind> PUBLIC_MEMBERS = {
     {"describe_last_commander", Kind::READ},
     {"oneway_controllers", Kind::READ},
     {"oneway_identity_inverted", Kind::READ},
+    {"oneway_identity_tilts", Kind::READ},
     {"pairing_telemetry", Kind::READ},
     {"pairing_result_text", Kind::READ},
     {"device_event_count", Kind::READ},
     {"last_device_event", Kind::READ},
-    {"bridge_firmware_status", Kind::READ},
+    {"coprocessor_firmware_status", Kind::READ},
     {"transfer_open_to", Kind::READ},
     {"oneway_key_adoption_armed", Kind::READ},
     {"diagnostic_probes_enabled", Kind::READ},
@@ -150,6 +153,7 @@ const std::map<std::string, Kind> PUBLIC_MEMBERS = {
     {"queue_heater_write", Kind::QUEUE},
     {"send_oneway_command", Kind::QUEUE},
     {"send_oneway_position", Kind::QUEUE},
+    {"send_oneway_tilt", Kind::QUEUE},
     {"send_oneway_action", Kind::QUEUE},
     {"send_oneway_enroll", Kind::QUEUE},
     {"send_oneway_unenroll", Kind::QUEUE},
@@ -157,7 +161,7 @@ const std::map<std::string, Kind> PUBLIC_MEMBERS = {
     {"run_management_action", Kind::BUSY_GATED},
     {"trigger_scan_paired_devices", Kind::BUSY_GATED},
     {"trigger_lr1121_firmware_update", Kind::BUSY_GATED},
-    {"trigger_bridge_firmware_update", Kind::BUSY_GATED},
+    {"trigger_coprocessor_firmware_update", Kind::BUSY_GATED},
     // --- Bench tooling ---
     {"set_radio_test_mode", Kind::BENCH},
     {"get_radio", Kind::BENCH},
@@ -405,16 +409,9 @@ TEST(HubPublicSurfaceSync, EveryPublicMemberOfTheHubIsClassifiedAndEveryClassifi
 
 TEST(HubPublicSurfaceSync, TheDirectOperationsAreNotAmongThePublicMembers) {
   const std::set<std::string> in_header = public_member_names(read_file(HUB_HEADER), HUB_CLASS);
-  for (const char *direct : {"set_device_position_",   "set_device_position_automatic_",
-                             "set_favorite_position_", "clear_favorite_position_",
-                             "set_device_tilt_",       "set_device_position_and_tilt_",
-                             "set_light_position_",    "set_fan_position_",
-                             "set_switch_state_",      "set_lock_state_",
-                             "request_device_status_", "request_device_reading_",
-                             "request_device_name_",   "discover_and_pair_",
-                             "pair_declared_device_",  "pull_key_from_",
-                             "exchange_recorded_",     "oneway_transmitter_",
-                             "send_heating_command",   "read_heating_register"}) {
+  for (const char *direct : {"actuators_", "request_device_status_", "readings_", "discover_and_pair_",
+                             "pair_declared_device_", "pull_key_from_", "exchange_recorded_", "oneway_transmitter_",
+                             "send_heating_command", "read_heating_register", "automation_lock_"}) {
     EXPECT_FALSE(in_header.contains(direct)) << "`" << direct << "` is public again";
   }
 }

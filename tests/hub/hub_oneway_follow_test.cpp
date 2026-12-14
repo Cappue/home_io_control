@@ -18,6 +18,7 @@
 
 #include "test_helpers.h"
 #include "stubs/radio_test_common.h"
+#include "hub_rig.h"
 
 #include <cstring>
 
@@ -32,16 +33,6 @@ constexpr const char *DRIVEN = "ABC123";
 constexpr const char *ALSO_DRIVEN = "ABC124";
 constexpr const char *NOT_DRIVEN = "ABC125";
 constexpr const char *CLASS_LINKED = "ABC126";
-
-class FollowHub : public IOHomeControlComponent {
- public:
-  using IOHomeControlComponent::initialized_;
-  using IOHomeControlComponent::op_queue_;
-  using IOHomeControlComponent::radio_;
-  /// setup() stops at the unknown radio type and marks the hub failed, and a failed component's timers do not
-  /// run; the follow-up's status reads are timers, so the test lifts the mark once the wiring is done.
-  void lift_setup_failure() { this->failed_ = false; }
-};
 
 class OwnOneWayFollow : public ::testing::Test {
  protected:
@@ -90,7 +81,7 @@ class OwnOneWayFollow : public ::testing::Test {
   esphome::api::APIServer api_server;
   esphome::api::ScopedGlobalApiServer scoped_api_server{api_server};
   esphome::test_clock::ManualClock clock;
-  FollowHub hub;
+  test::TestableHub hub;
   MockRadio radio;
 };
 
@@ -101,7 +92,7 @@ TEST_F(OwnOneWayFollow, ACloseShowsTheDrivenDeviceMovingAtOnceAndReadsItAfterThe
   add_device(DRIVEN, DeviceType::VERTICAL_EXTERIOR_AWNING);
   hub.add_oneway_driven_device(IDENTITY_NODE_STR, DRIVEN);
 
-  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED);
+  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED, std::nullopt);
   hub.loop();
 
   EXPECT_EQ(device(DRIVEN).optimistic.target, 100.0f) << "close is the fully closed IO position";
@@ -116,7 +107,7 @@ TEST_F(OwnOneWayFollow, AStopShowsTheDrivenDeviceStoppedAndReadsItAtOnce) {
   start(DeviceType::VERTICAL_EXTERIOR_AWNING);
   add_device(DRIVEN, DeviceType::VERTICAL_EXTERIOR_AWNING);
   hub.add_oneway_driven_device(IDENTITY_NODE_STR, DRIVEN);
-  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED);
+  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED, std::nullopt);
   hub.loop();
   ASSERT_EQ(device(DRIVEN).optimistic.motion, OptimisticState::Motion::MOVING) << "travelling";
 
@@ -137,7 +128,7 @@ TEST_F(OwnOneWayFollow, APositionIsShownAsTheTargetOfEveryDrivenDeviceAndNoOther
   hub.add_oneway_driven_device(IDENTITY_NODE_STR, ALSO_DRIVEN);
   hub.add_linked_remote_class(DeviceType::VERTICAL_EXTERIOR_AWNING, CLASS_LINKED);
 
-  hub.send_oneway_position(IDENTITY, 40);
+  hub.send_oneway_position(IDENTITY, 40, std::nullopt);
   hub.loop();
 
   EXPECT_EQ(device(DRIVEN).optimistic.target, 40.0f);
@@ -155,7 +146,7 @@ TEST_F(OwnOneWayFollow, AnInvertedKindShowsTheSameTargetAsItsOwnTwoWayCloseWould
   add_device(DRIVEN, DeviceType::HORIZONTAL_AWNING);
   hub.add_oneway_driven_device(IDENTITY_NODE_STR, DRIVEN);
 
-  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED);
+  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED, std::nullopt);
   hub.loop();
 
   EXPECT_EQ(device(DRIVEN).optimistic.target, 0.0f);
@@ -166,7 +157,7 @@ TEST_F(OwnOneWayFollow, InvertPositionTrueMirrorsAKindThatIsNotInverted) {
   add_device(DRIVEN, DeviceType::VERTICAL_EXTERIOR_AWNING);
   hub.add_oneway_driven_device(IDENTITY_NODE_STR, DRIVEN);
 
-  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED);
+  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED, std::nullopt);
   hub.loop();
 
   EXPECT_EQ(device(DRIVEN).optimistic.target, 0.0f) << "invert_position: true mirrors a kind that is not inverted";
@@ -177,7 +168,7 @@ TEST_F(OwnOneWayFollow, InvertPositionFalseOnAnInvertedKindSendsAndShowsTheRawVa
   add_device(DRIVEN, DeviceType::HORIZONTAL_AWNING);
   hub.add_oneway_driven_device(IDENTITY_NODE_STR, DRIVEN);
 
-  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED);
+  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED, std::nullopt);
   hub.loop();
 
   EXPECT_EQ(device(DRIVEN).optimistic.target, 100.0f);
@@ -188,7 +179,7 @@ TEST_F(OwnOneWayFollow, ALightFollowsAPositionOfItsIdentity) {
   add_device(DRIVEN, DeviceType::LIGHT);
   hub.add_oneway_driven_device(IDENTITY_NODE_STR, DRIVEN);
 
-  hub.send_oneway_position(IDENTITY, 0);  // IO 0 is full brightness
+  hub.send_oneway_position(IDENTITY, 0, std::nullopt);  // IO 0 is full brightness
   hub.loop();
 
   EXPECT_EQ(device(DRIVEN).optimistic.target, 0.0f);
@@ -202,7 +193,7 @@ TEST_F(OwnOneWayFollow, ABurstThatDidNotReachTheRadioChangesNothing) {
   for (uint8_t copy = 0; copy < ONEWAY_BURST_REPEATS; copy++)
     radio.queue_tx_result(false);
 
-  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED);
+  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED, std::nullopt);
   hub.loop();
 
   EXPECT_EQ(device(DRIVEN).optimistic.target, UNKNOWN_POSITION);
@@ -224,11 +215,23 @@ TEST_F(OwnOneWayFollow, AnEnrollmentChangesNoDeviceState) {
   EXPECT_EQ(polls_queued_after(REMOTE_ACTIVITY_STATUS_POLL_DELAY_MS), 0u);
 }
 
+TEST_F(OwnOneWayFollow, APositionOfExactlyTheMiddleIsShownAsTheTargetToo) {
+  start(DeviceType::VERTICAL_EXTERIOR_AWNING);
+  add_device(DRIVEN, DeviceType::VERTICAL_EXTERIOR_AWNING);
+  hub.add_oneway_driven_device(IDENTITY_NODE_STR, DRIVEN);
+
+  hub.send_oneway_position(IDENTITY, 50, std::nullopt);
+  hub.loop();
+
+  EXPECT_EQ(device(DRIVEN).optimistic.target, 50.0f)
+      << "the hub's own 50 % is a position, though a heard frame with that byte is read as force-open";
+}
+
 TEST_F(OwnOneWayFollow, AnIdentityWithoutDrivesLeavesEveryDeviceAlone) {
   start(DeviceType::VERTICAL_EXTERIOR_AWNING);
   add_device(DRIVEN, DeviceType::VERTICAL_EXTERIOR_AWNING);
 
-  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED);
+  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED, std::nullopt);
   hub.loop();
 
   EXPECT_EQ(device(DRIVEN).optimistic.target, UNKNOWN_POSITION);
@@ -241,7 +244,7 @@ TEST_F(OwnOneWayFollow, TheHubsOwnCommandFiresNoSenderEvent) {
   hub.add_oneway_driven_device(IDENTITY_NODE_STR, DRIVEN);
   hub.add_exposed_sender(IDENTITY_NODE_STR);  // would fire for a remote of this address heard on the air
 
-  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED);
+  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED, std::nullopt);
   hub.loop();
 
   EXPECT_TRUE(api_server.events_.empty());
@@ -254,7 +257,7 @@ TEST_F(OwnOneWayFollow, ATypedCommandReadsADrivenDeviceOfAnotherClassWithoutMovi
   add_device(DRIVEN, DeviceType::ROLLER_SHUTTER);
   hub.add_oneway_driven_device(IDENTITY_NODE_STR, DRIVEN);
 
-  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED);
+  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED, std::nullopt);
   hub.loop();
 
   EXPECT_EQ(device(DRIVEN).optimistic.target, UNKNOWN_POSITION);
@@ -266,7 +269,7 @@ TEST_F(OwnOneWayFollow, AnAllDevicesCommandMovesADrivenDeviceOfAnotherClass) {
   add_device(DRIVEN, DeviceType::ROLLER_SHUTTER);
   hub.add_oneway_driven_device(IDENTITY_NODE_STR, DRIVEN);
 
-  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED);
+  hub.send_oneway_position(IDENTITY, ONEWAY_POSITION_FULLY_CLOSED, std::nullopt);
   hub.loop();
 
   EXPECT_EQ(device(DRIVEN).optimistic.target, 100.0f);
