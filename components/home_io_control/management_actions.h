@@ -467,9 +467,9 @@ class ManagementActions {
   ///
   /// `set_programme_day` is the one function named after the programme rather than a register: its value is a day and
   /// its comfort periods (`thu 07:00-08:00`), and it writes the day's record to register 0x011E and reads the day
-  /// back there, on an Atlantic Divali only (run_programme_day_(), ADR 0156, ADR 0157, ADR 0158). `read_programme`
+  /// back there, on an Atlantic Divali only (run_programme_day_(), ADR 0170, ADR 0171, ADR 0172). `read_programme`
   /// reads the whole programme, the eco setback and the comfort setpoint of an Atlantic Divali, writes nothing, and
-  /// reports them in the result's `programme` field as JSON (run_programme_read_(), ADR 0159); its value is ignored.
+  /// reports them in the result's `programme` field as JSON (run_programme_read_(), ADR 0173); its value is ignored.
   ///
   /// The retired names `power_on`, `set_temperature`, `set_mode`, `set_derogation`, `midnight_sync` and
   /// `window_open` still work until June 2027 (ADR 0109); a call that uses one logs a warning and ends its
@@ -551,7 +551,7 @@ class ManagementActions {
   /// @param fn The register written.
   void refresh_after_setpoint_write_(const std::string &device_id, DeviceRegister fn);
 
-  /// @brief Run `set_programme_day` on a device and fill `result` with the outcome (ADR 0156, ADR 0157).
+  /// @brief Run `set_programme_day` on a device and fill `result` with the outcome (ADR 0170, ADR 0171).
   ///
   /// The value is read first (parse_programme_day()), so a malformed day is refused before any device check; then the
   /// device must be a register heater that is not a towel dryer, and HeaterController::write_programme_day() reads,
@@ -561,7 +561,7 @@ class ManagementActions {
   /// @param result Carries the device ID in; success, verified and message out.
   void run_programme_day_(const IoDevice &dev, const std::string &value, ManagementActionResult &result);
 
-  /// @brief Run `read_programme` on a device and fill `result` with the outcome (ADR 0159).
+  /// @brief Run `read_programme` on a device and fill `result` with the outcome (ADR 0173).
   ///
   /// The device must be a register heater that is not a towel dryer; HeaterController::read_programme() then reads the
   /// model name, the seven days, the eco setback and the comfort setpoint. `success` is true only when all were read,

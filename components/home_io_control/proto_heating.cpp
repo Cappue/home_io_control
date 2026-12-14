@@ -138,7 +138,7 @@ constexpr DeviceRegisterRow DEVICE_REGISTERS[] = {
      WORKING_RATE_MAX},
     // Read on a towel dryer in a programme period (issue #202): the temperature in force in 0x0137 and the
     // eco setback in 0x0104. The setback reads the same on two Atlantic Divali radiators, as their displays show it;
-    // the action writes it within the display's range and step and reads it back (ADR 0156).
+    // the action writes it within the display's range and step and reads it back (ADR 0170).
     {"towel_temperature_in_force", DeviceRegister::TOWEL_TEMPERATURE_IN_FORCE, 0x37, HeatingAccess::READ_ONLY,
      ValueCodec::TENTHS_U16},
     {.name = "eco_setback",

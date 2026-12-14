@@ -1073,7 +1073,7 @@ data:
 ```
 
 The evidence for both writes is in
-[ADR 0156](../adr/0156-a-divalis-programme-and-eco-setback-are-written-and-read-back.md), [ADR 0157](../adr/0157-a-divalis-programme-day-is-written-through-register-0x011e.md) and [ADR 0158](../adr/0158-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md).
+[ADR 0170](../adr/0170-a-divalis-programme-and-eco-setback-are-written-and-read-back.md), [ADR 0171](../adr/0171-a-divalis-programme-day-is-written-through-register-0x011e.md) and [ADR 0172](../adr/0172-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md).
 
 ### Reading an Atlantic Divali's programme
 
@@ -1133,7 +1133,7 @@ data:
   value: ""
 ```
 
-The reasoning is in [ADR 0159](../adr/0159-a-divalis-programme-is-read-as-a-whole-and-reported-as-json.md). This
+The reasoning is in [ADR 0173](../adr/0173-a-divalis-programme-is-read-as-a-whole-and-reported-as-json.md). This
 read has not yet been run on hardware.
 
 ### Old function names

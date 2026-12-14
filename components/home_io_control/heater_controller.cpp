@@ -1480,7 +1480,7 @@ ProgrammeReadResult HeaterController::read_programme(const std::string &device_i
     result.message = std::move(*refusal);
     return result;
   }
-  // Each day is named in its read, as a vendor bridge reads it (ADR 0158).
+  // Each day is named in its read, as a vendor bridge reads it (ADR 0172).
   for (uint8_t day = 0; day < PROGRAMME_DAY_COUNT; day++) {
     std::vector<uint8_t> value;
     if (!this->read_register_back_(device_id, PROGRAMME_RECORD_REGISTER, "programme", value, day)) {
@@ -1526,7 +1526,7 @@ VerifiedWriteResult HeaterController::write_programme_day(const std::string &dev
   if (std::optional<std::string> refusal = this->programme_refusal_(device_id, "nothing was written"))
     return refused_write(std::move(*refusal));
 
-  // The day is read first, as a vendor bridge reads it (ADR 0158): an answer that is not the day's record means the
+  // The day is read first, as a vendor bridge reads it (ADR 0172): an answer that is not the day's record means the
   // programme is kept elsewhere.
   std::vector<uint8_t> current;
   if (!this->read_register_back_(device_id, PROGRAMME_RECORD_REGISTER, "programme", current, day.day))
@@ -1534,7 +1534,7 @@ VerifiedWriteResult HeaterController::write_programme_day(const std::string &dev
   std::string layout_error;
   if (!programme_day_record(current, day.day, layout_error))
     return refused_write(layout_error + "; nothing was written");
-  // The radiator refuses a write of 0x0131-0x0134; it takes the record alone through 0x011E (ADR 0157).
+  // The radiator refuses a write of 0x0131-0x0134; it takes the record alone through 0x011E (ADR 0171).
   const std::array<uint8_t, PROGRAMME_RECORD_SIZE> record = encode_programme_day(day);
   const std::vector<uint8_t> payload = encode_programme_day_write(day);
   // The reads block and the registry may have been touched by a callback meanwhile, so the record is looked up after.

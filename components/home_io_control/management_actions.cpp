@@ -673,7 +673,7 @@ ManagementActionResult ManagementActions::heating_control(const std::string &dev
   if (dev == nullptr)
     return result;
 
-  // The programme is not one register: its functions have their own paths (ADR 0156, ADR 0159).
+  // The programme is not one register: its functions have their own paths (ADR 0170, ADR 0173).
   const std::string function_name = normalize_lower_argument(function);
   if (function_name == PROGRAMME_DAY_FUNCTION) {
     this->run_programme_day_(*dev, value, result);

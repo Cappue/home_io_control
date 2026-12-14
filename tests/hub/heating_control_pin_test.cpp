@@ -416,7 +416,7 @@ TEST(HeatingControlPin, AnUnansweredRequestIsReportedAsNotAcknowledged) {
             "deprecated and stops working after June 2027; use 'set_comfort_setpoint'");
 }
 
-// === Writes the action reads back (ADR 0156) ===
+// === Writes the action reads back (ADR 0170) ===
 
 namespace {
 
@@ -502,7 +502,7 @@ constexpr const char *SETBACK_MESSAGE = "setback must be between 2.0 and 9.0 in 
 constexpr uint8_t MODEL_NAME_REGISTER = 0x19;
 const std::vector<uint8_t> DIVALI_H = {'D', 'i', 'v', 'a', 'l', 'i', ' ', 'H'};
 
-/// The register a day's record is written to (ADR 0157) and read from, the day as the read's parameter (ADR 0158).
+/// The register a day's record is written to (ADR 0171) and read from, the day as the read's parameter (ADR 0172).
 constexpr uint8_t RECORD_REGISTER = 0x1E;
 /// The parameter of a read of Thursday, and of Monday.
 const std::vector<uint8_t> THU = {0x03};
@@ -510,7 +510,7 @@ const std::vector<uint8_t> MON = {0x00};
 
 /// Thursday with no comfort period.
 const std::vector<uint8_t> THU_EMPTY_RECORD = {0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-/// Thursday 07:00-08:00 (half hours 14 to 16): the record the vendor app was seen writing to a Divali H (ADR 0158).
+/// Thursday 07:00-08:00 (half hours 14 to 16): the record the vendor app was seen writing to a Divali H (ADR 0172).
 const std::vector<uint8_t> THU_MORNING_RECORD = {0x03, 0x0E, 0x10, 0x00, 0x00, 0x00, 0x00};
 
 /// Monday with no comfort period, then Monday 06:30-08:00 (half hours 13 to 16).
@@ -735,7 +735,7 @@ TEST(HeatingControlPin, AProgrammeWriteTheDeviceRefusesIsReportedWithItsCodeAndN
   EXPECT_EQ(run.payloads[2], register_reply(SET, RECORD_REGISTER, THU_MORNING_RECORD));
 }
 
-// === The whole programme read, nothing written (ADR 0159) ===
+// === The whole programme read, nothing written (ADR 0173) ===
 
 namespace {
 

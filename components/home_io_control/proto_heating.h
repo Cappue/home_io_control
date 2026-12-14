@@ -86,7 +86,7 @@ enum class DeviceRegister : uint8_t {
                                ///< \todo Confirm on a second towel dryer (the reads so far are from one unit).
   ECO_SETBACK,                 ///< Register 0x0104, read/write: how far below the comfort setpoint an eco period heats,
                                ///< tenths of a kelvin (a towel dryer's, an Atlantic Divali's). Written and read back by
-                               ///< `set_eco_setback` (ADR 0156): 2.0 to 9.0 in steps of 0.5, the range and step a
+                               ///< `set_eco_setback` (ADR 0170): 2.0 to 9.0 in steps of 0.5, the range and step a
                                ///< Divali's display offers. Read on two Divali radiators as their displays showed it.
                                ///< \todo Confirm a write on hardware.
   NIGHT_LIGHT,                 ///< Register 0x0144, read/write: a heater's night light on (1) or off (0).

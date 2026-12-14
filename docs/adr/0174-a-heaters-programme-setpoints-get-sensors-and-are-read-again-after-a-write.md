@@ -1,6 +1,6 @@
-# ADR 0160: A heater's programme setpoints get sensors and are read again after a write
+# ADR 0174: A heater's programme setpoints get sensors and are read again after a write
 
-<!-- doxygen-label: adr0160 -->
+<!-- doxygen-label: adr0174 -->
 
 **Status:** Accepted, amends [ADR 0094](0094-a-towel-dryer-target-in-a-comfort-period-changes-the-comfort-temperature.md) · **Recorded:** 2026-12
 
@@ -28,7 +28,7 @@ Two kinds of write also left the stored temperature in force as it was until the
    `io_model: towel_dryer` and `io_model: heater_with_light`.
    - `comfort_setpoint:` (`DeviceReading::COMFORT_SETPOINT`) is derived from `DeviceReading::SETPOINT`, which every
      poll reads. It adds no exchange. `read_programme`
-     ([ADR 0159](0159-a-divalis-programme-is-read-as-a-whole-and-reported-as-json.md)) now stores the comfort
+     ([ADR 0173](0173-a-divalis-programme-is-read-as-a-whole-and-reported-as-json.md)) now stores the comfort
      setpoint it reads in `DeviceReading::SETPOINT` too.
    - `derogated_setpoint:` (`DeviceReading::DEROGATED_SETPOINT`) reads `0x011D`. The new flag
      `RegisterSource::only_while_programme_active` makes `heating_register_due()` ask for it only while

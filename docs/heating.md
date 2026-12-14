@@ -367,7 +367,7 @@ system instead, use `heat` and change the target or the mode from an automation.
 The rule and the reasons for it are recorded in
 [ADR 0092](adr/0092-a-target-set-in-auto-is-a-temporary-override.md),
 [ADR 0094](adr/0094-a-towel-dryer-target-in-a-comfort-period-changes-the-comfort-temperature.md) and
-[ADR 0160](adr/0160-a-heaters-programme-setpoints-get-sensors-and-are-read-again-after-a-write.md).
+[ADR 0174](adr/0174-a-heaters-programme-setpoints-get-sensors-and-are-read-again-after-a-write.md).
 
 ## The level a heater applies
 

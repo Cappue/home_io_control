@@ -139,7 +139,7 @@ TEST(HeatingProgrammeRecordIn, AnAnswerThatIsNotTheDaysRecordIsNeverTakenForIt) 
 // === The write payload ===
 
 TEST(HeatingProgrammeWrite, ADayIsWrittenAsItsRecordTo011E) {
-  // The write header 0C 61 01 1E, then the day's 7-byte record (ADR 0157 decision 1).
+  // The write header 0C 61 01 1E, then the day's 7-byte record (ADR 0171 decision 1).
   EXPECT_EQ(encode_programme_day_write(parsed("mon 06:30-08:00")),
             (Bytes{0x0C, 0x61, 0x01, 0x1E, 0x00, 0x0D, 0x10, 0x00, 0x00, 0x00, 0x00}));
   EXPECT_EQ(encode_programme_day_write(parsed("fri")),
@@ -155,7 +155,7 @@ TEST(HeatingProgrammeFormat, ADayReadsAsTheActionTakesIt) {
   EXPECT_EQ(format_programme_day(parsed("wed")), "wed");
 }
 
-// === What a read of the programme reports (ADR 0159) ===
+// === What a read of the programme reports (ADR 0173) ===
 
 namespace {
 

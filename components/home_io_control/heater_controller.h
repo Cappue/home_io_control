@@ -396,7 +396,7 @@ class HeaterController {
   /// @param delay_ms Delay in milliseconds before the poll is queued.
   void schedule_poll(const std::string &device_id, uint32_t delay_ms);
 
-  /// @brief Write one day of an Atlantic Divali's weekly programme and read it back (ADR 0156, ADR 0157, ADR 0158).
+  /// @brief Write one day of an Atlantic Divali's weekly programme and read it back (ADR 0170, ADR 0171, ADR 0172).
   /// @details Sends nothing to a device that is not a register heater, or is a towel dryer. Otherwise reads the model
   ///          name (register 0x0119) and writes nothing to a heater that is not a Divali, then reads the day from
   ///          register 0x011E (`0C 60 01 1E <day>`) and writes nothing when the answer is not the day's record
@@ -411,7 +411,7 @@ class HeaterController {
   VerifiedWriteResult write_programme_day(const std::string &device_id, const ProgrammeDay &day);
 
   /// @brief Read an Atlantic Divali's whole programme, its eco setback and its comfort setpoint, writing nothing
-  /// (ADR 0159).
+  /// (ADR 0173).
   /// @details The gates of write_programme_day() first, the model name read included; then the seven days from
   ///          register 0x011E, each named in its read (`0C 60 01 1E <day>`) and refused when the answer is not its
   ///          record (programme_day_record()), then the eco setback (0x0104) and the comfort setpoint (0x0103). The
@@ -421,7 +421,7 @@ class HeaterController {
   ProgrammeReadResult read_programme(const std::string &device_id);
 
   /// @brief Write a register through send_heating_command() and read it back until the read-back shows the value
-  /// (the eco setback, ADR 0156).
+  /// (the eco setback, ADR 0170).
   /// @details A write that is not acknowledged, or whose read-back is silent or shows another value, is sent again:
   ///          VERIFIED_WRITE_ATTEMPTS writes at most. The value must pass the register's rule
   ///          (heating_write_accepts()); the caller judges it first.
@@ -568,7 +568,7 @@ class HeaterController {
   bool read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
                            std::vector<uint8_t> &value, std::optional<uint8_t> parameter = std::nullopt);
 
-  /// @brief The gates a programme write or read passes before the programme is read (ADR 0156, ADR 0159): a device
+  /// @brief The gates a programme write or read passes before the programme is read (ADR 0170, ADR 0173): a device
   /// of the hub that is a register heater and not a towel dryer, and that reports a Divali model name (register
   /// 0x0119, read here).
   /// @param device_id Target device ID.
