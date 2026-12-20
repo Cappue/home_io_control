@@ -265,7 +265,7 @@ struct StopCandidate {
 ///          A value that is stored is no longer absent; a reading found absent holds no value. Every reading read
 ///          through reading_value() is held here, whichever source filled it.
 struct DeviceReadingValues {
-  static constexpr size_t SLOTS = 90;  ///< Number of readings the store can hold.
+  static constexpr size_t SLOTS = 108;  ///< Number of readings the store can hold.
 
   /// @brief Keep a value; the slot is no longer absent. A NaN is a value too (a sensor the device reports as faulty).
   void store(size_t slot, float value) {
@@ -324,11 +324,10 @@ struct DeviceReadingValues {
 enum class AutomationLock : uint8_t { UNKNOWN, FREE, LOCKED };
 
 /// @brief The length a user set for one kind of timed run on a heater (a towel dryer's boost or drying run).
-/// @details The dryer keeps no readable place for it, so the hub holds it (ADR 0153). `run` is the value the profile's
-///          preset register holds while that run is on, so the key is the same for every profile and names no kind.
+/// @details The dryer keeps no readable place for it, so the hub holds it (ADR 0153), by the reading it is written to.
 struct RunLengthSetting {
-  uint8_t run{0};       ///< The preset register value of the run the length belongs to.
-  float minutes{0.0F};  ///< The length in minutes, as the user set it.
+  size_t slot{0};      ///< The slot of the reading the length is written to (DeviceReadingValues).
+  float length{0.0F};  ///< The length as the user set it, in the unit of that reading.
 };
 
 /// @brief Runtime state of a paired IO‑Homecontrol device.
@@ -433,6 +432,10 @@ struct IoDevice {
   /// read, after an answer the hub cannot take (no value, or a time that is no time of day) and for a heater that does
   /// not hold the register; the hub writes slots only while this holds a value. Run-time only, never persisted.
   std::optional<HeatingSlots> heating_slots;
+  /// The name the heater reported once after the hub started (HeaterController::read_model_name_()); empty until then
+  /// and when it answered none. Run-time only.
+  std::string reported_model_name;
+  bool model_name_wanted{false};  ///< A text sensor shows it (HeaterController::enable_model_name()).
   uint32_t last_overheard_named_ms{
       0};  ///< millis() of the last INFO line saying this device answered another controller, 0 = never
            ///< (decisions::names_overheard_status()). Runtime only, never persisted.
@@ -485,10 +488,12 @@ struct IoDevice {
   bool registered_by_pairing{false};   ///< Added by a pairing in this boot, not declared in YAML. The record is
                                        ///< lost at reboot, so reports still print its YAML block, and a later
                                        ///< pairing may replace it (DeviceRegistry::get_declared()).
-  uint8_t model_check_attempts{0};     ///< Runs of the hub's one-off model check (a heater kind with model rows:
-                                       ///< model name read, declared-model hint) so far; the check stops after
-                                       ///< it completes or after a bounded number of runs. Runtime only.
-  bool model_checked{false};           ///< The model check completed: both of its reads were answered.
+  uint8_t model_check_attempts{0};     ///< Runs of the hub's one-off model name read (a heater kind with model rows:
+                                       ///< also the declared-model hint; a water heater: the name alone) so far; it
+                                       ///< stops after it completes or after a bounded number of runs. A device
+                                       ///< runs one of the two: HeaterController::poll() picks the register
+                                       ///< heater's poll or the water heater's, never both. Runtime only.
+  bool model_checked{false};           ///< The model name read completed: all of its reads were answered.
   uint8_t product_check_runs{0};       ///< Runs of the product number check after boot (ADR 0167). Runtime only.
   bool product_checked{false};         ///< The device answered the product number request in this boot.
   /// millis() at which the window took the first command of the hub's own rain override (`open_in_rain_device`), empty
@@ -506,32 +511,6 @@ struct IoDevice {
   /// Run-time only, never persisted.
   std::optional<uint16_t> minimum_limit_raw;
 };
-
-/// @brief The length the user set for a kind of timed run.
-/// @param dev The device record.
-/// @param run The preset register value of the run (RunLengthSetting::run).
-/// @return The minutes, or nullopt while none was set.
-[[nodiscard]] inline std::optional<float> run_length_setting(const IoDevice &dev, uint8_t run) {
-  for (const RunLengthSetting &setting : dev.run_lengths) {
-    if (setting.run == run)
-      return setting.minutes;
-  }
-  return std::nullopt;
-}
-
-/// @brief Keep the length the user set for a kind of timed run, replacing an earlier one.
-/// @param[in,out] dev The device record.
-/// @param run The preset register value of the run (RunLengthSetting::run).
-/// @param minutes The length in minutes.
-inline void set_run_length_setting(IoDevice &dev, uint8_t run, float minutes) {
-  for (RunLengthSetting &setting : dev.run_lengths) {
-    if (setting.run == run) {
-      setting.minutes = minutes;
-      return;
-    }
-  }
-  dev.run_lengths.push_back({.run = run, .minutes = minutes});
-}
 
 /// @brief Resolve a device's capabilities and inversion from its kind and its YAML overrides.
 /// @details The one place a device's features are decided. The base is the (type, subtype, model) row

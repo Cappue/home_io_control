@@ -9,10 +9,12 @@
 #include "proto_private_registers.h"
 
 #include "corpus_test_helpers.h"
+#include "log_capture.h"
 #include "test_helpers.h"
 #include "reading_store.h"
 #include "stubs/radio_test_common.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -84,6 +86,44 @@ TEST(HubOperations, AnErrorReplyToAHeatingWriteRecordsItsResultCode) {
   EXPECT_EQ(dev->last_result_code, RESULT_LIMITATION_BY_WIND);
   EXPECT_NE(dev->last_seen_ms, 0u) << "a refusal is still a frame from the heater";
   EXPECT_EQ(dev->exchange_timeout_count, 0u);
+}
+
+/// The exchange snapshots a capture logged ("Exchange failed: ..."), one per line.
+static size_t exchange_snapshots(const test::LogCapture &log) {
+  return static_cast<size_t>(std::ranges::count_if(
+      log.lines(), [](const auto &line) { return line.level == 'W' && line.text.starts_with("Exchange failed:"); }));
+}
+
+TEST(HubOperations, AHeatingWriteTheHeaterNeverAnswersLogsTheExchangeSnapshotOnce) {
+  TestableComponent comp;
+  MockRadio radio;
+  setup_cover_component(comp, radio);
+  auto *dev = comp.get_device("ABC123");
+  ASSERT_NE(dev, nullptr);
+  test::set_kind(*dev, DeviceType::ELECTRICAL_HEATER, 1);
+  const test::LogCapture log(/*with_text=*/true);
+
+  EXPECT_EQ(comp.heater_controller_.send_heating_command("ABC123", DeviceRegister::COMFORT_SETPOINT, 20.5f),
+            HeaterWriteStepResult::NOT_ACKNOWLEDGED);
+
+  EXPECT_EQ(exchange_snapshots(log), 1u) << "the hub's exchange logs it; the heater controller does not repeat it";
+}
+
+TEST(HubOperations, AnErrorReplyToAHeatingWriteIsLoggedByItsResultCodeNotByAnExchangeSnapshot) {
+  TestableComponent comp;
+  MockRadio radio;
+  setup_cover_component(comp, radio);
+  auto *dev = comp.get_device("ABC123");
+  ASSERT_NE(dev, nullptr);
+  test::set_kind(*dev, DeviceType::ELECTRICAL_HEATER, 1);
+  radio.queue_rx(test::make_rx_packet(build_error_response(comp.node_id_, RESULT_LIMITATION_BY_WIND)));
+  const test::LogCapture log(/*with_text=*/true);
+
+  EXPECT_EQ(comp.heater_controller_.send_heating_command("ABC123", DeviceRegister::COMFORT_SETPOINT, 20.5f),
+            HeaterWriteStepResult::NOT_ACKNOWLEDGED);
+
+  EXPECT_EQ(dev->last_result_code, RESULT_LIMITATION_BY_WIND);
+  EXPECT_EQ(exchange_snapshots(log), 0u) << "the radio side of a refusal worked: there is nothing to diagnose";
 }
 
 TEST(HubOperations, ADeviceEventDuringAHeatingWriteIsRecordedAndTheWriteAskedAgain) {
@@ -1115,9 +1155,9 @@ TEST(HubOperations, ARadiatorPollReadsRegister012AOnlyWhileTheProgrammeRunsAndAs
   MockRadio radio;
   IoDevice *dev = make_settled_radiator(comp, radio);
 
-  for (const HeatingMode mode : {HeatingMode::PROG, HeatingMode::AUTO}) {
+  {
     const size_t before = radio.get_sent_data().size();
-    queue_radiator_core(comp, radio, mode);
+    queue_radiator_core(comp, radio, HeatingMode::PROG);
     queue_register_reply(comp, radio, {0x0C, 0x60, 0x01, 0x2A, 0xAF, 0x00});  // 17.5 C
     queue_radiator_detection(comp, radio);
     EXPECT_TRUE(comp.request_device_status_("ABC123"));
@@ -1127,13 +1167,15 @@ TEST(HubOperations, ARadiatorPollReadsRegister012AOnlyWhileTheProgrammeRunsAndAs
     EXPECT_TRUE(heating_device_facts(dev, true).programme_runs);
   }
 
-  const size_t before = radio.get_sent_data().size();
-  queue_radiator_core(comp, radio, HeatingMode::MANUAL);
-  queue_radiator_detection(comp, radio);
-  EXPECT_TRUE(comp.request_device_status_("ABC123"));
-  EXPECT_EQ(sent_steps_since(radio, before), (std::vector<uint8_t>{0x15, 0x03, 0x00, 0x17, 0x0E, 0x06}))
-      << "heat: the temperature in force is not asked";
-  EXPECT_FALSE(test::has_reading(*dev, DeviceRegister::TEMPERATURE_IN_FORCE)) << "and the earlier value is dropped";
+  for (const HeatingMode mode : {HeatingMode::AUTO, HeatingMode::MANUAL}) {
+    const size_t before = radio.get_sent_data().size();
+    queue_radiator_core(comp, radio, mode);
+    queue_radiator_detection(comp, radio);
+    EXPECT_TRUE(comp.request_device_status_("ABC123"));
+    EXPECT_EQ(sent_steps_since(radio, before), (std::vector<uint8_t>{0x15, 0x03, 0x00, 0x17, 0x0E, 0x06}))
+        << "outside PROG: the temperature in force is not asked";
+    EXPECT_FALSE(test::has_reading(*dev, DeviceRegister::TEMPERATURE_IN_FORCE)) << "and the earlier value is dropped";
+  }
 }
 
 TEST(HubOperations, ARadiatorThatAnswers012AEmptyIsNotAskedAgain) {
@@ -1213,7 +1255,7 @@ TEST(HubOperations, ARadiatorThatReported012AKeepsTheOverrideRuleWhenALaterReadI
   queue_radiator_core(comp, radio, HeatingMode::MANUAL);
   queue_radiator_detection(comp, radio);
   EXPECT_TRUE(comp.request_device_status_("ABC123"));
-  queue_radiator_core(comp, radio, HeatingMode::AUTO);
+  queue_radiator_core(comp, radio, HeatingMode::PROG);
   comp.request_device_status_("ABC123");
   ASSERT_FALSE(test::has_reading(*dev, DeviceRegister::TEMPERATURE_IN_FORCE));
   EXPECT_EQ(test::in_force_of(*dev), InForceSupport::REPORTED) << "a missed read changes nothing";

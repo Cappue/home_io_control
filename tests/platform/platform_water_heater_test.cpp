@@ -354,9 +354,9 @@ TEST(PlatformWaterHeater, AutomaticModeShowsNoTargetAndManualShowsTheReadOne) {
   EXPECT_FLOAT_EQ(entity.get_target_temperature(), 54.0F);
 }
 
-TEST(PlatformWaterHeater, ACalypsoSplitShowsItsStepAsTheTargetInAManualModeAndNoneInAutomaticModeOrAway) {
-  // The target is the status main parameter, so the heater repeats its last manual step in automatic mode and shows
-  // none while away (issue #308); the card shows neither.
+TEST(PlatformWaterHeater, ACalypsoSplitShowsItsStepInAManualModeItsFixedTargetInAutomaticModeAndNoneAway) {
+  // The target is the status main parameter in a manual mode. In automatic mode the heater repeats its last manual
+  // step there but heats to a fixed 55 C, and away it shows none (issue #308).
   MockHubWaterHeater hub;
   IOHomeWaterHeater entity;
   entity.set_device_model(DeviceModel::CALYPSO_SPLIT);
@@ -370,7 +370,14 @@ TEST(PlatformWaterHeater, ACalypsoSplitShowsItsStepAsTheTargetInAManualModeAndNo
 
   readings.mode = static_cast<int16_t>(DhwMode::AUTO);
   publish(hub, readings);
-  EXPECT_TRUE(std::isnan(entity.get_target_temperature())) << "automatic mode";
+  EXPECT_FLOAT_EQ(entity.get_target_temperature(), 55.0F) << "automatic mode, the last manual step 50 C repeated";
+  readings.target_c = NAN;  // the main parameter CAE6, which is no step
+  publish(hub, readings);
+  EXPECT_FLOAT_EQ(entity.get_target_temperature(), 55.0F) << "automatic mode after anti-legionella was switched on";
+  readings.away = 1;
+  publish(hub, readings);
+  EXPECT_TRUE(std::isnan(entity.get_target_temperature())) << "away in automatic mode";
+  readings.away = 0;
 
   readings.mode = static_cast<int16_t>(DhwMode::MANUAL_ECO_OFF);
   readings.target_c = 55.0F;
@@ -981,4 +988,23 @@ TEST(PlatformDhwBoostSwitch, AnUnacknowledgedWriteIsLoggedAndNotShown) {
 
   EXPECT_EQ(log.count('W'), 1u);
   EXPECT_FALSE(sw.get_state());
+}
+
+TEST(PlatformWaterHeater, TheModelNameSensorAsksForTheNameAndShowsItOnceRead) {
+  MockHubWaterHeater hub;
+  IOHomeWaterHeater entity;
+  entity.set_device_model(DeviceModel::ELECTRIC_WATER_HEATER);
+  bind_water_heater(entity, hub);
+  IOHomeDhwModelNameSensor model;
+  model.set_parent(&hub);
+  model.set_device_id("ABC123");
+  model.setup();
+  EXPECT_FALSE(model.has_state()) << "not read yet";
+  EXPECT_EQ(hub.model_names, (std::vector<std::string>{"ABC123"}));
+
+  IoDevice dev = *hub.get_device("ABC123");
+  dev.model_checked = true;
+  dev.reported_model_name = "MALICIO";
+  hub.trigger_device_update("ABC123", dev, /*cache_device=*/true);
+  EXPECT_EQ(model.state, "MALICIO");
 }

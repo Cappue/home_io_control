@@ -11,6 +11,7 @@
 #include "proto_sizes.h"
 #include "proto_value_codecs.h"
 
+#include <cmath>
 #include <optional>
 #include <span>
 #include <string>
@@ -46,6 +47,14 @@ constexpr uint8_t DHW_MODE_MAX = static_cast<uint8_t>(DhwMode::MANUAL_ECO_OFF);
 bool refuses_unwritable_mode(float value) {
   return value_is_bounded_integer(value, UINT8_MAX) &&
          !heating_mode_is_writable(static_cast<HeatingMode>(static_cast<uint8_t>(value)));
+}
+
+/// @brief The eco setback refuses a value between two steps of ECO_SETBACK_STEP_K; the range is the row's.
+bool refuses_setback_off_step(float value) {
+  // Far below the smallest step, far above a float's error on a value of a few kelvin.
+  constexpr float step_tolerance = 0.001F;
+  const float steps = value / ECO_SETBACK_STEP_K;
+  return std::fabs(steps - std::round(steps)) > step_tolerance;
 }
 
 /// @brief The weather condition register refuses a code that shows no icon (above HEATING_WEATHER_CONDITION_MAX).
@@ -133,10 +142,19 @@ constexpr DeviceRegisterRow DEVICE_REGISTERS[] = {
     {"working_rate", DeviceRegister::WORKING_RATE, 0x26, HeatingAccess::READ_ONLY, ValueCodec::BOUNDED_BYTE,
      WORKING_RATE_MAX},
     // Read on a towel dryer in a programme period (issue #202): the temperature in force in 0x0137 and the
-    // eco setback in 0x0104.
+    // eco setback in 0x0104. The setback reads the same on two Atlantic Divali radiators, as their displays show it;
+    // the action writes it within the display's range and step and reads it back (ADR 0174).
     {"towel_temperature_in_force", DeviceRegister::TOWEL_TEMPERATURE_IN_FORCE, 0x37, HeatingAccess::READ_ONLY,
      ValueCodec::TENTHS_U16},
-    {"eco_setback", DeviceRegister::ECO_SETBACK, 0x04, HeatingAccess::READ_ONLY, ValueCodec::TENTHS_U16},
+    {.name = "eco_setback",
+     .fn = DeviceRegister::ECO_SETBACK,
+     .register_low = 0x04,
+     .access = HeatingAccess::READ_WRITE,
+     .codec = ValueCodec::TENTHS_U16,
+     .action_reads_back = true,
+     .write_range = ValueRange{ECO_SETBACK_MIN_K, ECO_SETBACK_MAX_K},
+     .refuses = refuses_setback_off_step,
+     .action_value_label = "setback"},
     // Read during a panel override on a towel dryer (issue #202): 16.5 degrees, 0 otherwise.
     {.name = "derogated_setpoint",
      .fn = DeviceRegister::DEROGATED_SETPOINT,
@@ -373,6 +391,38 @@ constexpr DeviceRegisterRow DEVICE_REGISTERS[] = {
      .max_value = VALUE_BYTE_MAX,
      .register_high = DHW_REGISTER_HIGH_BYTE,
      .refuses = refuses_unknown_operating_range},
+    {.name = "dhw_hot_water_volume",
+     .fn = DeviceRegister::DHW_HOT_WATER_VOLUME,
+     .register_low = 0x01,
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::U16_BE,
+     .register_high = DHW_REGISTER_HIGH_BYTE},
+    // Typed by the reading that is a slice of it (device_readings.h), not as one value.
+    {.name = "dhw_fault",
+     .fn = DeviceRegister::DHW_FAULT,
+     .register_low = 0x02,
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::NONE,
+     .register_high = DHW_REGISTER_HIGH_BYTE},
+    {.name = "dhw_second_temperature",
+     .fn = DeviceRegister::DHW_SECOND_TEMPERATURE,
+     .register_low = 0x45,
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::TENTHS_S16_BE,
+     .register_high = DHW_REGISTER_HIGH_BYTE},
+    {.name = "dhw_anti_legionella",
+     .fn = DeviceRegister::DHW_ANTI_LEGIONELLA,
+     .register_low = 0x0C,
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::BOUNDED_BYTE,
+     .max_value = VALUE_BYTE_MAX,
+     .register_high = DHW_REGISTER_HIGH_BYTE},
+    {.name = "dhw_tank_size",
+     .fn = DeviceRegister::DHW_TANK_SIZE,
+     .register_low = 0x08,
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::U16_BE,
+     .register_high = DHW_REGISTER_HIGH_BYTE},
 };
 
 /// The icons of a towel dryer's weather display (issue #285), in the order of their codes: a pair of codes shows one
@@ -496,6 +546,11 @@ bool device_register_is_readable(DeviceRegister fn) {
 bool device_register_action_shows_value(DeviceRegister fn) {
   const DeviceRegisterRow *d = descriptor_for(fn);
   return d != nullptr && d->action_shows_value;
+}
+
+bool device_register_action_reads_back(DeviceRegister fn) {
+  const DeviceRegisterRow *d = descriptor_for(fn);
+  return d != nullptr && d->access != HeatingAccess::READ_ONLY && d->action_reads_back;
 }
 
 ValueCodec device_register_codec(DeviceRegister fn) {

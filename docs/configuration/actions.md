@@ -23,7 +23,7 @@ same actions as `home_io_control.<action>`, with or without `api:`: see
 | [`oneway_set_position_and_tilt`](#oneway_set_position_and_tilt) | Sends a position and a slat tilt of a one-way exterior venetian blind in one frame, as a configured 1W controller identity. Takes `controller_id`, `position` and `tilt`. | No — 1W has no reply at all |
 | [`oneway_set_sequence`](#oneway_set_sequence) | Sets the rolling number a 1W controller identity's next command carries, so a device that stopped reacting works again without a reflash. Takes `controller_id`, `sequence` and `allow_lower`. Sends nothing. | No — 1W has no reply at all |
 | [`oneway_remove_controller`](#oneway_remove_controller) | Removes a configured 1W controller identity from the receivers that are in their programming mode. Takes `controller_id`. | No — 1W has no reply at all |
-| [`heating_control`](#heating_control) ⚠️ *experimental* | Sends one heating/climate function (`CMD_WRITE_PRIVATE` 0x20) to a climate device. Takes `device_id`, `function`, `value`. | No — an acknowledged write is not a readback; `read_window_open` reports the sensor in the `message`, the `read_paired_devices` / `read_setpoint_block` reads are logged |
+| [`heating_control`](#heating_control) ⚠️ *experimental* | Sends one heating/climate function (`CMD_WRITE_PRIVATE` 0x20) to a climate device. Takes `device_id`, `function`, `value`. | Yes for `set_eco_setback` and `set_programme_day`, which read the register back. No for the other functions: an acknowledged write is not a readback; `read_window_open` reports the sensor in the `message`, `read_programme` reports the programme in the `programme` field (`verified` stays `false`), the `read_paired_devices` / `read_setpoint_block` reads are logged |
 | [`pair_device`](#pair_device) | Pairs one device your YAML already declares, addressed by its ID, with no discovery broadcast. Takes `device_id`. | No — the `0x33` confirm is the device's own, and nothing reads a key back out of a device |
 | [`pull_key`](#pull_key) | Asks a controller you name by its node ID for its system key and proves it, with no discovery broadcast. Takes `controller_id`. | Yes, for a key the controller or the devices under it proved |
 | [`set_favorite_position`](#set_favorite_position) | Stores a position as a cover's favorite position, which its Favorite Position button recalls. Takes `device_id` and `position`. | Yes, when the device acknowledges the write; it acknowledges the position it was given rather than the one it stored |
@@ -227,6 +227,7 @@ Every action fires the same Home Assistant event, `esphome.home_io_control_actio
 | `result_code`, `result_code_name` | `rename_device`, `identify_device`, `identify_device_for`, `probe_device`, `heating_control`, `force_open_device`, `open_in_rain_device`, `set_position_automatic`, `set_favorite_position` and `clear_favorite_position`, when the device replies `CMD_ERROR_RESP`; `force_open_device`, `open_in_rain_device` and `set_position_automatic` also when the device kept to a limit of its own | Decoded protocol result code. |
 | `probe`, `index` | `probe_device` and `probe_sweep` only | Probe name and the requested index (or swept range). |
 | `response_cmd`, `response_cmd_name`, `response_hex` | `probe_device` only — a sweep's per-index replies are in `message` | The reply's command byte, decoded command name, and full raw wire hex. |
+| `programme` | `heating_control` with `read_programme` only, when every part was read | One JSON object, as a string: each day `mon` to `sun` holds its comfort periods, then `eco_setback` (kelvin) and `comfort_setpoint` (°C). See [Reading an Atlantic Divali's programme](climate.md#reading-an-atlantic-divalis-programme). |
 
 ## `rename_device`
 
@@ -654,6 +655,12 @@ Fields: `device_id`, `function` and `value` (all required). Experimental.
 Sends one heating function to a climate device; `value` is ignored by the functions that read. Use
 it for what the climate card does not offer.
 
+The experimental functions `set_eco_setback` and `set_programme_day` write an Atlantic Divali's eco setback
+and one day of its weekly programme. Each reads the register back and answers `verified` with the result.
+See [Writing an Atlantic Divali's programme and eco setback](climate.md#writing-an-atlantic-divalis-programme-and-eco-setback).
+
+The experimental function `read_programme` reads an Atlantic Divali's whole programme, eco setback and comfort setpoint, and reports them as JSON in the `programme` field of the result event. It writes nothing. See [Reading an Atlantic Divali's programme](climate.md#reading-an-atlantic-divalis-programme).
+
 ```yaml
 action: esphome.hioc_heltec_v2_heating_control
 data:
@@ -669,9 +676,11 @@ refused on a kind of heater without that part, and nothing is sent: the duration
 `io_model: towel_dryer` only, and presence, open-window detection and
 the window sensor on every other heater with a setpoint, not on a towel dryer. These are the kinds
 that accept the matching YAML keys. A bare `set_comfort_setpoint` takes effect without a prior mode
-write (confirmed on an AGILIA IO). `verified` is always `false`: an
-acknowledged write means the heater took the frame, and the climate entity reads the register back to
-show the result.
+write (confirmed on an AGILIA IO). `verified` is `false` for every function except `set_eco_setback` and
+`set_programme_day`: an acknowledged write means the heater took the frame, and the climate entity reads the
+register back to show the result. Those two functions read back what they write and set `verified` from the
+result; see [Writing an Atlantic Divali's programme and eco setback](climate.md#writing-an-atlantic-divalis-programme-and-eco-setback).
+`read_programme` writes nothing, so its `verified` is `false`; it reports the programme in the result's `programme` field.
 
 A function is named after the register it runs: `set_` plus the register's name for a register the
 action writes, `read_` plus the name for one it reads. The name is also the register's label in the
@@ -687,7 +696,10 @@ device log.
 | `set_open_window_detection` | `on` \| `off` | Switches the heater's open-window detection on or off (register `0x0106`). |
 | `set_boost_duration` | whole minutes, `1`–`60` | Sets the time left of a towel dryer's running boost by writing one byte of minutes to register `0x013A`, the one the dryer counts a boost down in. Experimental: on an ADELIS 2 M it is dropped while no boost runs, and it keeps no length for later runs (the [`boost_duration_setting:`](climate.md#setting-the-durations) number does). Refused until the dryer has reported its maximum, and for a value above it. |
 | `set_drying_duration` | whole minutes, `1`–`120` | Sets the time left of a running drying run the same way, through register `0x013C`. Experimental. |
+| `set_eco_setback` | kelvin, `2.0`–`9.0` in steps of `0.5` | Sets the eco setback, how far below the comfort setpoint an eco period heats (register `0x0104`). Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](climate.md#writing-an-atlantic-divalis-programme-and-eco-setback). |
+| `set_programme_day` | a day and up to 3 comfort periods | Writes one day of an Atlantic Divali radiator's weekly programme. The day is written through register `0x011E` and kept in the day's own register, within `0x0131` to `0x0134`. Experimental: read back, and the result is reported in `verified`. See [Writing an Atlantic Divali's programme and eco setback](climate.md#writing-an-atlantic-divalis-programme-and-eco-setback). |
 | `read_window_open` | *(ignored)* | Reads the heater's window sensor (register `0x010E`) and reports `window open` or `window closed` in the result `message`. |
+| `read_programme` | *(ignored)* | Experimental. Reads an Atlantic Divali's weekly programme, eco setback and comfort setpoint, and reports them as JSON in the result's `programme` field. It writes nothing. See [Reading an Atlantic Divali's programme](climate.md#reading-an-atlantic-divalis-programme). |
 | `read_setpoint_block` | *(ignored)* | Reads register `0x0130` (the comfort/eco/auto setpoint block). The payload is a `0x60` **read**; the device's clock register is `0x010F`, which the hub writes only for a heater with `sync_clock: true` (see [Setting the clock of a heater](climate.md#setting-the-clock-of-a-heater)). Provided for protocol exploration; the ACK payload is logged at DEBUG. |
 
 An unknown function, an out-of-range temperature, or a non-climate `device_id` is reported in the

@@ -53,8 +53,9 @@ class DeviceReadingCompanion : public DeviceBoundCompanion {
 /// @brief Sensor that shows one numeric reading of a device, with no state until the device has reported it.
 /// @ingroup hioc_platforms
 ///
-/// Used for the opt-in `energy:` key of a climate entry (the energy total, in kWh) and for the run timers of a towel
-/// dryer (`boost_duration:`, `drying_duration:` and `remaining_time:`, in minutes). Nothing read, a reading dropped
+/// Used for the opt-in `energy:` key of a climate entry (the energy total, in kWh), for the run timers of a towel
+/// dryer (`boost_duration:`, `drying_duration:` and `remaining_time:`, in minutes) and for the program's setpoints of
+/// a register heater (`comfort_setpoint:` and `derogated_setpoint:`, in °C). Nothing read, a reading dropped
 /// and a device that answers without a value all leave the sensor without a state (NaN), never at 0. It publishes the
 /// first update it sees and then only a changed value.
 ///

@@ -61,6 +61,17 @@ have, keep it. The pauses are measured on one product, the Atlantic
 [pilot-wire interface](devices/thermor-pilot-wire-interface.md) (reference 602 251); which others
 pause is not known.
 
+An SX1276 board can also read these frames with `radio_type: sx1276_software`, a driver that frames
+in software like the SX1262 and LR1121 drivers
+([ADR 0170](adr/0170-the-sx1276-has-a-second-driver-that-frames-in-software.md)). It is new. Try it
+when a device stays silent on your SX1276 and you cannot change the board. On a LilyGO T3 V1.6.1, a
+Sauter Pagosa water heater answered 221 of 240 requests with it, against 0 of 161 with
+`radio_type: sx1276`, and a pilot-wire interface sent its closing reply to 25 of 25 orders, against
+3 of 30 ([issue #310](https://github.com/laberning/home_io_control/issues/310)). It hears devices at
+the edge of range less often: on a Heltec V2 a device at -94 dBm answered 62 % of scan attempts,
+against 71 % with `radio_type: sx1276`. `radio_type: sx1276` stays the default choice for everything
+that works today.
+
 ### Heltec WiFi LoRa 32 V3
 
 The board is sold as V3, V3.2 and V3.4, and each works. Order the 863–870 MHz option.
@@ -254,7 +265,7 @@ Which pins the `home_io_control:` block needs depends on the radio chip, not on 
 
 | Radio | Required hub pins | Optional hub pins | Typical extra setting |
 | --- | --- | --- | --- |
-| SX1276 | `cs_pin`, `rst_pin`, `dio0_pin` | `dio4_pin` | `radio_type: sx1276`, `pa_pin: BOOST` |
+| SX1276 | `cs_pin`, `rst_pin`, `dio0_pin` | `dio4_pin` | `radio_type: sx1276` (or `sx1276_software`), `pa_pin: BOOST` |
 | SX1262 | `cs_pin`, `rst_pin`, `dio1_pin`, `busy_pin` | `fem_en_pin`, `vfem_pin`, `fem_pa_pin`, `fem` | `radio_type: sx1262`, `tcxo_voltage: 1_8V` |
 | LR1121 | `cs_pin`, `rst_pin`, `dio1_pin`, `busy_pin` | — | `radio_type: lr1121`, `tcxo_voltage: 3_0V` |
 

@@ -135,6 +135,39 @@ std::vector<uint8_t> second_open_of(uint8_t recipe, uint16_t offset) {
 
 }  // namespace
 
+TEST(DeviceReadings, HeatPumpHotWaterPresetsAreReadOnlyEntriesAndDoNotBelongToTheBoiler) {
+  const IoDevice pump = atlantic_appliance(1);
+  const IoDevice boiler = atlantic_appliance(2);
+  struct Preset {
+    DeviceReading reading;
+    uint16_t offset;
+    uint8_t raw;
+    float value;
+  };
+  for (const Preset &preset : {Preset{DeviceReading::HEAT_PUMP_HOT_WATER_COMFORT_TARGET, 0x0101, 0x37, 55.0F},
+                               Preset{DeviceReading::HEAT_PUMP_HOT_WATER_ECO_TARGET, 0x0102, 0x28, 40.0F}}) {
+    const DeviceReadingRow *row = find_device_reading(preset.reading);
+    ASSERT_NE(row, nullptr);
+    SCOPED_TRACE(row->name);
+    const auto &source = std::get<DataObjectSource>(row->source);
+    EXPECT_EQ(source.recipe, TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP);
+    EXPECT_EQ(source.offset, preset.offset);
+    EXPECT_EQ(source.codec, ValueCodec::MARKED_BYTE);
+    EXPECT_TRUE(transfer_recipe_allows_offset(TRANSFER_RECIPES[source.recipe], source.offset));
+    EXPECT_EQ(row->feature, DeviceFeature::HEAT_PUMP_HOT_WATER_PRESETS);
+    EXPECT_EQ(row->stale, ReadingStale::KEEP);
+    EXPECT_FALSE(row->write.has_value()) << "the heat pump's presets are read-only";
+    EXPECT_TRUE(device_can_have_reading(pump, *row));
+    EXPECT_FALSE(device_can_have_reading(boiler, *row));
+    EXPECT_EQ(decode_data_object_reading(source, std::vector<uint8_t>{0x80, preset.raw}), preset.value);
+    EXPECT_FALSE(decode_data_object_reading(source, std::vector<uint8_t>{0x81, 0xFF})) << "no value";
+  }
+  EXPECT_EQ(second_open_of(TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP, 0x0101),
+            (std::vector<uint8_t>{0x08, 0x0C, 0x00, 0x10, 0x02, 0x01, 0x01, 0x00, 0x00}));
+  EXPECT_EQ(second_open_of(TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP, 0x0102),
+            (std::vector<uint8_t>{0x08, 0x0C, 0x00, 0x10, 0x02, 0x01, 0x02, 0x00, 0x00}));
+}
+
 TEST(DeviceReadings, TheZoneAndHotWaterTemperaturesAreOneRowEachForTheHeatPumpAndTheBoiler) {
   const IoDevice pump = atlantic_appliance(1);
   const IoDevice boiler = atlantic_appliance(2);
@@ -339,6 +372,27 @@ TEST(DeviceReadings, ABoilersHotWaterSettingsReadTheirMarkedBytesAndAreWrittenAs
   EXPECT_TRUE(reads_back(DeviceReading::BOILER_HEATING_MODE, DeviceReading::BOILER_HEATING));
 }
 
+TEST(DeviceReadings, ABoilersOverrideTimeLeftIsReadInMinutes) {
+  const auto &left = std::get<DataObjectSource>(find_device_reading(DeviceReading::BOILER_OVERRIDE_TIME_LEFT)->source);
+  EXPECT_EQ(decode_data_object_reading(left, std::vector<uint8_t>{0x80, 0x00, 0x00, 0x00, 0x3C}), 60.0F);
+}
+
+TEST(DeviceReadings, ABoilersOverrideLengthIsTheOneTheHubKeeps) {
+  // The boiler answers a read of 0x011B with one byte and no value, so the row reads nothing of the boiler.
+  const DeviceReadingRow &length = *find_device_reading(DeviceReading::BOILER_OVERRIDE_DURATION);
+  EXPECT_TRUE(reading_polled_registers(length).empty());
+  IoDevice boiler{};
+  test::set_kind(boiler, DeviceType::HEAT_PUMP, 2);
+  EXPECT_EQ(reading_value(boiler, DeviceReading::BOILER_OVERRIDE_DURATION), std::nullopt) << "none set yet";
+  set_run_length_setting(boiler, DeviceReading::BOILER_OVERRIDE_DURATION, 3.0F);
+  EXPECT_EQ(reading_value(boiler, DeviceReading::BOILER_OVERRIDE_DURATION), 3.0F);
+  EXPECT_TRUE(reading_is_run_length_of_write(boiler, DeviceReading::BOILER_OVERRIDE_DURATION));
+  IoDevice heat_pump{};
+  test::set_kind(heat_pump, DeviceType::HEAT_PUMP, 1);
+  EXPECT_FALSE(reading_is_run_length_of_write(heat_pump, DeviceReading::BOILER_OVERRIDE_DURATION));
+  EXPECT_EQ(plan_value_write(IoDevice{}, length, 25.0F).refusal, ValueWriteRefusal::OUT_OF_RANGE);
+}
+
 TEST(DeviceReadings, AnAnyNonZeroSliceTheDataCutsOffIsNoValue) {
   // The any-non-zero form would decode the one byte that is there as a value; a cut-off slice is not read at all.
   constexpr DataObjectSource TWO_BYTE_FLAG{
@@ -493,7 +547,8 @@ TEST(DeviceReadings, EveryRegisterOfAReadingIsReadable) {
         std::holds_alternative<StatusMainParameterSource>(row.source) ||
         std::holds_alternative<StatusFunctionalParameterSource>(row.source) ||
         std::holds_alternative<StatusBatterySource>(row.source) || std::holds_alternative<EventSource>(row.source) ||
-        std::holds_alternative<LimitationSource>(row.source) || row.reading == DeviceReading::BATTERY_LOW) {
+        std::holds_alternative<LimitationSource>(row.source) || row.reading == DeviceReading::BATTERY_LOW ||
+        row.reading == DeviceReading::BOILER_OVERRIDE_DURATION) {
       EXPECT_TRUE(reading_polled_registers(row).empty()) << row.name;
       continue;
     }
@@ -525,7 +580,8 @@ TEST(DeviceReadings, ADeviceHoldsARegisterWhenAnyRowOfTheRegisterAppliesToIt) {
   EXPECT_FALSE(device_can_have_register(radiator, DeviceRegister::CENTRAL_HEATING_MODE));
   EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::CENTRAL_HEATING_MODE));
   EXPECT_FALSE(device_can_have_register(dryer, DeviceRegister::OPEN_WINDOW_DETECTION));
-  EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::DEROGATED_SETPOINT)) << "a row without a capability";
+  EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::DEROGATED_SETPOINT));
+  EXPECT_TRUE(device_can_have_register(dryer, DeviceRegister::TEMPERATURE_IN_FORCE)) << "a row without a capability";
   EXPECT_TRUE(device_can_have_register(radiator, DeviceRegister::PAIRED_DEVICES)) << "no reading is the register";
 }
 
@@ -608,18 +664,22 @@ TEST(DeviceReadings, TheAskedRowsAreInTheOrderOfTheRegisters) {
   // The asked registers go by the registers' enumeration so the wire order of an optional read does not depend on how
   // the YAML lists its entities. The other policies read in the order of the rows, which a row may choose freely;
   // the poll pins (HeaterPollPin) state that order register by register.
-  std::optional<unsigned> previous;
+  const DeviceReadingRow *previous_row = nullptr;
+  unsigned previous = 0;
   for (const DeviceReadingRow &row : device_readings()) {
     const auto *source = std::get_if<RegisterSource>(&row.source);
     if (source == nullptr || row.poll != ReadingPoll::WHEN_ASKED)
       continue;
-    // The rows of one register (a value and the slices that follow it) are neighbours with the same register: only a
-    // slice may repeat the register of the row before it.
-    if (source->part)
-      EXPECT_GE(static_cast<unsigned>(source->fn), previous.value_or(0)) << row.name;
+    // The rows of one register are neighbours: only a slice of the value, or the row of the same reading for another
+    // kind of heater, may repeat the register of the row before it.
+    const bool same_reading_of_another_kind =
+        previous_row != nullptr && row.reading == previous_row->reading && row.feature != previous_row->feature;
+    if (source->part || same_reading_of_another_kind)
+      EXPECT_GE(static_cast<unsigned>(source->fn), previous) << row.name;
     else
-      EXPECT_GT(static_cast<unsigned>(source->fn), previous.value_or(0)) << row.name;
+      EXPECT_GT(static_cast<unsigned>(source->fn), previous) << row.name;
     previous = static_cast<unsigned>(source->fn);
+    previous_row = &row;
   }
 }
 
@@ -636,8 +696,8 @@ TEST(DeviceReadings, TheHubKeepsEveryRegisterItReadsAndTheRowsThatReadThem) {
       kept.insert(source->fn);
     }
   }
-  EXPECT_EQ(kept.size(), 47u) << "registers the hub keeps";
-  EXPECT_EQ(rows, 58u) << "rows with a register source";
+  EXPECT_EQ(kept.size(), 52u) << "registers the hub keeps";
+  EXPECT_EQ(rows, 64u) << "rows with a register source";
   EXPECT_EQ(std::ranges::count_if(device_readings(),
                                   [](const DeviceReadingRow &row) {
                                     const auto *source = std::get_if<RegisterSource>(&row.source);
@@ -648,12 +708,27 @@ TEST(DeviceReadings, TheHubKeepsEveryRegisterItReadsAndTheRowsThatReadThem) {
 }
 
 TEST(DeviceReadings, ADerivedReadingPollsOnlyRegistersThatAreRowsOfTheirOwnWithItsPolicyAndCapability) {
+  std::vector<DeviceTypeInfo> kinds;
+  test::for_each_table_row([&kinds](const DeviceTypeInfo &info) { kinds.push_back(info); });
+  test::for_each_model_row([&kinds](const DeviceTypeInfo &info) { kinds.push_back(info); });
   for (const DeviceReadingRow &row : device_readings()) {
     if (!std::holds_alternative<DerivedSource>(row.source))
       continue;
     for (const DeviceRegister fn : reading_polled_registers(row)) {
       const DeviceReadingRow *own = find_register_reading(fn);
       ASSERT_NE(own, nullptr) << row.name << " needs " << device_register_name(fn) << " as a row";
+      if (row.feature.has_value() && own->poll == ReadingPoll::EVERY_POLL && !own->feature.has_value()) {
+        // A row the heater's profile reads at every poll (the setpoint behind comfort_setpoint) needs no policy or
+        // capability of the reading's own: every kind with the reading's capability must have a profile that reads it.
+        for (const DeviceTypeInfo &kind : kinds) {
+          if (!has_feature(kind.features, *row.feature))
+            continue;
+          const HeatingProfile *profile = find_heating_profile(kind.type, kind.subtype, kind.model);
+          ASSERT_NE(profile, nullptr) << row.name << " on " << kind.name;
+          EXPECT_TRUE(heating_profile_reads(*profile, own->reading)) << row.name << " on " << kind.name;
+        }
+        continue;
+      }
       EXPECT_EQ(own->poll, row.poll) << row.name;
       EXPECT_EQ(own->feature, row.feature) << row.name;
     }
@@ -832,7 +907,8 @@ TEST(DeviceReadings, AReadingsValueKindFollowsItsCodecOrNames) {
   EXPECT_EQ(kind(DeviceReading::REMAINING_TIME), ReadingValueKind::NUMBER);
   EXPECT_EQ(kind(DeviceReading::HOT_WATER_TEMPERATURE), ReadingValueKind::NUMBER);
   EXPECT_EQ(kind(DeviceReading::HOT_WATER_MODE), ReadingValueKind::NAMED);
-  EXPECT_EQ(kind(DeviceReading::HOT_WATER_HEAT_PUMP), ReadingValueKind::FLAG) << "a part read as a flag";
+  EXPECT_EQ(kind(DeviceReading::HOT_WATER_HEAT_PUMP_BYTES), ReadingValueKind::FLAG) << "a part read as a flag";
+  EXPECT_EQ(kind(DeviceReading::HOT_WATER_HEAT_PUMP), ReadingValueKind::FLAG) << "a flag derived from parts";
   EXPECT_EQ(kind(DeviceReading::HOT_WATER_BOOST), ReadingValueKind::FLAG) << "a field of a status parameter";
   EXPECT_EQ(kind(DeviceReading::HOT_WATER_CAPABILITIES), ReadingValueKind::NUMBER) << "the whole word";
   EXPECT_EQ(kind(DeviceReading::RAIN), ReadingValueKind::FLAG) << "the answer to a limitation read";
@@ -1159,6 +1235,18 @@ TEST(DeviceReadings, TheTimeLeftOfARunIsDueOnlyWhileThatRunIsOn) {
   const IoDevice unread;
   EXPECT_FALSE(heating_register_due(DeviceRegister::BOOST_REMAINING, unread)) << "an unread state is no run";
   EXPECT_FALSE(heating_register_due(DeviceRegister::DRYING_REMAINING, unread));
+
+  IoDevice radiator;
+  test::set_kind(radiator, DeviceType::ELECTRICAL_HEATER, 1);
+  EXPECT_FALSE(heating_register_due(DeviceRegister::DEROGATED_SETPOINT, radiator))
+      << "an unread mode is not the programme";
+  test::store_reading(radiator, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::MANUAL));
+  EXPECT_FALSE(heating_register_due(DeviceRegister::DEROGATED_SETPOINT, radiator));
+  test::store_reading(radiator, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::PROG));
+  EXPECT_TRUE(heating_register_due(DeviceRegister::DEROGATED_SETPOINT, radiator));
+
+  test::store_reading(radiator, DeviceReading::SETPOINT, 20.5F);
+  EXPECT_EQ(reading_value(radiator, DeviceReading::COMFORT_SETPOINT), std::optional<float>{20.5F});
 }
 
 TEST(DeviceReadings, ARegisterWithoutAConditionIsAlwaysDue) {
@@ -1261,8 +1349,10 @@ TEST(DeviceReadings, ARegisterThatIsReadByPartsIsAskedClearedAndMarkedAbsentAsAW
   EXPECT_TRUE(register_reading_wanted(dev, DeviceRegister::DHW_HEATING));
   mark_register_reading_absent(dev, DeviceRegister::DHW_HEATING);
   EXPECT_FALSE(register_reading_wanted(dev, DeviceRegister::DHW_HEATING));
-  EXPECT_TRUE(dev.reading_values.absent(reading_slot(DeviceReading::HOT_WATER_HEAT_PUMP)));
-  EXPECT_TRUE(dev.reading_values.absent(reading_slot(DeviceReading::HOT_WATER_HEATING)));
+  // The register's own readings are its bytes; whether it heats and whether its heat pump runs are worked out from
+  // them.
+  EXPECT_TRUE(dev.reading_values.absent(reading_slot(DeviceReading::HOT_WATER_HEAT_PUMP_BYTES)));
+  EXPECT_TRUE(dev.reading_values.absent(reading_slot(DeviceReading::HOT_WATER_HEATING_FIRST_BYTE)));
 }
 
 TEST(DeviceReadings, EveryStatusSetpointIsRoundedToTenthsOfADegree) {

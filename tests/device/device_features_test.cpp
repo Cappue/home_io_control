@@ -82,8 +82,8 @@ const std::vector<ExpectedRow> EXPECTED_ROWS = {
     {DeviceType::EXTERIOR_HEATING, 58, MPO},
     {DeviceType::HEAT_PUMP, 0, DeviceFeatures{}},
     {DeviceType::HEAT_PUMP, 1,
-     feature::HEAT_PUMP_ENERGY | feature::HEAT_PUMP_OUTDOOR_TEMPERATURE | feature::HEAT_PUMP_SECOND_ZONE |
-         feature::ATLANTIC_TEMPERATURES | feature::NO_STATUS_READ},
+     feature::HEAT_PUMP_ENERGY | feature::HEAT_PUMP_OUTDOOR_TEMPERATURE | feature::HEAT_PUMP_HOT_WATER_PRESETS |
+         feature::HEAT_PUMP_SECOND_ZONE | feature::ATLANTIC_TEMPERATURES | feature::NO_STATUS_READ},
     {DeviceType::HEAT_PUMP, 2,
      feature::ATLANTIC_TEMPERATURES | feature::BOILER_TEMPERATURES | feature::BOILER_ENERGY | feature::NO_STATUS_READ},
     {DeviceType::INTRUSION_ALARM, 0, DeviceFeatures{}},
@@ -101,7 +101,8 @@ const std::vector<ExpectedRow> EXPECTED_ROWS = {
          feature::HOT_WATER_OPERATING_MODE_WORD | feature::HOT_WATER_HOURS_AND_AIR |
          feature::HOT_WATER_EVAPORATOR_PROBE | feature::HOT_WATER_READABLE_CLOCK | feature::HOT_WATER_HEATING_PROGRAM},
     {DeviceType::ELECTRICAL_HEATER, 0, feature::REPORTS_HEATING_LEVEL},
-    {DeviceType::ELECTRICAL_HEATER, 1, WIN | feature::OCCUPANCY | feature::ENERGY_METER | feature::HEATER_CLOCK},
+    {DeviceType::ELECTRICAL_HEATER, 1,
+     WIN | feature::OCCUPANCY | feature::ENERGY_METER | feature::HEATER_CLOCK | feature::PROGRAMME_SETPOINTS},
     {DeviceType::HEAT_RECOVERY_VENTILATION, 0, DeviceFeatures{}},
     {DeviceType::CENTRAL_HOUSE_CONTROL, 0, DeviceFeatures{}},
     {DeviceType::TEST_AND_EVALUATION, 0, DeviceFeatures{}},

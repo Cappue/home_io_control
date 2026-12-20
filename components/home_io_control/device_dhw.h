@@ -94,6 +94,12 @@ static constexpr float DHW_ABSENCE_TARGET_C = 7.0F;
 /// clock (device_heater_clock.h). An electric storage water heater reads it back empty and is written blind (ADR 0162);
 /// a heat-pump water heater answers a read with a weekday byte of 0xFF (ADR 0164).
 static constexpr uint8_t DHW_CLOCK_REGISTER = 0x0F;
+/// @brief Low byte of the register (family 0x00) that holds the name an electric water heater reports, ASCII padded
+/// with spaces: `MALICIO ` on a Thermor Malicio (corpus `thermor_malicio_exchange_register_read`), `GUELMA  ` on a
+/// Sauter Guelma (corpus `sauter_guelma_exchange_register_read`). Read once after the hub starts for the `model_name:`
+/// text sensor (HeaterController::read_model_name_()); no DeviceRegister decodes it.
+/// \todo Experimental: seen on two heaters.
+static constexpr uint8_t DHW_MODEL_NAME_REGISTER = 0x40;
 /// @brief Low byte of the register (family 0x00) that holds the start of a dated absence, in the eight bytes of a
 /// heater clock (device_heater_clock.h): second, minute, hour, day, weekday (Monday = 0), month, year (two bytes, low
 /// byte first), in the local time of the house. A Thermor Malicio keeps the minutes but answers a read with minute 0.
@@ -127,6 +133,11 @@ static_assert(
         static_cast<float>(DHW_CALYPSO_SPLIT_TARGET_KNOTS[std::size(DHW_CALYPSO_SPLIT_TARGET_KNOTS) - 1].natural) ==
             DHW_CALYPSO_SPLIT_TARGET_MAX_C,
     "the range is the first and the last step");
+/// @brief The target an Atlantic Calypso Split V2 heats to in automatic mode: fixed at 55 C and not adjustable, as the
+/// heater's user manual states (quoted in issue #308). Two automatic cycles stopped at about 55 C on the main probe
+/// (issue #308). The main parameter does not carry it: in automatic mode it repeats the last manual step, and holds
+/// `CAE6` from the moment anti-legionella is switched on until the next mode change.
+static constexpr float DHW_CALYPSO_SPLIT_AUTOMATIC_TARGET_C = 55.0F;
 
 // === Operating mode (functional parameters 15 and 16) ===
 

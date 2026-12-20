@@ -28,8 +28,11 @@ from esphome.const import (
     CONF_DEVICE_ID,
     CONF_ID,
     CONF_NAME,
+    CONF_MODE,
     CONF_PLATFORM,
+    CONF_PULLUP,
     CONF_RX_BUFFER_SIZE,
+    CONF_RX_PIN,
     CONF_UART_ID,
     DEVICE_CLASS_AWNING,
     DEVICE_CLASS_BLIND,
@@ -98,8 +101,11 @@ PA_PIN_OPTIONS = {
     "RFO": 0x00,
 }
 
+# `sx1276` and `sx1276_software` are the same chip with two drivers (ADR 0170): `sx1276` lets the chip's own
+# io-homecontrol mode frame the characters, `sx1276_software` frames them in software.
 RADIO_TYPE_OPTIONS = {
     "sx1276": "sx1276",
+    "sx1276_software": "sx1276_software",
     "sx1262": "sx1262",
     "lr1121": "lr1121",
     "bridle": "bridle",
@@ -108,7 +114,7 @@ RADIO_TYPE_OPTIONS = {
 # Radio types whose chip sits on the SPI bus, so the hub registers as an SPI device for them and
 # needs its chip-select pin. A radio reached some other way (`bridle`: a co-processor behind a
 # UART) is left out of this set.
-SPI_RADIO_TYPES = frozenset({"sx1276", "sx1262", "lr1121"})
+SPI_RADIO_TYPES = frozenset({"sx1276", "sx1276_software", "sx1262", "lr1121"})
 
 # `bridle_band` values: the PHY profile asked of a Bridle co-processor.
 BRIDLE_BANDS = ("io_2g4", "io_868")
@@ -279,7 +285,8 @@ def final_validate_bridle_uart(config):
     """Check the UART a Bridle co-processor is wired to, which only the whole config can show:
     a rate the co-processor can be built for (1 Mbaud unless it is built for a lower one), at least
     BRIDLE_802154_MIN_BAUD_RATE for the 2.4 GHz band, and a receive buffer that holds the frames of a
-    burst between two loop() passes."""
+    burst between two loop() passes. A `rx_pin` without a pull-up only gets a warning: an external pull-up
+    resistor is invisible to the config."""
     if config[CONF_RADIO_TYPE] != "bridle":
         return config
     full_config = fv.full_config.get()
@@ -304,6 +311,15 @@ def final_validate_bridle_uart(config):
         _LOGGER.warning(
             "uart at %d baud: the Bridle co-processor must be built for that speed, or it answers nothing",
             baud,
+        )
+    rx_pin = uart_config.get(CONF_RX_PIN)
+    if rx_pin is not None and not rx_pin.get(CONF_MODE, {}).get(CONF_PULLUP, False):
+        _LOGGER.warning(
+            "uart rx_pin without a pull-up: the co-processor's TX pin floats while it resets or boots, and a "
+            "floating line reads as noise bytes (Bridle specification section 2.1). Set the pin as "
+            "`rx_pin: {number: %s, mode: {input: true, pullup: true}}`. A pull-up that an earlier build set "
+            "survives an OTA update, so power-cycle the board after the change",
+            rx_pin.get("number"),
         )
     if uart_config.get(CONF_RX_BUFFER_SIZE, 0) < BRIDLE_MIN_RX_BUFFER:
         _LOGGER.warning(

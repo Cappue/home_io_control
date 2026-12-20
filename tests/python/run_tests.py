@@ -335,6 +335,15 @@ def radio_transport_keys_follow_the_radio_type():
     assert v.validate_radio_transport(with_cs) is with_cs
     expect_invalid(v.validate_radio_transport, {"radio_type": "sx1262", "cs_pin": 8}, "radio_type: sx1262 needs rst_pin")
     expect_invalid(v.validate_radio_transport, {"radio_type": "lr1121"}, "radio_type: lr1121 is an SPI radio")
+    # The two SX1276 drivers (ADR 0170) take the same pins and are checked alike.
+    for radio in ("sx1276", "sx1276_software"):
+        expect_invalid(v.validate_radio_transport, {"radio_type": radio}, f"radio_type: {radio} is an SPI radio")
+        expect_invalid(v.validate_radio_transport, {"radio_type": radio, "cs_pin": 18}, f"radio_type: {radio} needs rst_pin")
+        expect_invalid(
+            v.validate_radio_transport, {"radio_type": radio, "cs_pin": 18, "uart_id": "u"}, "only applies to radio_type: bridle"
+        )
+        full = {"radio_type": radio, "cs_pin": 18, "rst_pin": 14}
+        assert v.validate_radio_transport(full) is full
     expect_invalid(
         v.validate_radio_transport, {"radio_type": "sx1276", "cs_pin": 18, "uart_id": "u"}, "only applies to radio_type: bridle"
     )
@@ -361,6 +370,10 @@ def tx_power_is_per_radio():
     from esphome.components.home_io_control import hub_validators as v
 
     assert v.validate_tx_power({"radio_type": "sx1276"})["tx_power"] == 17, "the SPI default"
+    assert v.validate_tx_power({"radio_type": "sx1276_software"})["tx_power"] == 17, "the same default and range"
+    expect_invalid(
+        v.validate_tx_power, {"radio_type": "sx1276_software", "tx_power": 23}, "outside 0..22 for radio_type: sx1276_software"
+    )
     assert v.validate_tx_power({"radio_type": "sx1262", "tx_power": 3})["tx_power"] == 3
     expect_invalid(v.validate_tx_power, {"radio_type": "sx1262", "tx_power": -5}, "outside 0..22 for radio_type: sx1262")
     unset = v.validate_tx_power({"radio_type": "bridle"})
@@ -409,7 +422,7 @@ def a_tuning_key_names_the_radio_and_band_it_applies_to():
     from esphome.components.home_io_control import tuning as t
     from esphome.core import ID
 
-    spi = ("sx1276", "sx1262", "lr1121")
+    spi = ("sx1276", "sx1276_software", "sx1262", "lr1121")
     assert set(t._APPLIES_TO) <= set(t.UI_NAMES) | set(t._LEGACY_PREAMBLE_KEYS), "a row names a tuning key"
     assert set(t._APPLIES_TO) <= set(t._NUMBER_PARAMS) | set(t._SELECT_OPTIONS) | set(t._LEGACY_PREAMBLE_KEYS)
 
@@ -445,6 +458,10 @@ def a_tuning_key_names_the_radio_and_band_it_applies_to():
         assert all(t.key_applies(key, p) for p in t._EVERY_PROFILE), key
 
     assert t.radio_profile({"radio_type": "sx1262"}) == "sx1262"
+    assert t.radio_profile({"radio_type": "sx1276_software"}) == t.PROFILE_SX1276_SOFTWARE
+    # The two SX1276 drivers read the same options (ADR 0170): no key applies to one and not to the other.
+    assert [k for k in t._APPLIES_TO if t.key_applies(k, t.PROFILE_SX1276) != t.key_applies(k, t.PROFILE_SX1276_SOFTWARE)] == []
+    assert set(t._PROFILE_NAMES) == set(t._EVERY_PROFILE), "every profile has a name for the messages"
     assert t.radio_profile({"radio_type": "bridle"}) == t.PROFILE_BRIDLE_2G4, "the band defaults to 2.4 GHz"
     assert t.radio_profile({"radio_type": "bridle", "bridle_band": "io_868"}) == t.PROFILE_BRIDLE_868
 
@@ -796,6 +813,49 @@ def oneway_drives_warns_when_a_typed_identity_drives_a_device_of_another_type():
     assert warnings_for("roller_shutter", "typed", None) == []
     assert warnings_for("roller_shutter", "typed", "unknown") == []
     assert warnings_for("unknown", "typed", "horizontal_awning") == []
+
+
+@case()
+def bridle_uart_without_an_rx_pull_up_logs_one_warning_and_a_pull_up_logs_none():
+    """A Bridle `uart:` whose `rx_pin` sets no pull-up logs one warning that names the rule and the fix (the line floats
+    while the co-processor resets, spec section 2.1); a pull-up, and a uart with no `rx_pin` to judge, log none. The
+    config is never rejected for it: an external pull-up resistor is the user's case for ignoring the warning."""
+    from esphome import final_validate as fv
+    from esphome.components.home_io_control import hub_validators as hv
+
+    class FullConfig:
+        """The two lookups final_validate_bridle_uart() makes: where a UART id lives, and what is configured there."""
+
+        def __init__(self, uart):
+            self.uart = uart
+
+        def get_path_for_id(self, _id):
+            return ["uart", 0, "id"]
+
+        def get_config_for_path(self, _path):
+            return self.uart
+
+    def warnings_for(rx_pin):
+        uart = {"baud_rate": 1000000, "rx_buffer_size": 1024}
+        if rx_pin is not None:
+            uart["rx_pin"] = rx_pin
+        config = {hv.CONF_RADIO_TYPE: "bridle", hv.CONF_UART_ID: "bridle_uart"}
+        token = fv.full_config.set(FullConfig(uart))
+        try:
+            with logged_messages(hv._LOGGER) as messages:
+                assert hv.final_validate_bridle_uart(config) is config
+        finally:
+            fv.full_config.reset(token)
+        return [m for m in messages if "pull-up" in m]
+
+    plain = {"number": 20, "mode": {"input": True, "output": False, "pullup": False}}
+    pulled = {"number": 20, "mode": {"input": True, "output": False, "pullup": True}}
+    messages = warnings_for(plain)
+    assert len(messages) == 1, messages
+    assert "Bridle specification section 2.1" in messages[0] and "pullup: true" in messages[0], messages
+    assert warnings_for({"number": 20}) != [], "a pin with no mode says nothing about a pull-up"
+    assert warnings_for(pulled) == []
+    assert warnings_for(None) == []
 
 
 @case()
@@ -1653,7 +1713,7 @@ def the_water_heaters_reading_keys_need_a_water_heater_and_are_not_a_heaters():
             pc.validate_optional_keys({**shutter, key: {}}, platform=pc.WATER_HEATER_PLATFORM)
         except cv.Invalid as err:
             # Each key names the kinds that carry its reading's capability: any domestic hot water heater for
-            # `energy:`, only those that report their heat pump for `heat_pump_running:`.
+            # `energy:`, those with the Calypso's registers for `heat_pump_running:`.
             assert str(err).startswith(f"{key} needs io_device_type: domestic_hot_water, io_subtype: 0 and "), str(err)
         else:
             raise AssertionError(f"accepted {key} on a roller shutter")
@@ -1715,7 +1775,8 @@ def the_calypso_models_take_their_own_probe_and_hours_keys_and_the_heat_pump_fla
     """`heat_pump_hours:`, `electric_backup_hours:` and `air_temperature:` pass on the normal Calypso entry and on
     `io_model: calypso_split`; `evaporator_temperature:` passes on the normal entry only and `top_temperature:` on the
     split only, each refused elsewhere with the kind to declare; the Explorer V4 and the electric storage heater take
-    none of the five; `heating:` passes on every heater with the Calypso's register map and not on the electric
+    none of the five; `tank_size:` passes on every heat-pump heater and `anti_legionella:` on the electric storage
+    heater too; `heating:` passes on every heater with the Calypso's register map and not on the electric
     storage heater; `heat_pump_running:` and `heating_source:` are refused on the split and still pass on the
     Calypso and the Explorer V4."""
     import esphome.config_validation as cv
@@ -1733,6 +1794,8 @@ def the_calypso_models_take_their_own_probe_and_hours_keys_and_the_heat_pump_fla
         "electric_backup_hours": (calypso, split),
         "evaporator_temperature": (calypso,),
         "top_temperature": (split,),
+        "tank_size": (calypso, split, explorer),
+        "anti_legionella": (calypso, split, explorer, electric),
     }
     refused = {
         # the kinds to refuse, and the declaration the message names
@@ -1742,6 +1805,8 @@ def the_calypso_models_take_their_own_probe_and_hours_keys_and_the_heat_pump_fla
         "electric_backup_hours": ((explorer, electric), "io_model: calypso_split"),
         "evaporator_temperature": ((split, explorer, electric), "no io_model"),
         "top_temperature": ((calypso, explorer, electric), "io_model: calypso_split"),
+        "tank_size": ((electric,), "io_model: explorer_v4"),
+        "anti_legionella": ((), ""),  # accepted on every kind: nothing to refuse
     }
     assert set(accepted) == set(refused)
     for key, kinds in accepted.items():
@@ -2007,6 +2072,8 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "heating_energy",
         "hot_water_energy",
         "outdoor_temperature",
+        "hot_water_comfort_target",
+        "hot_water_eco_target",
         "heating_power",
         "showers_available",
         "showers_target",
@@ -2032,17 +2099,30 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "heat_pump_hours",
         "electric_backup_hours",
         "override",
+        "hot_water_volume",
+        "fault_code",
+        "second_temperature",
+        "anti_legionella",
+        "tank_size",
+        "override_time_left",
+        "comfort_setpoint",
+        "derogated_setpoint",
     }
     # A key belongs to one platform: the heater's `energy:` and the water heater's are two rows of two platforms. Two
     # rows of one platform share a key as the rows of one reading for two models (a water heater's energy, read under
     # the Calypso's register map and the Guelma's) or as two readings of kinds apart (`occupancy:`, a radiator's
-    # presence and a towel dryer's own sensor). They build the same entity, and no kind has the capabilities of two of
-    # them, so the declared kind binds the key to one row (platform_common._reading_of_key()).
+    # presence and a towel dryer's own sensor, or the hot-water targets of an Atlantic heat pump and boiler). They build
+    # the same entity under the key, and no kind has the capabilities of two of them, so the declared kind binds the
+    # key to one row (platform_common._reading_of_key()). A row may also offer the entity that writes the reading, under
+    # its own "setting_key" (the boiler's number beside its sensor), so the setting fields are not compared.
     by_platform_key = {}
     for name, entry in keyed.items():
         by_platform_key.setdefault((entry["platform"], entry["key"]), []).append(entry)
     for platform_key, entries in by_platform_key.items():
-        entity = [{k: e[k] for k in e if k not in ("feature", "registers", "reading")} for e in entries]
+        entity = [
+            {k: e[k] for k in e if k not in ("feature", "registers", "reading") and not k.startswith("setting_")}
+            for e in entries
+        ]
         assert all(e == entity[0] for e in entity), platform_key
         assert len({e["feature"] for e in entries}) == len(entries), platform_key
         for kind, features in v.DEVICE_FEATURES.items():
@@ -2052,7 +2132,10 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
     for name, entry in v.DEVICE_READINGS.items():
         assert entry["feature"] in v.FEATURES or entry["feature"] is None, name
         assert entry["platform"] in ("climate", "water_heater", "sensor", "cover"), name
-        assert (entry["platform"] == "sensor") == (entry["source"] == "data_object"), name
+        # The `sensor:` platform's readings are data objects, and the length of a boiler's override, which the hub keeps
+        # and reads from nowhere (ADR 0173).
+        kept_length = entry["source"] == "derived" and entry.get("setting_kept", False) and not entry["registers"]
+        assert (entry["platform"] == "sensor") == (entry["source"] == "data_object" or kept_length), name
         # The water heater's capability, or one only water heater kinds carry (a member of a capability group built on
         # it, such as HOT_WATER_TARGET_20_62), so a model's own member needs no edit here.
         assert (entry["platform"] == "water_heater") == (entry["feature"] in water_heater_features), name
@@ -2073,7 +2156,7 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         # A data object, an event, a limitation and a status reply are read without a register of the poll, and
         # a cover's derived flag needs none.
         assert bool(entry["registers"]) == (
-            entry["source"] in ("register", "derived") and entry["platform"] != "cover"
+            entry["source"] in ("register", "derived") and entry["platform"] != "cover" and not kept_length
         ), name
         if entry["source"] == "data_object":
             assert entry["update_interval_ms"] >= v.MIN_DEVICE_READING_INTERVAL_MS, name
@@ -2100,17 +2183,19 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "comfort_target_setting",
         "eco_target_setting",
         "heating_mode",
-        "hot_water_comfort_target",
-        "hot_water_eco_target",
+        "hot_water_comfort_target_setting",
+        "hot_water_eco_target_setting",
         "hot_water_mode",
         "override_target",
         # A heat-pump water heater's (ADR 0168).
         "operating_range",
+        "override_duration",
     }
     for name, entry in settings.items():
         assert entry["platform"] in ("climate", "sensor", "water_heater") and entry["feature"] in v.FEATURES, name
         # A setting of a data object is read on a schedule, and the entity that shows it is read at its interval.
-        assert (entry["source"] == "data_object") == (entry["platform"] == "sensor"), name
+        kept_length = entry["source"] == "derived" and entry.get("setting_kept", False)
+        assert (entry["source"] == "data_object" or kept_length) == (entry["platform"] == "sensor"), name
         assert entry["setting_entity"] in ("number", "select", "switch"), name
         if entry["key"] is None:
             # A reading only its own entity shows: no sensor key beside it, and nothing else builds for it.
@@ -2147,6 +2232,11 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "heating_power",
         "showers_available",
         "showers_target",
+        "hot_water_volume",
+        "fault_code",
+        "second_temperature",
+        "anti_legionella",
+        "tank_size",
         # The select that writes a heat-pump water heater's range (ADR 0168), a setting key with no sensor beside it.
         "operating_range",
     }
@@ -2155,6 +2245,8 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "heating_energy",
         "hot_water_energy",
         "outdoor_temperature",
+        "hot_water_comfort_target",
+        "hot_water_eco_target",
         "zone_temperature",
         "heating_target",
         "zone_2_temperature",
@@ -2171,14 +2263,16 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "hot_water_boost",
         "heating",
         "override",
+        "override_time_left",
         # The entities that write the boiler's settings, beside the sensors that show them.
         "comfort_target_setting",
         "eco_target_setting",
         "heating_mode",
-        "hot_water_comfort_target",
-        "hot_water_eco_target",
+        "hot_water_comfort_target_setting",
+        "hot_water_eco_target_setting",
         "hot_water_mode",
         "override_target",
+        "override_duration",
     }
     # The companions are the window sensor and the detection switch, named and IDed from the mirror.
     companions = {
@@ -2190,7 +2284,7 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         "WINDOW_OPEN": ("Window", "window_sensor"),
         "OPEN_WINDOW_DETECTION": ("Open Window Detection", "window_detection_switch"),
     }
-    assert companions["OPEN_WINDOW_DETECTION"]["disabled_by_default"] is True
+    assert not companions["OPEN_WINDOW_DETECTION"].get("disabled_by_default")
     assert companions["WINDOW_OPEN"]["device_class"] == "window"
     try:
         pc._reading_entity_schema({"key": "x", "entity": None})
@@ -2198,6 +2292,35 @@ def every_reading_with_a_key_builds_its_entity_and_names_what_to_declare():
         pass
     else:
         raise AssertionError("a reading with a key and no entity kind must not build a schema")
+
+
+@case()
+def a_setting_key_never_equals_a_reading_key_of_its_platform():
+    """The key of a number or select that writes a reading is never the key of a sensor of the same platform: the
+    schema holds one entity schema per key, so a shared word would build both entities. The hot-water targets show
+    that on both Atlantic kinds: the plain keys are the read-only sensors, the `_setting` keys the boiler's numbers."""
+    from esphome.components.home_io_control import hub_validators as v
+    from esphome.components.home_io_control import platform_common as pc
+
+    for platform in {entry["platform"] for entry in v.DEVICE_READINGS.values()}:
+        reading_keys = {entry["key"] for _, entry in pc._reading_keys(platform)}
+        setting_keys = {entry["setting_key"] for _, entry in pc._reading_setting_keys(platform)}
+        assert not reading_keys & setting_keys, (platform, reading_keys & setting_keys)
+    # The plain key is the sensor of the declared kind's own reading, never a number.
+    for preset in ("comfort", "eco"):
+        for subtype, kind in ((1, "HEAT_PUMP"), (2, "BOILER")):
+            config = {"io_device_type": v.DEVICE_TYPE_OPTIONS["heat_pump"], "io_subtype": subtype}
+            reading, entry = pc._reading_of_key(config, pc.SENSOR_PLATFORM, f"hot_water_{preset}_target")
+            assert reading == f"{kind}_HOT_WATER_{preset.upper()}_TARGET", (preset, subtype, reading)
+            assert entry["entity"] == "sensor", (preset, subtype)
+    boiler_numbers = {
+        entry["setting_key"]: entry["setting_entity"]
+        for entry in v.DEVICE_READINGS.values()
+        if entry["feature"] == "BOILER_TEMPERATURES" and "setting_key" in entry
+    }
+    assert boiler_numbers["hot_water_comfort_target_setting"] == "number"
+    assert boiler_numbers["hot_water_eco_target_setting"] == "number"
+    assert "hot_water_comfort_target" not in boiler_numbers and "hot_water_eco_target" not in boiler_numbers
 
 
 @case()
@@ -2214,7 +2337,7 @@ def the_sensor_platform_never_offers_a_heater_companion_or_status_reading():
     data_object_keys = {
         key
         for entry in v.DEVICE_READINGS.values()
-        if entry["source"] == "data_object"
+        if entry["platform"] == "sensor"
         for key in (entry["key"], entry.get("setting_key"))
         if key is not None
     }
@@ -2360,6 +2483,8 @@ def the_water_heater_offers_its_companion_keys_with_their_home_assistant_metadat
             "device_class": "temperature",
             "state_class": "measurement",
         },
+        "tank_size": {"unit_of_measurement": "L", "accuracy_decimals": 0, "entity_category": "diagnostic"},
+        "anti_legionella": {"accuracy_decimals": 0, "entity_category": "diagnostic"},
         "heat_pump_hours": {
             "unit_of_measurement": "h",
             "accuracy_decimals": 0,
@@ -3010,7 +3135,7 @@ def device_features_fall_back_like_the_cpp_lookup():
         assert v.device_features(t[binary_kind]) == frozenset(), binary_kind
         assert "EXTENDED_POSITION_FRAME" not in v.device_features(t[binary_kind], 1), binary_kind
     assert v.device_features(t["light"], 1) == {"LEVELS"}
-    assert v.device_features(t["electrical_heater"], 1) == {"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK"}
+    assert v.device_features(t["electrical_heater"], 1) == {"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK", "PROGRAMME_SETPOINTS"}
     assert v.device_features(t["electrical_heater"], 0) == {"REPORTS_HEATING_LEVEL"}
     assert v.device_features(0x14) == frozenset(), "a raw type with no name has no capabilities"
     assert v.device_features(0x14, 58) == {"MAIN_PARAMETER_ONLY"}
@@ -3065,11 +3190,11 @@ def a_model_row_is_offered_only_by_its_kind_and_replaces_its_word():
     assert v.device_features(t["domestic_hot_water"], 0, split) == {
         "WATER_HEATER", "HOT_WATER_TARGET_STATUS_STEPS", "HOT_WATER_BOOST_FP16", "HOT_WATER_AWAY_FP16",
         "HOT_WATER_REGISTERS_CALYPSO", "HOT_WATER_HOURS_AND_AIR", "HOT_WATER_TOP_PROBE", "HOT_WATER_OPERATING_MODE_WORD",
-        "HOT_WATER_READABLE_CLOCK", "HOT_WATER_HEATING_PROGRAM"}
+        "HOT_WATER_READABLE_CLOCK", "HOT_WATER_HEATING_PROGRAM", "HOT_WATER_HEAT_PUMP_FIRST_BYTE"}
     assert v.device_models(t["roller_shutter"]) == []
     assert v.device_models(0x14, 1) == [], "a raw type with no name has no models"
     assert "WINDOW_COMPANIONS" not in v.device_features(t["electrical_heater"], 1, towel)
-    assert v.device_features(t["electrical_heater"], 1) == {"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK"}, "no model: the radiator"
+    assert v.device_features(t["electrical_heater"], 1) == {"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK", "PROGRAMME_SETPOINTS"}, "no model: the radiator"
     assert v.device_features(t["roller_shutter"], 0, towel) == v.device_features(t["roller_shutter"])
     assert not v.kind_is_experimental(t["electrical_heater"], 1)
     assert p.config_model({"io_model": "towel_dryer"}) == towel
@@ -3709,8 +3834,8 @@ def the_kinds_a_message_names_are_derived_from_the_capability_table():
         "evaporator_temperature needs io_device_type: domestic_hot_water, io_subtype: 0 and no io_model"
     )
     assert sentence("water_heater", "heat_pump_running") == (
-        "heat_pump_running needs io_device_type: domestic_hot_water, io_subtype: 0 and either no io_model or "
-        "io_model: explorer_v4"
+        "heat_pump_running needs io_device_type: domestic_hot_water, io_subtype: 0 and either no io_model, "
+        "io_model: explorer_v4 or io_model: calypso_split"
     )
     assert sentence("water_heater", "energy") == (
         "energy needs io_device_type: domestic_hot_water, io_subtype: 0 and either no io_model, io_model: explorer_v4, "
@@ -4333,6 +4458,141 @@ def the_time_source_and_the_clock_opt_in_generate_their_calls_only_where_declare
         main_cpp = generated_main_cpp(config, workdir)
     assert "set_time_source" not in main_cpp and "set_sync_clock" not in main_cpp, "no time source, no calls"
     assert "set_show_clock_difference" not in main_cpp, "no time source, no clock difference"
+
+
+@case(
+    "climate._validate_sub_node_id",
+    "final_validation.final_validate_sub_node_ids",
+)
+def push_sub_node_validates_kinds_and_address_collisions():
+    """`sub_node_id` requires a register heater and cannot collide with `node_id`, `io_device_id` or another
+    `sub_node_id`; legacy `atlantic_controls` and `comfort_temperature` keys are absent from `climate`."""
+    from esphome import final_validate as fv
+    from esphome.components.home_io_control import climate as c
+    from esphome.components.home_io_control import final_validation as fval
+    from esphome.components.home_io_control import hub_names as n
+    from esphome.components.home_io_control import hub_validators as v
+
+    assert not hasattr(n, "CONF_ATLANTIC_CONTROLS")
+    assert not hasattr(n, "CONF_COMFORT_TEMPERATURE")
+
+    heater = v.DEVICE_TYPE_OPTIONS["electrical_heater"]
+    radiator = {"io_device_id": "A1B2C3", "io_device_type": heater, "io_subtype": 1}
+    pilot_wire = {
+        "io_device_id": "D4E5F6",
+        "io_device_type": heater,
+        "io_subtype": 0,
+        "io_model": "pilot_wire_interface",
+    }
+
+    ok_sub = {**radiator, "sub_node_id": "A1B2C2"}
+    assert c._validate_sub_node_id(ok_sub) is ok_sub
+    expect_invalid(
+        c._validate_sub_node_id,
+        {**pilot_wire, "sub_node_id": "A1B2C2"},
+        "sub_node_id applies to register-protocol heaters only",
+    )
+    expect_invalid(
+        c._validate_sub_node_id,
+        {**radiator, "sub_node_id": "A1B2C3"},
+        "must differ from io_device_id",
+    )
+
+    expect_invalid(
+        c.CONFIG_SCHEMA,
+        {"platform": "home_io_control", "name": "R1", **radiator, "atlantic_controls": True},
+        "extra keys not allowed",
+    )
+    expect_invalid(
+        c.CONFIG_SCHEMA,
+        {"platform": "home_io_control", "name": "R1", **radiator, "comfort_temperature": 20.0},
+        "extra keys not allowed",
+    )
+
+    for entries, hub_cfg, fragment in (
+        (
+            [{"platform": "home_io_control", "name": "R1", "io_device_id": "A1B2C3", "sub_node_id": "C0FFEE"}],
+            {"node_id": "C0FFEE"},
+            "collides with home_io_control node_id",
+        ),
+        (
+            [
+                {"platform": "home_io_control", "name": "R1", "io_device_id": "A1B2C3", "sub_node_id": "D4E5F6"},
+                {"platform": "home_io_control", "name": "R2", "io_device_id": "D4E5F6"},
+            ],
+            {"node_id": "C0FFEE"},
+            "collides with io_device_id",
+        ),
+        (
+            [
+                {
+                    "platform": "home_io_control",
+                    "name": "R1",
+                    "io_device_id": "A1B2C3",
+                    "sub_node_id": "223344",
+                    "linked_remotes": ["223344"],
+                },
+            ],
+            {"node_id": "C0FFEE"},
+            "collides with linked_remotes",
+        ),
+        (
+            [{"platform": "home_io_control", "name": "R1", "io_device_id": "A1B2C3", "sub_node_id": "556677"}],
+            {"node_id": "C0FFEE", "oneway_controllers": [{"id": "ow1", "node_id": "556677"}]},
+            "collides with oneway_controllers",
+        ),
+        (
+            [
+                {"platform": "home_io_control", "name": "R1", "io_device_id": "A1B2C3", "sub_node_id": "112233"},
+                {"platform": "home_io_control", "name": "R2", "io_device_id": "D4E5F6", "sub_node_id": "112233"},
+            ],
+            {"node_id": "C0FFEE"},
+            "is declared by",
+        ),
+    ):
+        token = fv.full_config.set({"climate": entries})
+        try:
+            expect_invalid(fval.final_validate_sub_node_ids, hub_cfg, fragment)
+        finally:
+            fv.full_config.reset(token)
+
+
+@case()
+def push_sub_node_generates_expected_binding():
+    """`sub_node_id` on a register heater emits `set_push_sub_node_id` on the standard `IOHomeClimate` entity."""
+    import tempfile
+
+    from esphome import yaml_util
+
+    config = yaml_util.load_yaml(REPO / "config" / "tests" / "test-esp32-mqtt.yaml")
+    config["climate"] = [
+        {
+            "platform": "home_io_control",
+            "id": "atl_rad",
+            "name": "Radiateur Test",
+            "io_device_id": "A1B2C3",
+            "sub_node_id": "A1B2C2",
+            "io_device_type": "electrical_heater",
+            "io_subtype": 1,
+            "io_model": "heater_with_light",
+        },
+        {
+            "platform": "home_io_control",
+            "id": "atl_pw",
+            "name": "Fil Pilote Test",
+            "io_device_id": "D4E5F6",
+            "io_device_type": "electrical_heater",
+            "io_subtype": 0,
+            "io_model": "pilot_wire_interface",
+        },
+    ]
+    with tempfile.TemporaryDirectory() as workdir:
+        main_cpp = generated_main_cpp(config, workdir)
+
+    assert "IOHomeAtlanticClimate" not in main_cpp
+    assert "IOHomeClimate" in main_cpp
+    assert 'atl_rad->set_push_sub_node_id("A1B2C2");' in main_cpp
+    assert "atl_pw->set_push_sub_node_id(" not in main_cpp
 
 
 # =============================================================================================

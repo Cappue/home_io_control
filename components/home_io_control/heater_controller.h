@@ -30,6 +30,7 @@
 #include "device_heater_clock.h"
 #include "device_heating.h"
 #include "device_heating_profiles.h"
+#include "device_heating_programme.h"
 #include "proto_private_registers.h"
 #include "status_poll_policy.h"
 
@@ -60,9 +61,10 @@ using HeaterExecuteBuildFn = std::function<bool(IoFrame &, const IoDevice &)>;
 
 /// @brief How a heater's register exchange (HeaterControllerHub::exchange) ended.
 enum class HeaterExchangeResult : uint8_t {
-  REPLY,     ///< The device answered with a reply frame, now in the response.
-  NO_REPLY,  ///< The exchange brought no reply frame: silence, an unconfirmed acceptance, an error reply, or an
-             ///< exchange the hub refused (a fault of the hub, logged there).
+  REPLY,        ///< The device answered with a reply frame, now in the response.
+  ERROR_REPLY,  ///< The device refused the request with CMD_ERROR_RESP, now in the response: its result code first.
+  NO_REPLY,     ///< The exchange brought no reply frame: silence, an unconfirmed acceptance, or an exchange the hub
+                ///< refused (a fault of the hub, logged there).
 };
 
 /// @brief The hub capabilities a HeaterController needs, injected by the hub in its initializer list.
@@ -70,7 +72,7 @@ struct HeaterControllerHub {
   /// Runs one authenticated exchange on the command channel with the shared exchange bookkeeping
   /// (exchange counters, link health of a failed ending, result code of an error reply, device event
   /// reports) and no poll backoff. HeaterExchangeResult::REPLY only when the device answered with a reply frame in
-  /// `response`.
+  /// `response`; ERROR_REPLY when it refused with CMD_ERROR_RESP, also in `response`.
   std::function<HeaterExchangeResult(const std::string &device_id, const IoFrame &request, IoFrame &response,
                                      uint8_t max_tries)>
       exchange;
@@ -111,7 +113,8 @@ struct HeaterControllerHub {
 
 /// @brief How the exchange of a heating frame ended (HeaterController::exchange_heating_()).
 enum class HeatingExchangeEnd : uint8_t {
-  ACKNOWLEDGED,      ///< The device answered with CMD_WRITE_PRIVATE_ACK.
+  ACKNOWLEDGED,  ///< The device answered with CMD_WRITE_PRIVATE_ACK.
+  REJECTED,      ///< The device refused the frame with CMD_ERROR_RESP; the response's first byte is its result code.
   NOT_ACKNOWLEDGED,  ///< The exchange ran and the device sent no acknowledgement (silence or another reply).
 };
 
@@ -181,11 +184,11 @@ class HeaterController {
 
   /// @brief The one-off model check of a heater kind that has model rows (device_offers_models()).
   ///
-  /// Reads the model name (register 0x0119) and logs it at INFO, and compares whether the towel-dryer mode
-  /// register (0x0136) holds a value with the declared `io_model:` (decisions::classify_heater_model_hint()),
-  /// logging a WARN when they disagree. Nothing it finds changes behaviour. Done once both reads were
-  /// answered, or after decisions::HEATER_MODEL_CHECK_MAX_RUNS runs. A step of the register poll; public so
-  /// its bounded-run contract is tested on its own.
+  /// Reads the model name (register 0x0119, through read_model_name_register_()) and logs it at INFO, and compares
+  /// whether the towel-dryer mode register (0x0136) holds a value with the declared `io_model:`
+  /// (decisions::classify_heater_model_hint()), logging a WARN when they disagree. Nothing it finds changes behaviour.
+  /// Done once both reads were answered, or after decisions::HEATER_MODEL_CHECK_MAX_RUNS runs. A step of the register
+  /// poll; public so its bounded-run contract is tested on its own.
   /// @param device_id Target device ID.
   /// @param max_tries Transmit-attempt cap of each read (the poll's).
   void check_heater_model(const std::string &device_id, uint8_t max_tries);
@@ -257,6 +260,11 @@ class HeaterController {
   ///          changes. Sends nothing. A heater that was never marked has register 0x000B neither read nor written.
   /// @param device_id Target device ID.
   void enable_heating_slots(const std::string &device_id);
+
+  /// @brief Mark an electric water heater whose model name a text sensor shows: its poll reads the name once
+  ///        (read_model_name_()). Sends nothing; a heater without HOT_WATER_REGISTERS_GUELMA is not marked.
+  /// @param device_id Target device ID.
+  void enable_model_name(const std::string &device_id);
 
   // === Register heater ===
 
@@ -372,11 +380,13 @@ class HeaterController {
 
   /// @brief Keep the length the user set for a timed run in the device record (IoDevice::run_lengths).
   /// @details The length is written to the run's time-left register right after run_write() starts the run through a
-  ///          preset that names @p reading (HeatingPresetEntry::run_length), see run_climate_step_(). Sends nothing.
+  ///          preset that names @p reading (HeatingPresetEntry::run_length), see run_climate_step_(), or right before
+  ///          write_value() starts it through a row that names it (ValueWrite::run_length). Sends nothing.
   /// @param device_id Target device ID; an unknown device is ignored.
-  /// @param reading The run-length reading a preset of the device's profile names; any other is ignored.
-  /// @param minutes The length in minutes.
-  void set_run_length(const std::string &device_id, DeviceReading reading, float minutes);
+  /// @param reading The run-length reading that a preset of the device's profile or a row of the device names; any
+  ///        other is ignored.
+  /// @param length The length, in the unit of the reading.
+  void set_run_length(const std::string &device_id, DeviceReading reading, float length);
 
   /// @brief Have every poll of a heater read the registers of one more reading (an entity the YAML declared for it).
   /// @details Only a reading whose capability the device has and that is read when asked (or derived from such
@@ -409,7 +419,7 @@ class HeaterController {
   /// reply echoes the register.
   ///
   /// The one place a register read is framed and sent; read_heating_register() decodes on top of it, and
-  /// the reads no DeviceRegister describes (a model name in ASCII, "is there a value at all") use it
+  /// the reads no DeviceRegister describes (a model name in ASCII, "is there a value at all", a programme day) use it
   /// directly. Gated by device_accepts_register_probe(); the request is built by
   /// encode_private_register_read(), which cannot produce a write.
   /// @param device_id Target device ID.
@@ -423,9 +433,12 @@ class HeaterController {
   /// @param notify Who notifies the entities of an acknowledged reply that echoes the register: this read
   ///        (AckNotify::NOW), or the caller once it has stored what the reply holds (AckNotify::BY_CALLER), so one read
   ///        notifies once. Every other reply is notified here either way.
+  /// @param parameter A byte sent after the register number, for a register read by parameter (the day of a
+  ///        programme read of 0x011E); none for every other read.
   /// @return true when the device answered with the register's echo.
   bool read_private_register(const std::string &device_id, uint8_t reg_hi, uint8_t reg_lo, const char *label,
-                             IoFrame &response, uint8_t max_tries, AckNotify notify = AckNotify::NOW);
+                             IoFrame &response, uint8_t max_tries, AckNotify notify = AckNotify::NOW,
+                             std::optional<uint8_t> parameter = std::nullopt);
 
   /// @brief Arm the heater's regular-cadence poll timer (run by poll() and moved by an acknowledged write).
   ///
@@ -434,6 +447,41 @@ class HeaterController {
   /// @param device_id ID of the heater.
   /// @param delay_ms Delay in milliseconds before the poll is queued.
   void schedule_poll(const std::string &device_id, uint32_t delay_ms);
+
+  /// @brief Write one day of an Atlantic Divali's weekly programme and read it back (ADR 0174, ADR 0175, ADR 0176).
+  /// @details Sends nothing to a device that is not a register heater, or is a towel dryer. Otherwise reads the model
+  ///          name (register 0x0119) and writes nothing to a heater that is not a Divali, then reads the day from
+  ///          register 0x011E (`0C 60 01 1E <day>`) and writes nothing when the answer is not the day's record
+  ///          (programme_day_record()). The day's record is written to register 0x011E and the day is read there
+  ///          again. A write that is not acknowledged, or whose read-back is silent or another record, is sent again:
+  ///          VERIFIED_WRITE_ATTEMPTS writes at most. A write the device refuses with an error reply is not sent
+  ///          again, and the result names its result code. Not send_heating_command(): the post-write poll of a
+  ///          setting has nothing to show for a programme.
+  /// @param device_id Target device ID.
+  /// @param day The day and its comfort periods (parse_programme_day()).
+  /// @return VERIFIED only when a read-back of the day is the record written.
+  VerifiedWriteResult write_programme_day(const std::string &device_id, const ProgrammeDay &day);
+
+  /// @brief Read an Atlantic Divali's whole programme, its eco setback and its comfort setpoint, writing nothing
+  /// (ADR 0177).
+  /// @details The gates of write_programme_day() first, the model name read included; then the seven days from
+  ///          register 0x011E, each named in its read (`0C 60 01 1E <day>`) and refused when the answer is not its
+  ///          record (programme_day_record()), then the eco setback (0x0104) and the comfort setpoint (0x0103). The
+  ///          read stops at the first that gets no answer or no value, and the message names it.
+  /// @param device_id Target device ID.
+  /// @return `read` true with the whole reading; otherwise why nothing was read, or which read failed.
+  ProgrammeReadResult read_programme(const std::string &device_id);
+
+  /// @brief Write a register through send_heating_command() and read it back until the read-back shows the value
+  /// (the eco setback, ADR 0174).
+  /// @details A write that is not acknowledged, or whose read-back is silent or shows another value, is sent again:
+  ///          VERIFIED_WRITE_ATTEMPTS writes at most. The value must pass the register's rule
+  ///          (heating_write_accepts()); the caller judges it first.
+  /// @param device_id Target device ID.
+  /// @param fn A writable register with a readable value of one number.
+  /// @param value The value, in the register's natural units.
+  /// @return VERIFIED only when a read-back equals the value.
+  VerifiedWriteResult write_heating_register_verified(const std::string &device_id, DeviceRegister fn, float value);
 
   // === Queued writes ===
 
@@ -450,9 +498,10 @@ class HeaterController {
   /// every register step marked HeaterWriteStep::read_back whose write the heater acknowledged is read back through
   /// read_heating_register() with the full retry budget, the step written last first; a write the heater did not
   /// acknowledge is not read back (the exchange has logged it). Every step is attempted whatever the earlier ones came
-  /// to: a refused brightness does not stop the switch that follows it, and a climate step is over, read-back
-  /// included, before the next is planned. For a device the hub does not know, or while the hub is not set up, nothing
-  /// is sent, one warning says so, and every step reports NOT_SENT.
+  /// to, unless its condition is HeaterWriteCondition::PREVIOUS_STEP_ACCEPTED: a refused brightness does not stop the
+  /// switch that follows it, and a climate step is over, read-back included, before the next is planned. For a device
+  /// the hub does not know, or while the hub is not set up, nothing is sent, one warning says so, and every step
+  /// reports NOT_SENT.
   ///
   /// Every step is reported at two moments (HeaterWriteReportKind::STEP and STEP_OVER). STEP comes right after the
   /// step's write, before any read-back of it (a climate step: at the moment the heater acknowledged, carrying the
@@ -599,6 +648,33 @@ class HeaterController {
                                         ///< most recently proven last.
   };
 
+  /// @brief Read a heater register raw, for a verified write (the programme, a register the action reads back).
+  /// @details Only the echo of a read counts: a late copy of the write's acknowledgement carries the written bytes
+  ///          without showing that the radiator kept them.
+  /// @param device_id Target device ID.
+  /// @param register_low Low byte of the register, in the heater family.
+  /// @param label Name for the logs.
+  /// @param[out] value Its value bytes, when true is returned.
+  /// @param parameter The read's parameter byte, for a register read by parameter (see read_private_register()).
+  /// @return true when the device answered a read of this register with value bytes.
+  bool read_register_back_(const std::string &device_id, uint8_t register_low, const char *label,
+                           std::vector<uint8_t> &value, std::optional<uint8_t> parameter = std::nullopt);
+
+  /// @brief The gates a programme write or read passes before the programme is read (ADR 0174, ADR 0177): a device
+  /// of the hub that is a register heater and not a towel dryer, and that reports a Divali model name (register
+  /// 0x0119, read here).
+  /// @param device_id Target device ID.
+  /// @param consequence What a refusal means, ending the messages that need it: "nothing was written" or "nothing
+  ///                    was read".
+  /// @return Why the programme may not be written or read; nullopt when the caller may go on.
+  std::optional<std::string> programme_refusal_(const std::string &device_id, const char *consequence);
+
+  /// @brief Read one register of the heater family and decode its value (the eco setback, the comfort setpoint).
+  /// @param device_id Target device ID.
+  /// @param fn A readable register with a value of one number.
+  /// @return The value; nullopt when the read got no answer or no value.
+  std::optional<float> read_register_value_(const std::string &device_id, DeviceRegister fn);
+
   /// @brief Remember an answered register read as the device's last reply.
   /// @details The reply before it becomes the one the judge compares with; a proven register's latest bytes are kept
   ///          current, so a control read always has the bytes the heater gave last.
@@ -709,6 +785,27 @@ class HeaterController {
   /// @param device_id Target device ID (hex string).
   /// @param max_tries Attempts per read.
   void read_dhw_absence_(const std::string &device_id, uint8_t max_tries);
+
+  /// @brief An electric water heater's reported model name, read once after the hub starts.
+  /// @details Reads register 0x0040 (DHW_MODEL_NAME_REGISTER) through read_model_name_register_() and keeps the name
+  ///          on the device record (IoDevice::reported_model_name) for the text sensor, once one asked
+  ///          (enable_model_name()). It shares the run bookkeeping of check_heater_model(): a read that is not
+  ///          answered is tried again at the next poll, at most decisions::HEATER_MODEL_CHECK_MAX_RUNS times; an
+  ///          answer without a value is an empty name. Never fails the poll.
+  /// @param device_id Target device ID (hex string).
+  /// @param max_tries Attempts per read.
+  void read_model_name_(const std::string &device_id, uint8_t max_tries);
+
+  /// @brief Read one ASCII name register: the step that check_heater_model() and read_model_name_() share.
+  /// @param device_id Target device ID (hex string).
+  /// @param reg_hi High byte of the register (its family).
+  /// @param reg_lo Low byte of the register.
+  /// @param label Name of the register in the logs.
+  /// @param max_tries Attempts per read.
+  /// @return The name as decisions::format_heater_model_name() prints it (empty when the answer carried no value), or
+  ///         nothing when the read was not answered.
+  std::optional<std::string> read_model_name_register_(const std::string &device_id, uint8_t reg_hi, uint8_t reg_lo,
+                                                       const char *label, uint8_t max_tries);
 
   /// @brief Send the writes of set_dhw_away(), in their order, up to the first that is not acknowledged.
   /// @param device_id Target device ID (hex string).
@@ -858,11 +955,13 @@ class HeaterController {
   /// @param device_id Target device ID.
   /// @param label What was sent, for the log ("comfort_setpoint", "read room_temperature").
   /// @param request The framed CMD_WRITE_PRIVATE request.
-  /// @param[out] response The device's reply; valid when ACKNOWLEDGED is returned.
+  /// @param[out] response The device's reply; valid when ACKNOWLEDGED or REJECTED is returned.
   /// @param max_tries Transmit-attempt cap.
   /// @param notify Who notifies the entities of an acknowledged reply (see read_private_register()).
-  /// @param miss_log The level at which a missing acknowledgement is logged.
-  /// @return ACKNOWLEDGED only if the reply is a CMD_WRITE_PRIVATE_ACK; NOT_ACKNOWLEDGED for every other end.
+  /// @param miss_log The level at which a missing acknowledgement is logged. The exchange's debug snapshot is logged
+  ///        here only for a reply that is not CMD_WRITE_PRIVATE_ACK; the hub's exchange logs it for every other miss.
+  /// @return ACKNOWLEDGED only if the reply is a CMD_WRITE_PRIVATE_ACK; REJECTED for a CMD_ERROR_RESP;
+  ///         NOT_ACKNOWLEDGED for every other end.
   HeatingExchangeEnd exchange_heating_(const std::string &device_id, const char *label, const IoFrame &request,
                                        IoFrame &response, uint8_t max_tries, AckNotify notify = AckNotify::NOW,
                                        MissLog miss_log = MissLog::WARN);
@@ -878,6 +977,19 @@ class HeaterController {
   /// @param plan The plan the climate step executed and the heater accepted.
   void write_run_length_after_start_(const std::string &device_id, const HeatingWritePlan &plan);
 
+  /// @brief Before a row's write of a value other than 0 starts a run (ValueWrite::run_length), write the length the
+  /// user set for it.
+  /// @details write_value() of the run-length reading, so its row bounds the length. Nothing is written for a row
+  ///          that starts no run, for a value of 0 or while no length is held, and the run then lasts the length the
+  ///          device keeps.
+  /// @param device_id Target device ID.
+  /// @param row The row being written.
+  /// @param value The value being written.
+  /// @return ACCEPTED when the row's write may go on: the length was written, or there was none to write; otherwise
+  ///         the length write's result.
+  HeaterWriteStepResult write_run_length_before_start_(const std::string &device_id, const DeviceReadingRow &row,
+                                                       float value);
+
   /// @brief Run one climate step of a queued request: the read of what the heater runs, the plan, the write and its
   /// read-back, reporting both moments of the step.
   /// @details Reports STEP when the heater acknowledged the write (from inside execute_heating_plan()'s hook, before
@@ -891,10 +1003,20 @@ class HeaterController {
   HeaterWriteStepResult run_climate_step_(const std::string &device_id, const HeaterWriteStep &step,
                                           const HeatingWriteRequest &request, const HeaterWriteReportFn &report);
 
+  /// @brief Judge a step's condition right before it is sent, and log a step that is not.
+  /// @param request The request the step belongs to.
+  /// @param index The step's place in the request.
+  /// @param results What the steps before it came to, one per step of the request.
+  /// @return false when the condition fails: the step before was not acknowledged (PREVIOUS_STEP_ACCEPTED), or the
+  ///         water heater takes no target now (step_refusal_()).
+  [[nodiscard]] bool step_may_be_sent_(const HeaterWriteRequest &request, size_t index,
+                                       std::span<const HeaterWriteStepResult> results) const;
+
   /// @brief Judge a step's condition on the readings stored now, and log a target that is not sent.
   /// @param request The request the step belongs to (its away step is the request's away).
   /// @param step The step about to be sent.
-  /// @return NONE when the step is sent (also for a step without a condition), else why it is not.
+  /// @return NONE when the step is sent (also for a step whose condition is not WATER_HEATER_TAKES_TARGET), else why
+  ///         it is not.
   [[nodiscard]] WaterHeaterTargetRefusal step_refusal_(const HeaterWriteRequest &request,
                                                        const HeaterWriteStep &step) const;
 
@@ -1065,7 +1187,9 @@ class HeaterController {
   ///          heater has answered without a value, and treats a silent answer as the poll does. An answer
   ///          without a value changes nothing (InForceEmptyAnswer::CHANGES_NOTHING): on a towel dryer the
   ///          register the write did not touch (mode or timed run) is the stored one, so the heater may run
-  ///          something else; the target's own read decides.
+  ///          something else; the target's own read decides. While the programme runs, the override is then read
+  ///          once too when a `derogated_setpoint:` sensor asks for it: that sensor has no value outside the
+  ///          programme, and would otherwise wait for the post-write poll.
   /// @param device_id Target device ID.
   /// @param plan The plan that was just written and read back.
   void show_temperature_in_force_after_write_(const std::string &device_id, const HeatingWritePlan &plan);
@@ -1113,7 +1237,7 @@ class HeaterController {
   RadioDriver *const *radio_;  ///< The hub's radio pointer, for link-health stamps.
   DeviceRegistry &registry_;   ///< Device records and entity notification.
   StatusPollPolicy &policy_;   ///< The poll ladder and tracking window.
-  ExchangeEngine &engine_;     ///< Debug snapshot of the last exchange, logged on a failed one.
+  ExchangeEngine &engine_;     ///< Debug snapshot of the last exchange, logged on a reply that is not an ack.
   HeaterControllerHub hub_;    ///< The injected hub calls.
 };
 

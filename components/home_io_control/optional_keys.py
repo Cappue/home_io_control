@@ -131,7 +131,7 @@ _HAND_ROWS = (
     OptionalKey("climate", "night_light", {"name": "Night light"}, SHOWN_COMMENT,
                 Condition(requires=("NIGHT_LIGHT",), declared_type=True)),
     OptionalKey("water_heater", "heating_source", {"name": "Heating source"}, SHOWN_COMMENT,
-                Condition(requires=("HOT_WATER_REPORTS_HEAT_PUMP",), declared_type=True)),
+                Condition(requires=("HOT_WATER_REGISTERS_CALYPSO",), declared_type=True)),
     OptionalKey("water_heater", "current_temperature_probe", "top", SHOWN_COMMENT,
                 Condition(requires=("HOT_WATER_TOP_PROBE",), declared_type=True, active_values=("top",)),
                 note="every other water heater has the main probe only"),
@@ -148,6 +148,8 @@ _HAND_ROWS = (
                 Condition(requires=("HOT_WATER_AWAY_FLAG",), declared_type=True)),
     OptionalKey("water_heater", "absence_end", {"name": "Absence end"}, SHOWN_COMMENT,
                 Condition(requires=("HOT_WATER_AWAY_FLAG",), declared_type=True)),
+    OptionalKey("water_heater", "model_name", {"name": "Model"}, SHOWN_COMMENT,
+                Condition(requires=("HOT_WATER_REGISTERS_GUELMA",), declared_type=True)),
     OptionalKey("water_heater", "boost", {"name": "Boost"}, SHOWN_COMMENT),
     # silent: and travel_speed: set the same thing and exclude each other. Only the current one, travel_speed:, is
     # offered; silent: is still accepted.
@@ -168,6 +170,8 @@ _HAND_ROWS = (
                 offer=Condition(requires=("LEVELS",)),
                 remove_hint="this light is on/off only (KLF 200 Appendix 2); remove {key}:"),
     OptionalKey("sensor", "update_interval", "1h", SHOWN_COMMENT),
+    OptionalKey("sensor", "climate", {"name": "Zone"}, SHOWN_COMMENT,
+                Condition(requires=("BOILER_TEMPERATURES",), declared_type=True)),
 )
 
 # The keys every device-bound platform takes, whatever the device, and keys that are no longer valid: they are no
@@ -185,6 +189,10 @@ GENERAL_KEYS = {
     "low_power": "tells the hub a device sleeps; any device may",
     "system_key": "a key this one device keeps of its own; any device may",
     "central_heating_mode_switch": "a removed key, refused by its own message",
+    "sub_node_id": (
+        "a register heater's push sub-node; climate.py and final_validation.py check it against the entry's own "
+        "address and every other address of the YAML, which no row can say"
+    ),
 }
 
 

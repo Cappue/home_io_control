@@ -210,8 +210,8 @@ constexpr DeviceTypeInfo DEVICE_TYPE_TABLE[] = {
     // drives them.
     {DeviceType::HEAT_PUMP, 1, NO_MODEL, "heat pump (Atlantic)", CAP_NONE, STANDALONE_NAME | HAS_PLATFORM,
      device_feature::HEAT_PUMP_ENERGY | device_feature::HEAT_PUMP_OUTDOOR_TEMPERATURE |
-         device_feature::ATLANTIC_TEMPERATURES | device_feature::HEAT_PUMP_SECOND_ZONE |
-         device_feature::NO_STATUS_READ},
+         device_feature::HEAT_PUMP_HOT_WATER_PRESETS | device_feature::ATLANTIC_TEMPERATURES |
+         device_feature::HEAT_PUMP_SECOND_ZONE | device_feature::NO_STATUS_READ},
     {DeviceType::HEAT_PUMP, 2, NO_MODEL, "boiler (Atlantic)", CAP_NONE, STANDALONE_NAME | HAS_PLATFORM,
      device_feature::ATLANTIC_TEMPERATURES | device_feature::BOILER_TEMPERATURES | device_feature::BOILER_ENERGY |
          device_feature::NO_STATUS_READ},
@@ -260,16 +260,17 @@ constexpr DeviceTypeInfo DEVICE_TYPE_TABLE[] = {
     // An Atlantic Calypso Split V2, a heat-pump water heater with an outdoor unit, reports the same 51/0, name and
     // brand as the Calypso (issue #308), so it is a model row: the YAML declares it (`io_model: calypso_split`). It
     // answers the Calypso's registers, mode word, boost and away, and adds the water temperature at the top of the
-    // tank; it answers the evaporator register empty. Its heating register never sets the heat pump bytes,
-    // so it has no heat pump flag, and its target is one of three fixed steps (50, 52 and 55 C) in the main parameter
-    // of its status reply.
+    // tank; it answers the evaporator register empty. Its heating register shows the heat pump in byte 0 and the
+    // element in byte 2 and never sets the bytes 3 and 4, and its target is one of three fixed steps (50, 52 and
+    // 55 C) in the main parameter of its status reply.
     {DeviceType::DOMESTIC_HOT_WATER, 0, DeviceModel::CALYPSO_SPLIT, "calypso_split", CAP_WATER_HEATER,
      SELECTABLE_PLATFORM,
      device_feature::WATER_HEATER | device_feature::HOT_WATER_TARGET_STATUS_STEPS |
          device_feature::HOT_WATER_BOOST_FP16 | device_feature::HOT_WATER_AWAY_FP16 |
          device_feature::HOT_WATER_REGISTERS_CALYPSO | device_feature::HOT_WATER_HOURS_AND_AIR |
          device_feature::HOT_WATER_TOP_PROBE | device_feature::HOT_WATER_OPERATING_MODE_WORD |
-         device_feature::HOT_WATER_READABLE_CLOCK | device_feature::HOT_WATER_HEATING_PROGRAM},
+         device_feature::HOT_WATER_READABLE_CLOCK | device_feature::HOT_WATER_HEATING_PROGRAM |
+         device_feature::HOT_WATER_HEAT_PUMP_FIRST_BYTE},
     // A Sauter Guelma connecte, an electric storage water heater, reports the same 51/0 (issue #247), so it is a
     // model row: the YAML declares it (`io_model: electric_water_heater`). Its status reply carries nothing, so its
     // rows are all registers and its poll sends no status read: the temperature it heats to, a target in shower counts
@@ -293,7 +294,8 @@ constexpr DeviceTypeInfo DEVICE_TYPE_TABLE[] = {
     {DeviceType::ELECTRICAL_HEATER, 0, DeviceModel::PILOT_WIRE_INTERFACE, "pilot_wire_interface", CAP_CLIMATE,
      SELECTABLE_PLATFORM, device_feature::NO_STATUS_READ},
     {DeviceType::ELECTRICAL_HEATER, 1, NO_MODEL, "with adjustable setpoint", CAP_CLIMATE, SUBTYPE_PLATFORM,
-     WINDOW_COMPANIONS | device_feature::OCCUPANCY | device_feature::ENERGY_METER | device_feature::HEATER_CLOCK},
+     WINDOW_COMPANIONS | device_feature::OCCUPANCY | device_feature::ENERGY_METER | device_feature::HEATER_CLOCK |
+         device_feature::PROGRAMME_SETPOINTS},
     // A towel dryer reports the same 52/1 as the AGILIA radiator (two Atlantic Adelis units in issue
     // #202), so it is a model row: the YAML declares it (`io_model: towel_dryer`). It has no window
     // sensor and no open-window detection, and its own heating profile (device_heating_profiles.cpp).
@@ -306,14 +308,14 @@ constexpr DeviceTypeInfo DEVICE_TYPE_TABLE[] = {
     {DeviceType::ELECTRICAL_HEATER, 1, DeviceModel::TOWEL_DRYER, "towel_dryer", CAP_CLIMATE, SUBTYPE_PLATFORM,
      device_feature::CENTRAL_HEATING_MODE | device_feature::ENERGY_METER | device_feature::RUN_TIMERS |
          device_feature::REPORTS_HEATING_LEVEL | device_feature::ROOM_OCCUPANCY | device_feature::ROOM_SENSORS |
-         device_feature::WEATHER_DISPLAY | device_feature::HEATER_CLOCK},
+         device_feature::WEATHER_DISPLAY | device_feature::HEATER_CLOCK | device_feature::PROGRAMME_SETPOINTS},
     // A heater with a night light (a Sauter Hekla, issue #222) reports the same 52/1 as well: everything the
     // radiator has (its heating profile), plus the light's registers, which the NIGHT_LIGHT capability adds to the
     // poll.
     {DeviceType::ELECTRICAL_HEATER, 1, DeviceModel::HEATER_WITH_LIGHT, "heater_with_light", CAP_CLIMATE,
      SUBTYPE_PLATFORM,
      WINDOW_COMPANIONS | device_feature::NIGHT_LIGHT | device_feature::OCCUPANCY | device_feature::ENERGY_METER |
-         device_feature::HEATER_CLOCK},
+         device_feature::HEATER_CLOCK | device_feature::PROGRAMME_SETPOINTS},
 
     {DeviceType::HEAT_RECOVERY_VENTILATION, 0, NO_MODEL, "heat_recovery_ventilation", CAP_NONE, 0, NO_FEATURES},
 

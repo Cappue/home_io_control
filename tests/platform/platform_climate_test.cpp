@@ -339,7 +339,7 @@ TEST(PlatformClimate, ActionFollowsTheRegulatorAndAnOffHeaterIsNotIdle) {
   deliver_readings(hub, [](IoDevice &r) {
     test::store_reading(r, DeviceReading::REGULATOR_STATE, static_cast<int16_t>(HeatingRegulatorState::NONE));
   });
-  EXPECT_EQ(entity.action, CLIMATE_ACTION_IDLE);
+  EXPECT_EQ(entity.action, CLIMATE_ACTION_OFF) << "a regulator that regulates nothing is inactive, not idle";
 
   deliver_readings(
       hub, [](IoDevice &r) { test::store_reading(r, DeviceReading::MODE, static_cast<int16_t>(HeatingMode::OFF)); });

@@ -97,6 +97,7 @@ enum class DeviceReading : uint8_t {
   REMAINING_TIME,           ///< Minutes left of whichever run is active, 0 with none (derived).
   ROOM_TEMPERATURE,         ///< The room temperature the heater measures, degrees; NaN on a sensor fault.
   SETPOINT,                 ///< The comfort setpoint the heater holds, degrees.
+  COMFORT_SETPOINT,         ///< The comfort setpoint exposed to an opt-in sensor, degrees (derived from SETPOINT).
   MAX_SETPOINT,             ///< The highest setpoint the heater accepts, degrees.
   MODE,                     ///< The heater's operating mode (HeatingMode).
   REGULATOR_STATE,          ///< The regulator's state (HeatingRegulatorState).
@@ -119,17 +120,23 @@ enum class DeviceReading : uint8_t {
   HOT_WATER_MODE,              ///< A water heater's operating mode (DhwMode).
   HOT_WATER_TARGET,            ///< A water heater's target temperature, degrees, from the main parameter of its status
                                ///< reply; the row the device's capabilities select holds its range.
-  HOT_WATER_HEATING,           ///< The water heater heats at all (heat pump, element or both).
+  HOT_WATER_HEATING,           ///< The water heater heats at all (heat pump, element or both), worked out from the
+                               ///< bytes of its heating register in the layout its capabilities name.
   HOT_WATER_ELECTRIC_BACKUP,   ///< The water heater's electric element runs.
-  HOT_WATER_HEAT_PUMP,         ///< The water heater's heat pump runs (a heater that reports it,
-                               ///< DeviceFeature::HOT_WATER_REPORTS_HEAT_PUMP).
-  HOT_WATER_BOOST_DURATION,    ///< A water heater's boost duration register. Logged, never a state.
-  HOT_WATER_AWAY_DURATION,     ///< A water heater's away duration register, days. Logged, never a state.
-  HOT_WATER_ENERGY,            ///< The energy a water heater has consumed since installation, kWh.
-  HOT_WATER_BRAND,             ///< The brand letter of a water heater. Logged once.
-  HOT_WATER_CAPABILITIES,      ///< The operating-mode capabilities a water heater reports (FP15 word).
-  HOT_WATER_BOOST,             ///< A water heater's boost is on, as its operating-mode word (FP16) reports it.
-  HOT_WATER_AWAY,              ///< A water heater's away mode is on, as its operating-mode word (FP16) reports it.
+  HOT_WATER_HEAT_PUMP,         ///< The water heater's heat pump runs, worked out like HOT_WATER_HEATING.
+  HOT_WATER_HEATING_FIRST_BYTE,  ///< Byte 0 of a water heater's heating register: whether it heats at all, or with
+                                 ///< DeviceFeature::HOT_WATER_HEAT_PUMP_FIRST_BYTE whether its heat pump runs. Read
+                                 ///< for HOT_WATER_HEATING and HOT_WATER_HEAT_PUMP, never shown.
+  HOT_WATER_HEAT_PUMP_BYTES,     ///< Bytes 3 and 4 of a water heater's heating register, set while its heat pump runs
+                                 ///< (DeviceFeature::HOT_WATER_REPORTS_HEAT_PUMP). Read for HOT_WATER_HEAT_PUMP, never
+                                 ///< shown.
+  HOT_WATER_BOOST_DURATION,      ///< A water heater's boost duration register. Logged, never a state.
+  HOT_WATER_AWAY_DURATION,       ///< A water heater's away duration register, days. Logged, never a state.
+  HOT_WATER_ENERGY,              ///< The energy a water heater has consumed since installation, kWh.
+  HOT_WATER_BRAND,               ///< The brand letter of a water heater. Logged once.
+  HOT_WATER_CAPABILITIES,        ///< The operating-mode capabilities a water heater reports (FP15 word).
+  HOT_WATER_BOOST,               ///< A water heater's boost is on, as its operating-mode word (FP16) reports it.
+  HOT_WATER_AWAY,                ///< A water heater's away mode is on, as its operating-mode word (FP16) reports it.
   RAIN,                        ///< A window's rain protection, 1 while its minimum limit is rain-sized and 0 below it.
   SUN_LEVEL,                   ///< The sun on a solar cover's panel, lux (an estimate, SUN_VALUE_LUX_PER_STEP).
   BATTERY_LEVEL,               ///< A battery-powered cover's charge level, percent, from its event.
@@ -176,6 +183,8 @@ enum class DeviceReading : uint8_t {
                                     ///< setting.
   HEAT_PUMP_ZONE_2_TEMPERATURE,     ///< The temperature an Atlantic heat pump's second zone reports, degrees.
   HEAT_PUMP_ZONE_2_HEATING_TARGET,  ///< The temperature an Atlantic heat pump's second zone heats to now, degrees.
+  HEAT_PUMP_HOT_WATER_COMFORT_TARGET,  ///< The saved Comfort target for an Atlantic heat pump's hot water, degrees.
+  HEAT_PUMP_HOT_WATER_ECO_TARGET,      ///< The saved Eco target for an Atlantic heat pump's hot water, degrees.
   HOT_WATER_TOP_TEMPERATURE,  ///< The water temperature at the top of an Atlantic Calypso Split V2's tank, degrees.
   HOT_WATER_AIR_TEMPERATURE,  ///< The inlet air temperature of an Atlantic Calypso's heat pump, degrees.
   HOT_WATER_HEAT_PUMP_HOURS,  ///< The hours an Atlantic Calypso's heat pump has run, whole hours.
@@ -185,20 +194,33 @@ enum class DeviceReading : uint8_t {
                                      ///< degrees. A writable setting.
   BOILER_OVERRIDE,                   ///< 1 while an override runs in an Atlantic boiler's zone. A writable setting.
   BOILER_ZONE_COUNT,                 ///< The number of zones an Atlantic boiler reports.
+  HOT_WATER_VOLUME,                  ///< The hot water a Thermor Malicio holds, as litres at 40 C.
+  HOT_WATER_FAULT_CODE,              ///< The fault code a Thermor Malicio reports, 255 while it reports none.
+  HOT_WATER_SECOND_TEMPERATURE,      ///< The water temperature of a Thermor Malicio's other tank, degrees.
+  HOT_WATER_ANTI_LEGIONELLA,         ///< The anti-legionella setting of a water heater as it reports it: the cycles a
+                                     ///< month on an Atlantic heat-pump water heater, 1 on a Thermor Malicio.
+  HOT_WATER_TANK_SIZE,               ///< The size of an Atlantic heat-pump water heater's tank, litres.
   HOT_WATER_OPERATING_RANGE,         ///< The range a heat-pump water heater heats in (DhwOperatingRange): around the
                                      ///< clock, with the off-peak signal or in its heating slots. A named, writable
                                      ///< setting (ADR 0168).
-  COUNT,                             ///< Number of readings; not a reading.
+  BOILER_OVERRIDE_TIME_LEFT,  ///< The minutes left of an override of an Atlantic boiler's zone, 0 while none runs.
+  BOILER_OVERRIDE_DURATION,   ///< The hours that an override of an Atlantic boiler lasts, a setting the hub keeps
+                              ///< and writes before each start.
+  COUNT,                      ///< Number of readings; not a reading.
 };
 
-/// @brief The heating modes an Atlantic boiler's zone takes that the hub names and writes (ADR 0152).
-/// @details The boiler's mode byte has further values (manual 0, external scheduling 4, auto 5, absence 6); no write of
-///          them has been captured, so the hub does not write them: a zone in one of them shows as
-///          BOILER_HEATING_MODE_OTHER and the hub logs the value.
+/// @brief The heating modes an Atlantic boiler's zone reports (ADR 0152).
+/// @details The hub names and writes comfort, eco, internal scheduling and stop. The other values are named in the
+///          boiler owner's table of the entry in issue #281; no write of them has been captured, so the hub only reads
+///          them: the select shows a zone in one of them as BOILER_HEATING_MODE_OTHER and the hub logs the value.
 enum class BoilerHeatingMode : uint8_t {
+  MANUAL = 0,               ///< Manual. Read only.
   COMFORT = 1,              ///< Heats to the comfort target.
   ECO = 2,                  ///< Heats to the eco target.
   INTERNAL_SCHEDULING = 3,  ///< Follows the boiler's own weekly programme.
+  EXTERNAL_SCHEDULING = 4,  ///< External scheduling. Read only.
+  AUTO = 5,                 ///< Auto. Read only.
+  ABSENCE = 6,              ///< Absence. Read only.
   STOP = 7,                 ///< Heating is stopped.
 };
 
@@ -255,6 +277,8 @@ struct RegisterSource {
                      ///< while that run is on).
   std::optional<RegisterPart> part =
       std::nullopt;  ///< When set, the reading is this slice of the value, not the register's own value.
+  bool only_while_programme_active{
+      false};  ///< When true, the register is polled only while the device's weekly programme runs.
 };
 
 /// @brief How a status reply's main parameter becomes a reading.
@@ -284,6 +308,10 @@ struct StatusMainParameterSource {
   /// is encoded over the range.
   // The initializer keeps -Wmissing-field-initializers quiet for every row that names none.
   std::span<const ValueScaleKnot> knots{};  // NOLINT(readability-redundant-member-init)
+  /// StatusValueForm::TEMPERATURE on a water heater: the fixed target its automatic mode heats to, which the main
+  /// parameter does not carry then (it repeats the last manual step, or holds another value). Shown as the target in
+  /// automatic mode outside an absence; never written. Without it a water heater shows no target in automatic mode.
+  std::optional<float> automatic_target = std::nullopt;
 };
 
 /// @brief How a functional parameter of a status reply becomes a reading.
@@ -533,6 +561,10 @@ struct ValueWrite {
   /// that has no source the hub can read on request, is skipped. Empty: the write changes nothing else.
   // The initializer keeps -Wmissing-field-initializers quiet for every row that names nothing.
   std::span<const DeviceReading> changes{};  // NOLINT(readability-redundant-member-init)
+  /// The reading of the length of the run that a value other than 0 starts (a boiler's override). The length the user
+  /// set for it (IoDevice::run_lengths) is written first, and the run starts only once it is. None: the write starts no
+  /// run.
+  std::optional<DeviceReading> run_length = std::nullopt;
 };
 
 /// @brief One row of the reading table.
@@ -622,6 +654,38 @@ std::span<const DeviceReadingRow> device_readings();
 /// @param reading The reading.
 /// @return The row, or nullptr when no row or more than one applies.
 [[nodiscard]] const DeviceReadingRow *device_reading_row(const IoDevice &dev, DeviceReading reading);
+
+/// @brief Whether a write of one of the device's rows starts a run whose length is @p reading (ValueWrite::run_length).
+/// @param dev The device record.
+/// @param reading The reading.
+/// @return true when a row the device can have names it.
+[[nodiscard]] bool reading_is_run_length_of_write(const IoDevice &dev, DeviceReading reading);
+
+/// @brief The length the user set for a kind of timed run.
+/// @param dev The device record.
+/// @param reading The reading the length is written to (RunLengthSetting).
+/// @return The length, or nullopt while none was set.
+[[nodiscard]] inline std::optional<float> run_length_setting(const IoDevice &dev, DeviceReading reading) {
+  for (const RunLengthSetting &setting : dev.run_lengths) {
+    if (setting.slot == static_cast<size_t>(reading))
+      return setting.length;
+  }
+  return std::nullopt;
+}
+
+/// @brief Keep the length the user set for a kind of timed run, replacing an earlier one.
+/// @param[in,out] dev The device record.
+/// @param reading The reading the length is written to (RunLengthSetting).
+/// @param length The length, in the unit of that reading.
+inline void set_run_length_setting(IoDevice &dev, DeviceReading reading, float length) {
+  for (RunLengthSetting &setting : dev.run_lengths) {
+    if (setting.slot == static_cast<size_t>(reading)) {
+      setting.length = length;
+      return;
+    }
+  }
+  dev.run_lengths.push_back({.slot = static_cast<size_t>(reading), .length = length});
+}
 
 /// @brief The current value of a reading for a device, wherever its source keeps it.
 /// @details A derived reading is worked out from other readings; every other kind is the value the device record

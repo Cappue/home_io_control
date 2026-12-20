@@ -36,6 +36,10 @@ constexpr uint8_t dhw_register_byte(DeviceRegister fn) {
       return 0x06;
     case DeviceRegister::DHW_BRAND:
       return 0x07;
+    case DeviceRegister::DHW_TANK_SIZE:
+      return 0x08;
+    case DeviceRegister::DHW_ANTI_LEGIONELLA:
+      return 0x0C;
     case DeviceRegister::DHW_WATER_TEMPERATURE:
       return 0x17;
     case DeviceRegister::DHW_HEATING:
@@ -110,9 +114,11 @@ inline void store_water_heater_values(IoDevice &dev, const WaterHeaterValues &v)
   number(DeviceReading::HOT_WATER_TEMPERATURE, v.water_c);
   number(DeviceReading::HOT_WATER_TARGET, v.target_c);
   wire(DeviceReading::HOT_WATER_MODE, v.mode);
-  wire(DeviceReading::HOT_WATER_HEATING, v.heating);
+  // Whether it heats and whether its heat pump runs are worked out from the bytes of the heating register; a record
+  // in the layout of the Calypso Connecté holds them in byte 0 and in the bytes 3 and 4.
+  wire(DeviceReading::HOT_WATER_HEATING_FIRST_BYTE, v.heating);
   wire(DeviceReading::HOT_WATER_ELECTRIC_BACKUP, v.element);
-  wire(DeviceReading::HOT_WATER_HEAT_PUMP, v.heat_pump);
+  wire(DeviceReading::HOT_WATER_HEAT_PUMP_BYTES, v.heat_pump);
   wire(DeviceReading::HOT_WATER_CAPABILITIES, v.capabilities);
   wire(DeviceReading::HOT_WATER_BOOST, v.boost);
   wire(DeviceReading::HOT_WATER_AWAY, v.away);

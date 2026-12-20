@@ -34,6 +34,7 @@
 #include "device_readings.h"
 #include "proto_frame.h"
 #include "device_heater_clock.h"
+#include "device_heater_push.h"
 #include "device_heating.h"
 #include "device_heating_profiles.h"
 #include "device_transfer_tables.h"
@@ -323,7 +324,7 @@ class IOHomeControlComponent : public Component,
   /// Set the band the co-processor is asked for, "io_2g4" or "io_868" (`bridle_band:` in YAML).
   void set_bridle_band(const std::string &band) { this->bridle_band_ = band; }
 #endif
-  /// Set radio type ("sx1276", "sx1262", "lr1121" or "bridle"); required by the YAML schema.
+  /// Set radio type ("sx1276", "sx1276_software", "sx1262", "lr1121" or "bridle"); required by the YAML schema.
   void set_radio_type(const std::string &type) { this->radio_type_ = type; }
   /// Set the SX1262/LR1121 TCXO control-voltage code (0-based, `TCXO_VOLTAGE_OPTIONS` in
   /// `hub_validators.py`: `1_6V`=0x00 .. `3_3V`=0x07), or `TCXO_VOLTAGE_NONE` (0xFF) for a board with a
@@ -755,8 +756,8 @@ class IOHomeControlComponent : public Component,
     this->heater_controller_.set_device_temperature_range(device_id, min_c, max_c);
   }
   /// @brief Keep the length the user set for a timed run. @see HeaterController::set_run_length()
-  void set_run_length(const std::string &device_id, DeviceReading reading, float minutes) override {
-    this->heater_controller_.set_run_length(device_id, reading, minutes);
+  void set_run_length(const std::string &device_id, DeviceReading reading, float length) override {
+    this->heater_controller_.set_run_length(device_id, reading, length);
   }
   /// @brief Have every poll of a heater read the registers of one more reading.
   /// @see HeaterController::enable_device_reading()
@@ -777,6 +778,11 @@ class IOHomeControlComponent : public Component,
   /// @see HeaterController::enable_heating_slots()
   void enable_heating_slots(const std::string &device_id) override {
     this->heater_controller_.enable_heating_slots(device_id);
+  }
+  /// @brief Mark an electric water heater whose model name a text sensor shows.
+  /// @see HeaterController::enable_model_name()
+  void enable_model_name(const std::string &device_id) override {
+    this->heater_controller_.enable_model_name(device_id);
   }
   /// @brief Queue an async position update; returns immediately, executed in loop().
   ///
@@ -1531,6 +1537,8 @@ class IOHomeControlComponent : public Component,
   ///                      even on failure, to the best-known name for error messages).
   /// @return Newly allocated RadioDriver, or nullptr if pin validation or allocation failed.
   RadioDriver *select_and_construct_radio_(const char **chip_name_out);
+  /// The SX1276 driver that frames in hardware, or with `software` the one that frames in software (ADR 0170).
+  RadioDriver *construct_sx1276_(bool software);
 
   /// @brief Emit the 1W controller identities to the config dump — node, class, and the resolved
   /// ACEI / broadcast (ADR 0031). Factored out of dump_config() to keep its cognitive complexity
@@ -1546,6 +1554,11 @@ class IOHomeControlComponent : public Component,
   /// `linked_remotes:` and the devices each one is linked to. `drives:` links share the registry's
   /// remote map but are left out here; dump_oneway_driven_devices_() lists them.
   void dump_linked_remotes_config_() const;
+  /// @brief Emit the Heater Push Sub-nodes section of the config dump (`sub_node_id:` bindings).
+  void dump_push_sub_nodes_config_() const;
+  /// @brief Handle an inbound 2W CMD_WRITE_PRIVATE (0x20) push frame from an opted-in heater sub-node.
+  /// @return true when the frame was an opted-in, allowlisted push write and was handled here.
+  bool try_handle_heater_push_write_(const IoFrame &frame, uint32_t rx_freq_hz);
   /// @brief Whether @p node_id is the address of a configured one-way identity.
   ///
   /// The registry stores a `drives:` link under the identity's address, next to the real remote
@@ -1588,7 +1601,8 @@ class IOHomeControlComponent : public Component,
   // --- Configuration (from YAML) ---
   std::string node_id_str_;
   std::string system_key_str_;
-  std::string radio_type_;  ///< "sx1276", "sx1262", "lr1121" or "bridle"; required by the YAML schema.
+  std::string
+      radio_type_;  ///< "sx1276", "sx1276_software", "sx1262", "lr1121" or "bridle"; required by the YAML schema.
 #ifdef IOHOME_BRIDLE
   /// dump_config() lines of a Bridle co-processor: its UART, band, trace switch and requested TX power.
   void dump_bridle_config_();
@@ -1752,6 +1766,10 @@ class IOHomeControlComponent : public Component,
   };
   /// Subscribers to remote presses; one per one-way cover that lists `follows:` senders.
   std::vector<OneWayPressSubscription> oneway_press_subscriptions_;
+  /// Rate limiter capping outbound 0x21 ACKs for opted-in heater push sub-nodes.
+  PushAckRateLimiter push_ack_limiter_;
+  /// Keeps a burst of heater pushes from moving its authenticated verify poll back (one poll per burst).
+  PushVerifyPollGate push_verify_gate_;
 };
 
 // ----------------------------------------------------------------------------

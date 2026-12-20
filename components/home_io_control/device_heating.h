@@ -84,8 +84,11 @@ enum class DeviceRegister : uint8_t {
   TOWEL_TEMPERATURE_IN_FORCE,  ///< Register 0x0137, read-only: the temperature a towel dryer holds right now, tenths of
                                ///< a degree. Only a temperature while no boost or drying runs (it reads 1 and 2 there).
                                ///< \todo Confirm on a second towel dryer (the reads so far are from one unit).
-  ECO_SETBACK,                 ///< Register 0x0104, read-only: how far below the comfort setpoint a towel dryer's eco
-                               ///< period heats, tenths of a kelvin.
+  ECO_SETBACK,                 ///< Register 0x0104, read/write: how far below the comfort setpoint an eco period heats,
+                               ///< tenths of a kelvin (a towel dryer's, an Atlantic Divali's). Written and read back by
+                               ///< `set_eco_setback` (ADR 0174): 2.0 to 9.0 in steps of 0.5, the range and step a
+                               ///< Divali's display offers. Read on two Divali radiators as their displays showed it.
+                               ///< \todo Confirm a write on hardware.
   NIGHT_LIGHT,                 ///< Register 0x0144, read/write: a heater's night light on (1) or off (0).
   NIGHT_LIGHT_BRIGHTNESS,  ///< Register 0x0142, read/write: the night light's brightness, 16-bit, 0-10000 on the wire.
                            ///< Written and read as a percentage on HEATING_NIGHT_LIGHT_SCALE. A write dims the
@@ -189,9 +192,9 @@ enum class DeviceRegister : uint8_t {
   DHW_HEATING,             ///< Family 0x00, register 0x21, read-only: what is heating, eight bytes. Byte 0 is on
                            ///< while the heater heats at all, byte 2 while the electric element runs (during
                            ///< a boost only), bytes 3 and 4 while the heat pump runs (always set together) on a
-                           ///< Calypso Connecté and an Explorer V4. An Atlantic Calypso Split V2 sets byte 0 while it
-                           ///< heats, with the heat pump alone or with the element, and never sets bytes 3 and 4
-                           ///< (issue #308).
+                           ///< Calypso Connecté and an Explorer V4. An Atlantic Calypso Split V2 sets byte 0 while its
+                           ///< heat pump runs, alone or in a boost, leaves it clear while the element heats alone, and
+                           ///< never sets bytes 3 and 4 (issue #308).
                            ///< No typed value of its own: each of those is a reading that is a slice of it.
   DHW_BOOST_DURATION,      ///< Family 0x00, register 0x00, read/write: a water heater's boost duration, one byte.
                            ///< It read 1 during a boost started on the display and 0 before and after it. A
@@ -255,6 +258,39 @@ enum class DeviceRegister : uint8_t {
   /// offered (issue #198). A reading with a write row of its own, and the register only that reading reads.
   /// \todo Experimental: nobody has written it.
   DHW_OPERATING_RANGE,
+  /// Family 0x00, register 0x01, read-only: the hot water a Thermor Malicio holds, as litres at 40 C, 16-bit
+  /// big-endian: it falls slowly at rest, drops when water is drawn and rises while the heater heats. It matched the
+  /// volume the vendor's cloud showed nine reads out of nine (corpus `thermor_malicio_exchange_bridge_register_reads`).
+  /// \todo Experimental: read on one heater only.
+  DHW_HOT_WATER_VOLUME,
+  /// Family 0x00, register 0x02, read-only: a Thermor Malicio's fault, four bytes: a type, a code, a family letter and
+  /// a minor code (`04 FF 57 FF`: code 255, no fault, as the vendor's cloud showed; corpus
+  /// `thermor_malicio_exchange_bridge_register_reads`). No typed value of its own: the code is a reading that is a
+  /// slice of it. \todo Experimental: no fault has been seen yet.
+  DHW_FAULT,
+  /// Family 0x00, register 0x45, read-only: a second water temperature of a Thermor Malicio, which has two tanks, an
+  /// element and a probe in each, signed big-endian tenths of a degree (corpus
+  /// `thermor_malicio_exchange_bridge_register_reads`). Likely the tank the cold water comes in by, which cooled from
+  /// 42.8 to 38.9 C
+  /// when 35 L were drawn while the water temperature (register 0x17, the other tank) stayed at 43.4 C. The heater
+  /// heats one tank at a time: it rose from 20.7 to 48.8 C while DHW_HEATING_POWER read 1000 W and 0x17 stayed near
+  /// 46 C, and stayed at 38.9 C while 0x17 rose from 42.6 to 54.4 C at 1500 W, as the contributor observed.
+  /// \todo Experimental: read on one heater only.
+  DHW_SECOND_TEMPERATURE,
+  /// Family 0x00, register 0x0C, read-only: the anti-legionella setting, one byte, shown as read. On an Atlantic
+  /// heat-pump water heater it is the number of cycles a month, 0 while they are off: 0, 1 and 2 followed the installer
+  /// menu of a Calypso Split V2 (issue #308), and the value matched the settings of a Calypso Connecte (issue #198,
+  /// corpus `atlantic_calypso_exchange_tank_size_anti_legionella_read`) and of two more units (issue #313). A Thermor
+  /// Malicio answers 1 (corpus `thermor_malicio_exchange_bridge_register_reads`).
+  /// \todo Experimental on the Thermor Malicio, read on one heater only: whether it is a switch or a count there is
+  ///       open. Experimental on the Explorer V4: nobody has read it there.
+  DHW_ANTI_LEGIONELLA,
+  /// Family 0x00, register 0x08, read-only: the tank size of an Atlantic heat-pump water heater in litres, 16-bit
+  /// big-endian: `00 C8` is 200 on a Calypso Connecte (issue #198, corpus
+  /// `atlantic_calypso_exchange_tank_size_anti_legionella_read`) and on two Split V2 units (issues #308 and #313),
+  /// `00 64` is 100 on a wall-mounted unit (issue #313), each the size of the tank.
+  /// \todo Experimental on the Explorer V4: nobody has read it there.
+  DHW_TANK_SIZE,
   /// Register 0x0140, read-only: what a towel dryer's room sensors measure. Seven bytes (HEATING_ROOM_SENSORS_SIZE): a
   /// presence byte that the hub does not read (ROOM_OCCUPANCY is the one source of presence), then the light level as
   /// an unsigned 16-bit word, the relative humidity in tenths of a percent as an unsigned 16-bit word and the
@@ -360,6 +396,13 @@ constexpr float HEATING_TEMP_MIN_C = 7.0F;
 /// maximum setpoint register (tests/corpus/captures/exchange/atlantic_agilia_exchange_status_read.yaml).
 /// No setpoint above 25.5 °C (a non-zero high byte) has been written on hardware yet.
 constexpr float HEATING_TEMP_MAX_C = 28.0F;
+
+/// @brief Smallest eco setback a write may carry, in kelvin: the low end an Atlantic Divali's display offers (-2.0).
+constexpr float ECO_SETBACK_MIN_K = 2.0F;
+/// @brief Largest eco setback a write may carry, in kelvin: the high end an Atlantic Divali's display offers (-9.0).
+constexpr float ECO_SETBACK_MAX_K = 9.0F;
+/// @brief The step of the eco setback, in kelvin: the display's step. A write between two steps is refused.
+constexpr float ECO_SETBACK_STEP_K = 0.5F;
 
 /// @brief Payload byte at index 2: the high byte of the 16-bit register number of a heater, `0x01`.
 constexpr uint8_t HEATING_REGISTER_HIGH_BYTE = 0x01;
@@ -504,6 +547,9 @@ struct DeviceRegisterRow {
   /// The action's read of this function shows the decoded value in its message, not only that the device
   /// answered (the window sensor).
   bool action_shows_value{false};
+  /// The `heating_control` action reads the register back after each write and answers `verified`; a write that is
+  /// not acknowledged or not read back as written is sent again (HeaterController::write_heating_register_verified()).
+  bool action_reads_back{false};
   // NOLINTBEGIN(readability-redundant-member-init): g++'s -Wmissing-field-initializers wants the member
   // initializer before a row may leave the field out.
   /// Tenths registers and the duration registers: the values a write may carry.
@@ -593,6 +639,12 @@ std::optional<ValueForm> device_register_form(DeviceRegister fn);
 /// @param fn Function.
 /// @return true for a register whose read the action answers with its value (the window sensor).
 bool device_register_action_shows_value(DeviceRegister fn);
+
+/// @brief Whether the `heating_control` action reads a register back after writing it
+/// (DeviceRegisterRow::action_reads_back).
+/// @param fn Function.
+/// @return true for a writable register the action reads back after each write (the eco setback).
+bool device_register_action_reads_back(DeviceRegister fn);
 
 /// @brief How the value of a register maps onto the bytes of its reply.
 /// @param fn Function.
