@@ -222,7 +222,7 @@ bool IOHomeControlComponent::try_handle_heater_push_write_(const IoFrame &frame,
   if (store_register_reply(*dev, push->fn, push->value_bytes)) {
     const std::optional<float> decoded = register_value(*dev, push->fn);
     ESP_LOGI(detail::TAG, "Device %s: push %s=%.1f from %s (ack=%s)", heater_id.c_str(), device_register_name(push->fn),
-             static_cast<double>(decoded.value_or(0.0F)), src_id.c_str(), YESNO(ack_sent));
+             static_cast<double>(decoded.value_or(0.0F)), src_id.c_str(), detail::yes_no(ack_sent));
     this->notify_device_update_(heater_id);
   }
   (void) arm_verify_poll();
