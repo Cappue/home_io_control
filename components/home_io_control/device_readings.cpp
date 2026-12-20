@@ -36,6 +36,10 @@ template<class... Fs> struct Overloaded : Fs... {
 constexpr DeviceRegister RUN_REMAINING_REGISTERS[] = {DeviceRegister::BOOST_REMAINING,
                                                       DeviceRegister::DRYING_REMAINING};
 
+/// The register a water heater's heating flags are bytes of, which whether it heats and whether its heat pump runs
+/// need polled.
+constexpr DeviceRegister DHW_HEATING_REGISTERS[] = {DeviceRegister::DHW_HEATING};
+
 /// The comfort-setpoint register, which the opt-in comfort_setpoint reading derives from (already polled EVERY_POLL).
 constexpr DeviceRegister COMFORT_SETPOINT_REGISTERS[] = {DeviceRegister::COMFORT_SETPOINT};
 
@@ -58,6 +62,9 @@ constexpr RegisterPart ROOM_TEMPERATURE_PART{
 constexpr RegisterPart HEAT_PUMP_HOURS_PART{.first = 0, .length = 2, .codec = ValueCodec::U16_BE};
 constexpr RegisterPart ELECTRIC_BACKUP_HOURS_PART{.first = 2, .length = 2, .codec = ValueCodec::U16_BE};
 
+/// The code of a Thermor Malicio's fault, the second byte of DeviceRegister::DHW_FAULT: 255 while it reports none.
+constexpr RegisterPart FAULT_CODE_PART{.first = 1, .length = 1, .codec = ValueCodec::BOUNDED_BYTE, .max_value = 255};
+
 /// The two ends of an electric storage water heater's manual shower count, slices of DeviceRegister::DHW_SHOWER_RANGE.
 constexpr RegisterPart SHOWERS_LOWEST_PART{.first = 0, .length = 2, .codec = ValueCodec::U16_BE};
 constexpr RegisterPart SHOWERS_HIGHEST_PART{.first = 2, .length = 2, .codec = ValueCodec::U16_BE};
@@ -73,6 +80,8 @@ constexpr uint8_t STATUS_FIELD_ON = 1;
 std::optional<float> remaining_time_of_active_run(const IoDevice &dev);
 std::optional<float> comfort_setpoint_of(const IoDevice &dev);
 std::optional<float> battery_low_of(const IoDevice &dev);
+std::optional<float> dhw_heating_of(const IoDevice &dev);
+std::optional<float> dhw_heat_pump_of(const IoDevice &dev);
 const char *battery_state_value_name(uint8_t value);
 const char *boiler_heating_mode_name(uint8_t value);
 std::optional<uint8_t> boiler_heating_mode_code(std::string_view name);
@@ -105,7 +114,13 @@ constexpr DeviceReading BOILER_OVERRIDE_TARGET_WRITE_CHANGES[] = {DeviceReading:
 
 /// The readings a start or end of a boiler's override changes: the target in force and the period.
 constexpr DeviceReading BOILER_OVERRIDE_WRITE_CHANGES[] = {DeviceReading::ATLANTIC_HEATING_TARGET,
-                                                           DeviceReading::BOILER_HEATING_PERIOD};
+                                                           DeviceReading::BOILER_HEATING_PERIOD,
+                                                           DeviceReading::BOILER_OVERRIDE_TIME_LEFT};
+
+/// The length of a boiler's override that the user set.
+std::optional<float> boiler_override_duration(const IoDevice &dev) {
+  return run_length_setting(dev, DeviceReading::BOILER_OVERRIDE_DURATION);
+}
 
 /// The readings a water heater's mode write changes (ValueWrite::changes): the heater chooses its own target in
 /// automatic mode and holds its manual one otherwise, so the target is read right after the mode is written.
@@ -235,6 +250,41 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .value_name = dhw_operating_range_name,
      .value_for_name = dhw_operating_range_code,
      .write = ValueWrite{.target = RegisterWrite{.fn = DeviceRegister::DHW_OPERATING_RANGE}, .after_read = true}},
+    // A Thermor Malicio's readings (corpus `thermor_malicio_exchange_bridge_register_reads`), named from the states
+    // its vendor's cloud showed when its bridge read them; a Sauter Guelma has not been seen to answer them.
+    {.name = "hot_water_volume",
+     .source = RegisterSource{.fn = DeviceRegister::DHW_HOT_WATER_VOLUME},
+     .reading = DeviceReading::HOT_WATER_VOLUME,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::HOT_WATER_REGISTERS_GUELMA},
+    {.name = "hot_water_fault_code",
+     .source = RegisterSource{.fn = DeviceRegister::DHW_FAULT, .part = FAULT_CODE_PART},
+     .reading = DeviceReading::HOT_WATER_FAULT_CODE,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::HOT_WATER_REGISTERS_GUELMA},
+    {.name = "hot_water_second_temperature",
+     .source = RegisterSource{.fn = DeviceRegister::DHW_SECOND_TEMPERATURE},
+     .reading = DeviceReading::HOT_WATER_SECOND_TEMPERATURE,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::HOT_WATER_REGISTERS_GUELMA},
+    // The setting is shown as read: 1 on the one heater seen (corpus `thermor_malicio_exchange_bridge_register_reads`).
+    {.name = "hot_water_anti_legionella",
+     .source = RegisterSource{.fn = DeviceRegister::DHW_ANTI_LEGIONELLA},
+     .reading = DeviceReading::HOT_WATER_ANTI_LEGIONELLA,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::HOT_WATER_REGISTERS_GUELMA},
+    // A heat-pump water heater keeps the cycles a month in the same register (issues #308 and #313), and its tank size
+    // in one of its own.
+    {.name = "hot_water_anti_legionella_calypso",
+     .source = RegisterSource{.fn = DeviceRegister::DHW_ANTI_LEGIONELLA},
+     .reading = DeviceReading::HOT_WATER_ANTI_LEGIONELLA,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::HOT_WATER_REGISTERS_CALYPSO},
+    {.name = "hot_water_tank_size",
+     .source = RegisterSource{.fn = DeviceRegister::DHW_TANK_SIZE},
+     .reading = DeviceReading::HOT_WATER_TANK_SIZE,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::HOT_WATER_REGISTERS_CALYPSO},
     // A towel dryer's room sensors (issues #263 and #285): three slices of one register, so one read feeds them
     // all. A dryer without the sensors answers a pattern that the register refuses as a whole.
     {.name = "room_humidity",
@@ -368,9 +418,12 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .reading = DeviceReading::STATUS_ROOM_TEMPERATURE,
      .poll = ReadingPoll::NOT_POLLED},
     // A water heater (issue #198): its registers in the order the poll reads them, then the readings its status read
-    // answers. The three heating readings are bytes of one register: byte 0 is on while the heater heats at all, byte 2
-    // while the element runs (during a boost only) and bytes 3 and 4 while the heat pump runs (always set together). A
-    // heater without the heat pump bytes (DeviceFeature::HOT_WATER_REPORTS_HEAT_PUMP) has no heat pump reading.
+    // answers. The heating readings are bytes of one register, in one of two layouts. With the heat pump bytes
+    // (DeviceFeature::HOT_WATER_REPORTS_HEAT_PUMP), as on the Calypso Connecté, byte 0 is on while the heater heats at
+    // all, byte 2 while the element runs (during a boost only) and bytes 3 and 4 while the heat pump runs (always set
+    // together). With the heat pump in byte 0 (DeviceFeature::HOT_WATER_HEAT_PUMP_FIRST_BYTE), as on the Calypso
+    // Split V2, byte 2 is the element too and the bytes 3 and 4 stay clear (issue #308). Whether the heater heats and
+    // whether its heat pump runs are worked out from the bytes in the layout the device has.
     {.name = "hot_water_temperature",
      .source = RegisterSource{.fn = DeviceRegister::DHW_WATER_TEMPERATURE},
      .reading = DeviceReading::HOT_WATER_TEMPERATURE,
@@ -405,20 +458,21 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
                     .rounding = ValueRounding{.policy = RoundingPolicy::EXACT, .step = DHW_EXPLORER_V4_TARGET_STEP_C}}},
     // The Atlantic Calypso Split V2's target: the main parameter is one of three values (50, 52 and 55 C) that fit no
     // scale, and the heater pulls a written value to the nearest of them, so a target between two is rounded to the
-    // nearest step here too. Any other main parameter is no target.
+    // nearest step here too. Any other main parameter is no target. In automatic mode it heats to a fixed 55 C.
     {.name = "hot_water_target_status_steps",
      .source =
          StatusMainParameterSource{.form = StatusValueForm::TEMPERATURE,
                                    .range = ValueRange{DHW_CALYPSO_SPLIT_TARGET_MIN_C, DHW_CALYPSO_SPLIT_TARGET_MAX_C},
-                                   .knots = DHW_CALYPSO_SPLIT_TARGET_KNOTS},
+                                   .knots = DHW_CALYPSO_SPLIT_TARGET_KNOTS,
+                                   .automatic_target = DHW_CALYPSO_SPLIT_AUTOMATIC_TARGET_C},
      .reading = DeviceReading::HOT_WATER_TARGET,
      .poll = ReadingPoll::NOT_POLLED,
      .feature = DeviceFeature::HOT_WATER_TARGET_STATUS_STEPS,
      .write = ValueWrite{.target = MainParameterWrite{}, .rounding = ValueRounding{.policy = RoundingPolicy::NEAREST}}},
-    {.name = "hot_water_heating",
+    {.name = "hot_water_heating_first_byte",
      .source = RegisterSource{.fn = DeviceRegister::DHW_HEATING,
                               .part = RegisterPart{.first = 0, .length = 1, .codec = ValueCodec::ANY_NONZERO}},
-     .reading = DeviceReading::HOT_WATER_HEATING,
+     .reading = DeviceReading::HOT_WATER_HEATING_FIRST_BYTE,
      .poll = ReadingPoll::EVERY_POLL,
      .feature = DeviceFeature::HOT_WATER_REGISTERS_CALYPSO},
     {.name = "hot_water_electric_backup",
@@ -427,12 +481,22 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .reading = DeviceReading::HOT_WATER_ELECTRIC_BACKUP,
      .poll = ReadingPoll::EVERY_POLL,
      .feature = DeviceFeature::HOT_WATER_REGISTERS_CALYPSO},
-    {.name = "hot_water_heat_pump",
+    {.name = "hot_water_heat_pump_bytes",
      .source = RegisterSource{.fn = DeviceRegister::DHW_HEATING,
                               .part = RegisterPart{.first = 3, .length = 2, .codec = ValueCodec::ANY_NONZERO}},
-     .reading = DeviceReading::HOT_WATER_HEAT_PUMP,
+     .reading = DeviceReading::HOT_WATER_HEAT_PUMP_BYTES,
      .poll = ReadingPoll::EVERY_POLL,
      .feature = DeviceFeature::HOT_WATER_REPORTS_HEAT_PUMP},
+    {.name = "hot_water_heating",
+     .source = DerivedSource{.value = dhw_heating_of, .polls = DHW_HEATING_REGISTERS, .codec = ValueCodec::BINARY},
+     .reading = DeviceReading::HOT_WATER_HEATING,
+     .poll = ReadingPoll::EVERY_POLL,
+     .feature = DeviceFeature::HOT_WATER_REGISTERS_CALYPSO},
+    {.name = "hot_water_heat_pump",
+     .source = DerivedSource{.value = dhw_heat_pump_of, .polls = DHW_HEATING_REGISTERS, .codec = ValueCodec::BINARY},
+     .reading = DeviceReading::HOT_WATER_HEAT_PUMP,
+     .poll = ReadingPoll::EVERY_POLL,
+     .feature = DeviceFeature::HOT_WATER_REGISTERS_CALYPSO},
     {.name = "hot_water_boost_duration",
      .source = RegisterSource{.fn = DeviceRegister::DHW_BOOST_DURATION},
      .reading = DeviceReading::HOT_WATER_BOOST_DURATION,
@@ -679,6 +743,30 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .poll = ReadingPoll::WHEN_ASKED,
      .feature = DeviceFeature::HEAT_PUMP_OUTDOOR_TEMPERATURE,
      .stale = ReadingStale::DROP},
+    // The heat pump's saved hot-water Comfort and Eco presets (second installation in issue #244): a marker and one
+    // whole degree (`80 37` is 55). They are not the active target at 0x0104, and the hub only reads them.
+    {.name = "heat_pump_hot_water_comfort_target",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP,
+                                .offset = 0x0101,
+                                .first = 0,
+                                .length = 2,
+                                .codec = ValueCodec::MARKED_BYTE,
+                                .max_value = 0},
+     .reading = DeviceReading::HEAT_PUMP_HOT_WATER_COMFORT_TARGET,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::HEAT_PUMP_HOT_WATER_PRESETS,
+     .stale = ReadingStale::KEEP},
+    {.name = "heat_pump_hot_water_eco_target",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP,
+                                .offset = 0x0102,
+                                .first = 0,
+                                .length = 2,
+                                .codec = ValueCodec::MARKED_BYTE,
+                                .max_value = 0},
+     .reading = DeviceReading::HEAT_PUMP_HOT_WATER_ECO_TARGET,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::HEAT_PUMP_HOT_WATER_PRESETS,
+     .stale = ReadingStale::KEEP},
     // The temperatures an Atlantic heat pump and an Atlantic boiler share (capability ATLANTIC_TEMPERATURES), one
     // entry of the data object each: the marker byte and then signed tenths of a degree (`80 00 B8` is 18.4), or one
     // whole degree for the hot-water target (`80 41` is 65). On the heat pump 0x00F0 holds the active target of each
@@ -977,7 +1065,8 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
                          .guard = WriteGuard{.reading = DeviceReading::BOILER_ZONE_COUNT,
                                              .test = WriteGuardTest::EQUALS,
                                              .value = 1},
-                         .changes = BOILER_OVERRIDE_WRITE_CHANGES}},
+                         .changes = BOILER_OVERRIDE_WRITE_CHANGES,
+                         .run_length = DeviceReading::BOILER_OVERRIDE_DURATION}},
     // `80 01` on a boiler with one zone.
     {.name = "boiler_zone_count",
      .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
@@ -990,6 +1079,26 @@ constexpr DeviceReadingRow DEVICE_READINGS[] = {
      .poll = ReadingPoll::WHEN_ASKED,
      .feature = DeviceFeature::BOILER_TEMPERATURES,
      .stale = ReadingStale::KEEP},
+    {.name = "boiler_override_time_left",
+     .source = DataObjectSource{.recipe = TRANSFER_RECIPE_ATLANTIC_BOILER,
+                                .offset = 0x012C,
+                                .first = 0,
+                                .length = 5,
+                                .codec = ValueCodec::MARKED_U32_BE,
+                                .max_value = 0},
+     .reading = DeviceReading::BOILER_OVERRIDE_TIME_LEFT,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .stale = ReadingStale::DROP},
+    // The boiler takes the length when an override starts and answers a read of it with one byte, so the length is the
+    // one the user set, which the hub keeps.
+    {.name = "boiler_override_duration",
+     .source = DerivedSource{.value = boiler_override_duration, .polls = {}},
+     .reading = DeviceReading::BOILER_OVERRIDE_DURATION,
+     .poll = ReadingPoll::WHEN_ASKED,
+     .feature = DeviceFeature::BOILER_TEMPERATURES,
+     .stale = ReadingStale::KEEP,
+     .write = ValueWrite{.target = TransferEntryWrite{TRANSFER_WRITE_BOILER_OVERRIDE_DURATION}}},
 };
 
 /// The rows every lookup walks: DEVICE_READINGS, or the rows of a ScopedReadingTable.
@@ -1057,6 +1166,11 @@ const char *boiler_heating_mode_name(uint8_t value) {
       return "scheduling";
     case BoilerHeatingMode::STOP:
       return "stop";
+    case BoilerHeatingMode::MANUAL:
+    case BoilerHeatingMode::EXTERNAL_SCHEDULING:
+    case BoilerHeatingMode::AUTO:
+    case BoilerHeatingMode::ABSENCE:
+      break;
   }
   return BOILER_HEATING_MODE_OTHER;
 }
@@ -1119,6 +1233,33 @@ static_assert(static_cast<uint16_t>(BoilerHotWaterMode::ECO) == BOILER_HOT_WATER
 static_assert(static_cast<uint16_t>(BoilerHeatingMode::STOP) == BOILER_HEATING_MODE_MAX,
               "the write entry of the heating mode takes every value up to the highest mode");
 
+/// @brief 1 while a water heater heats at all, 0 while it does not, none until its heating register was read.
+/// @details With the heat pump in byte 0 (DeviceFeature::HOT_WATER_HEAT_PUMP_FIRST_BYTE) the heater heats while byte 0
+///          or the element's byte 2 is set: a Calypso Split V2 heating with its element alone leaves byte 0 clear
+///          (issue #308). Otherwise byte 0 says it.
+std::optional<float> dhw_heating_of(const IoDevice &dev) {
+  const int first = reading_wire(dev, DeviceReading::HOT_WATER_HEATING_FIRST_BYTE);
+  if (!has_feature(dev.features, DeviceFeature::HOT_WATER_HEAT_PUMP_FIRST_BYTE))
+    return first < 0 ? std::nullopt : std::optional<float>(first != 0 ? 1.0F : 0.0F);
+  const int element = reading_wire(dev, DeviceReading::HOT_WATER_ELECTRIC_BACKUP);
+  if (first < 0 || element < 0)
+    return std::nullopt;
+  return (first != 0 || element != 0) ? 1.0F : 0.0F;
+}
+
+/// @brief 1 while a water heater's heat pump runs, 0 while it does not, none until its heating register was read and
+///        on a heater that reports neither heat pump layout.
+std::optional<float> dhw_heat_pump_of(const IoDevice &dev) {
+  DeviceReading source = DeviceReading::HOT_WATER_HEAT_PUMP_BYTES;
+  if (has_feature(dev.features, DeviceFeature::HOT_WATER_HEAT_PUMP_FIRST_BYTE)) {
+    source = DeviceReading::HOT_WATER_HEATING_FIRST_BYTE;
+  } else if (!has_feature(dev.features, DeviceFeature::HOT_WATER_REPORTS_HEAT_PUMP)) {
+    return std::nullopt;
+  }
+  const int value = reading_wire(dev, source);
+  return value < 0 ? std::nullopt : std::optional<float>(value != 0 ? 1.0F : 0.0F);
+}
+
 /// @brief 1 while the device reports a low battery, 0 while it reports normal or full, none while it reports nothing.
 std::optional<float> battery_low_of(const IoDevice &dev) {
   switch (battery_state_of(dev)) {
@@ -1165,6 +1306,12 @@ ValueCodec reading_codec(const DeviceReadingRow &row) {
 }
 
 }  // namespace
+
+bool reading_is_run_length_of_write(const IoDevice &dev, DeviceReading reading) {
+  return std::ranges::any_of(active_table, [&](const DeviceReadingRow &row) {
+    return row.write && row.write->run_length == reading && device_can_have_reading(dev, row);
+  });
+}
 
 ReadingValueKind reading_value_kind(const DeviceReadingRow &row) {
   if (row.value_name != nullptr)

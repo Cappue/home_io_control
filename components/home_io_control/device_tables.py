@@ -83,6 +83,7 @@ FEATURES = (
     "NO_STATUS_READ",
     "HEAT_PUMP_ENERGY",
     "HEAT_PUMP_OUTDOOR_TEMPERATURE",
+    "HEAT_PUMP_HOT_WATER_PRESETS",
     "HEAT_PUMP_SECOND_ZONE",
     "ATLANTIC_TEMPERATURES",
     "BOILER_TEMPERATURES",
@@ -110,6 +111,7 @@ FEATURES = (
     "HOT_WATER_READABLE_CLOCK",
     "HOT_WATER_HEATING_PROGRAM",
     "SUN_AND_BATTERY_LEVEL",
+    "HOT_WATER_HEAT_PUMP_FIRST_BYTE",
     "PROGRAMME_SETPOINTS",
 )
 
@@ -190,9 +192,11 @@ DEVICE_READINGS = {
     "STATUS_ROOM_TEMPERATURE": {"feature": None, "source": "status", "platform": "climate", "registers": (), "key": None, "entity": None},
     "HOT_WATER_TEMPERATURE": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "register", "platform": "water_heater", "registers": ("DHW_WATER_TEMPERATURE",), "key": "water_temperature", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement"},
     "HOT_WATER_MODE": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "register", "platform": "water_heater", "registers": ("DHW_MODE",), "key": None, "entity": None},
-    "HOT_WATER_HEATING": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "register", "platform": "water_heater", "registers": ("DHW_HEATING",), "key": "heating", "entity": "binary_sensor", "device_class": "running"},
+    "HOT_WATER_HEATING": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "derived", "platform": "water_heater", "registers": ("DHW_HEATING",), "key": "heating", "entity": "binary_sensor", "device_class": "running"},
     "HOT_WATER_ELECTRIC_BACKUP": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "register", "platform": "water_heater", "registers": ("DHW_HEATING",), "key": "electric_backup_running", "entity": "binary_sensor", "device_class": "running"},
-    "HOT_WATER_HEAT_PUMP": {"feature": "HOT_WATER_REPORTS_HEAT_PUMP", "source": "register", "platform": "water_heater", "registers": ("DHW_HEATING",), "key": "heat_pump_running", "entity": "binary_sensor", "device_class": "running"},
+    "HOT_WATER_HEAT_PUMP": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "derived", "platform": "water_heater", "registers": ("DHW_HEATING",), "key": "heat_pump_running", "entity": "binary_sensor", "device_class": "running"},
+    "HOT_WATER_HEATING_FIRST_BYTE": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "register", "platform": "water_heater", "registers": ("DHW_HEATING",), "key": None, "entity": None},
+    "HOT_WATER_HEAT_PUMP_BYTES": {"feature": "HOT_WATER_REPORTS_HEAT_PUMP", "source": "register", "platform": "water_heater", "registers": ("DHW_HEATING",), "key": None, "entity": None},
     "HOT_WATER_BOOST_DURATION": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "register", "platform": "water_heater", "registers": ("DHW_BOOST_DURATION",), "key": None, "entity": None},
     "HOT_WATER_AWAY_DURATION": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "register", "platform": "water_heater", "registers": ("DHW_AWAY_DURATION",), "key": None, "entity": None},
     "HOT_WATER_ENERGY": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "register", "platform": "water_heater", "registers": ("DHW_ENERGY",), "key": "energy", "entity": "sensor", "unit": "kWh", "accuracy": 3, "device_class": "energy", "state_class": "total_increasing"},
@@ -230,14 +234,16 @@ DEVICE_READINGS = {
     "HEAT_PUMP_HEATING_ENERGY": {"feature": "HEAT_PUMP_ENERGY", "source": "data_object", "platform": "sensor", "registers": (), "key": "heating_energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing", "update_interval_ms": 3600000},
     "HEAT_PUMP_HOT_WATER_ENERGY": {"feature": "HEAT_PUMP_ENERGY", "source": "data_object", "platform": "sensor", "registers": (), "key": "hot_water_energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing", "update_interval_ms": 3600000},
     "HEAT_PUMP_OUTDOOR_TEMPERATURE": {"feature": "HEAT_PUMP_OUTDOOR_TEMPERATURE", "source": "data_object", "platform": "sensor", "registers": (), "key": "outdoor_temperature", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 600000},
+    "HEAT_PUMP_HOT_WATER_COMFORT_TARGET": {"feature": "HEAT_PUMP_HOT_WATER_PRESETS", "source": "data_object", "platform": "sensor", "registers": (), "key": "hot_water_comfort_target", "entity": "sensor", "unit": "°C", "accuracy": 0, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 3600000},
+    "HEAT_PUMP_HOT_WATER_ECO_TARGET": {"feature": "HEAT_PUMP_HOT_WATER_PRESETS", "source": "data_object", "platform": "sensor", "registers": (), "key": "hot_water_eco_target", "entity": "sensor", "unit": "°C", "accuracy": 0, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 3600000},
     "ATLANTIC_ZONE_TEMPERATURE": {"feature": "ATLANTIC_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "zone_temperature", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 600000},
     "ATLANTIC_HEATING_TARGET": {"feature": "ATLANTIC_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "heating_target", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 600000},
     "BOILER_COMFORT_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "comfort_target", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 3600000, "setting_key": "comfort_target_setting", "setting_entity": "number", "setting_min": 5.0, "setting_max": 35.0, "setting_step": 0.5},
     "BOILER_ECO_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "eco_target", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 3600000, "setting_key": "eco_target_setting", "setting_entity": "number", "setting_min": 5.0, "setting_max": 35.0, "setting_step": 0.5},
     "ATLANTIC_HOT_WATER_TARGET": {"feature": "ATLANTIC_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "hot_water_target", "entity": "sensor", "unit": "°C", "accuracy": 0, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 3600000},
     "BOILER_HEATING_MODE": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "update_interval_ms": 600000, "setting_key": "heating_mode", "setting_entity": "select", "setting_options": ("comfort", "eco", "scheduling", "stop", "other"), "setting_read_only_options": ("other",)},
-    "BOILER_HOT_WATER_COMFORT_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "unit": "°C", "device_class": "temperature", "update_interval_ms": 3600000, "setting_key": "hot_water_comfort_target", "setting_entity": "number", "setting_min": 30.0, "setting_max": 65.0, "setting_step": 1},
-    "BOILER_HOT_WATER_ECO_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "unit": "°C", "device_class": "temperature", "update_interval_ms": 3600000, "setting_key": "hot_water_eco_target", "setting_entity": "number", "setting_min": 30.0, "setting_max": 65.0, "setting_step": 1},
+    "BOILER_HOT_WATER_COMFORT_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "hot_water_comfort_target", "entity": "sensor", "unit": "°C", "accuracy": 0, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 3600000, "setting_key": "hot_water_comfort_target_setting", "setting_entity": "number", "setting_min": 30.0, "setting_max": 65.0, "setting_step": 1},
+    "BOILER_HOT_WATER_ECO_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "hot_water_eco_target", "entity": "sensor", "unit": "°C", "accuracy": 0, "device_class": "temperature", "state_class": "measurement", "update_interval_ms": 3600000, "setting_key": "hot_water_eco_target_setting", "setting_entity": "number", "setting_min": 30.0, "setting_max": 65.0, "setting_step": 1},
     "BOILER_TOTAL_ENERGY": {"feature": "BOILER_ENERGY", "source": "data_object", "platform": "sensor", "registers": (), "key": "gas_total_energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing", "update_interval_ms": 3600000},
     "BOILER_HEATING_ENERGY": {"feature": "BOILER_ENERGY", "source": "data_object", "platform": "sensor", "registers": (), "key": "gas_heating_energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing", "update_interval_ms": 3600000},
     "BOILER_HOT_WATER_ENERGY": {"feature": "BOILER_ENERGY", "source": "data_object", "platform": "sensor", "registers": (), "key": "gas_hot_water_energy", "entity": "sensor", "unit": "kWh", "accuracy": 0, "device_class": "energy", "state_class": "total_increasing", "update_interval_ms": 3600000},
@@ -252,13 +258,20 @@ DEVICE_READINGS = {
     "BOILER_OVERRIDE_TARGET": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "unit": "°C", "device_class": "temperature", "update_interval_ms": 3600000, "setting_key": "override_target", "setting_entity": "number", "setting_min": 5.0, "setting_max": 35.0, "setting_step": 0.5},
     "BOILER_OVERRIDE": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "override", "entity": "switch", "update_interval_ms": 600000},
     "BOILER_ZONE_COUNT": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": None, "entity": None, "update_interval_ms": 86400000},
+    "BOILER_OVERRIDE_TIME_LEFT": {"feature": "BOILER_TEMPERATURES", "source": "data_object", "platform": "sensor", "registers": (), "key": "override_time_left", "entity": "sensor", "unit": "min", "accuracy": 0, "device_class": "duration", "state_class": "measurement", "update_interval_ms": 600000},
+    "BOILER_OVERRIDE_DURATION": {"feature": "BOILER_TEMPERATURES", "source": "derived", "platform": "sensor", "registers": (), "key": None, "entity": None, "unit": "h", "device_class": "duration", "setting_key": "override_duration", "setting_entity": "number", "setting_min": 1, "setting_max": 24, "setting_kept": True},
+    "HOT_WATER_VOLUME": {"feature": "HOT_WATER_REGISTERS_GUELMA", "source": "register", "platform": "water_heater", "registers": ("DHW_HOT_WATER_VOLUME",), "key": "hot_water_volume", "entity": "sensor", "unit": "L", "accuracy": 0, "device_class": "volume_storage", "state_class": "measurement"},
+    "HOT_WATER_FAULT_CODE": {"feature": "HOT_WATER_REGISTERS_GUELMA", "source": "register", "platform": "water_heater", "registers": ("DHW_FAULT",), "key": "fault_code", "entity": "sensor", "accuracy": 0, "entity_category": "diagnostic"},
+    "HOT_WATER_SECOND_TEMPERATURE": {"feature": "HOT_WATER_REGISTERS_GUELMA", "source": "register", "platform": "water_heater", "registers": ("DHW_SECOND_TEMPERATURE",), "key": "second_temperature", "entity": "sensor", "unit": "°C", "accuracy": 1, "device_class": "temperature", "state_class": "measurement"},
+    "HOT_WATER_ANTI_LEGIONELLA": {"feature": "HOT_WATER_REGISTERS_GUELMA", "source": "register", "platform": "water_heater", "registers": ("DHW_ANTI_LEGIONELLA",), "key": "anti_legionella", "entity": "sensor", "accuracy": 0, "entity_category": "diagnostic"},
+    "HOT_WATER_ANTI_LEGIONELLA_CALYPSO": {"reading": "HOT_WATER_ANTI_LEGIONELLA", "feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "register", "platform": "water_heater", "registers": ("DHW_ANTI_LEGIONELLA",), "key": "anti_legionella", "entity": "sensor", "accuracy": 0, "entity_category": "diagnostic"},
+    "HOT_WATER_TANK_SIZE": {"feature": "HOT_WATER_REGISTERS_CALYPSO", "source": "register", "platform": "water_heater", "registers": ("DHW_TANK_SIZE",), "key": "tank_size", "entity": "sensor", "unit": "L", "accuracy": 0, "entity_category": "diagnostic"},
 }
 
 # What to do when a key of DEVICE_READINGS is used on a kind of a device type that has the capability on other kinds,
 # by capability: the declared kind is the right type, so the user is told to drop the key instead of what to declare.
 READING_REMOVE_HINTS = {
     "REPORTS_HEATING_LEVEL": "the hub reads no heating level from this heater; remove {key}:",
-    "HOT_WATER_REPORTS_HEAT_PUMP": "this heater reports no heat pump flag of its own; where it offers heating:, that shows whether it heats at all (remove {key}:)",
 }
 
 # The models a (type, subtype) can have below it (proto_device_kinds.h DeviceModel, the model rows of
@@ -315,14 +328,14 @@ DEVICE_FEATURES = {
     "bioclimatic_pergola": frozenset({"LEVELS", "FAVORITE", "EXTENDED_POSITION_FRAME"}),
     "domestic_hot_water": frozenset({"WATER_HEATER", "HOT_WATER_TARGET_20_62", "HOT_WATER_BOOST_FP16", "HOT_WATER_AWAY_FP16", "HOT_WATER_REGISTERS_CALYPSO", "HOT_WATER_REPORTS_HEAT_PUMP", "HOT_WATER_OPERATING_MODE_WORD", "HOT_WATER_HOURS_AND_AIR", "HOT_WATER_EVAPORATOR_PROBE", "HOT_WATER_READABLE_CLOCK", "HOT_WATER_HEATING_PROGRAM"}),
     "domestic_hot_water/0/explorer_v4": frozenset({"WATER_HEATER", "HOT_WATER_TARGET_20_70", "HOT_WATER_BOOST_FP16_INVERTED", "HOT_WATER_AWAY_MAIN_PARAMETER", "HOT_WATER_REGISTERS_CALYPSO", "HOT_WATER_REPORTS_HEAT_PUMP", "HOT_WATER_OPERATING_MODE_WORD", "HOT_WATER_READABLE_CLOCK", "HOT_WATER_HEATING_PROGRAM"}),
-    "domestic_hot_water/0/calypso_split": frozenset({"WATER_HEATER", "HOT_WATER_TARGET_STATUS_STEPS", "HOT_WATER_BOOST_FP16", "HOT_WATER_AWAY_FP16", "HOT_WATER_REGISTERS_CALYPSO", "HOT_WATER_HOURS_AND_AIR", "HOT_WATER_TOP_PROBE", "HOT_WATER_OPERATING_MODE_WORD", "HOT_WATER_READABLE_CLOCK", "HOT_WATER_HEATING_PROGRAM"}),
+    "domestic_hot_water/0/calypso_split": frozenset({"WATER_HEATER", "HOT_WATER_TARGET_STATUS_STEPS", "HOT_WATER_BOOST_FP16", "HOT_WATER_AWAY_FP16", "HOT_WATER_REGISTERS_CALYPSO", "HOT_WATER_HOURS_AND_AIR", "HOT_WATER_TOP_PROBE", "HOT_WATER_OPERATING_MODE_WORD", "HOT_WATER_READABLE_CLOCK", "HOT_WATER_HEATING_PROGRAM", "HOT_WATER_HEAT_PUMP_FIRST_BYTE"}),
     "domestic_hot_water/0/electric_water_heater": frozenset({"WATER_HEATER", "HOT_WATER_TARGET_SHOWER_STEPS", "HOT_WATER_BOOST_FLAG", "HOT_WATER_AWAY_FLAG", "HOT_WATER_REGISTERS_GUELMA", "HOT_WATER_CLOCK"}),
     "electrical_heater": frozenset({"REPORTS_HEATING_LEVEL"}),
     "electrical_heater/1": frozenset({"WINDOW_COMPANIONS", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK", "PROGRAMME_SETPOINTS"}),
     "electrical_heater/1/towel_dryer": frozenset({"CENTRAL_HEATING_MODE", "ENERGY_METER", "RUN_TIMERS", "REPORTS_HEATING_LEVEL", "ROOM_OCCUPANCY", "ROOM_SENSORS", "WEATHER_DISPLAY", "HEATER_CLOCK", "PROGRAMME_SETPOINTS"}),
     "electrical_heater/1/heater_with_light": frozenset({"WINDOW_COMPANIONS", "NIGHT_LIGHT", "OCCUPANCY", "ENERGY_METER", "HEATER_CLOCK", "PROGRAMME_SETPOINTS"}),
     "electrical_heater/0/pilot_wire_interface": frozenset({"NO_STATUS_READ"}),
-    "heat_pump/1": frozenset({"HEAT_PUMP_ENERGY", "HEAT_PUMP_OUTDOOR_TEMPERATURE", "HEAT_PUMP_SECOND_ZONE", "ATLANTIC_TEMPERATURES", "NO_STATUS_READ"}),
+    "heat_pump/1": frozenset({"HEAT_PUMP_ENERGY", "HEAT_PUMP_OUTDOOR_TEMPERATURE", "HEAT_PUMP_HOT_WATER_PRESETS", "HEAT_PUMP_SECOND_ZONE", "ATLANTIC_TEMPERATURES", "NO_STATUS_READ"}),
     "heat_pump/2": frozenset({"ATLANTIC_TEMPERATURES", "BOILER_TEMPERATURES", "BOILER_ENERGY", "NO_STATUS_READ"}),
 }
 

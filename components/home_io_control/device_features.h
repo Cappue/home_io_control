@@ -154,6 +154,14 @@ enum class DeviceFeature : uint8_t {
   /// \todo Experimental: read on one Atlantic Alfea Duo Extensa A.I. (issue #244) between 11.4 and 14.7 degrees;
   ///       a value below zero has not been seen yet.
   HEAT_PUMP_OUTDOOR_TEMPERATURE,
+  /// An Atlantic heat pump that keeps its saved hot-water Comfort and Eco targets as whole degrees in entries of its
+  /// data object (TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP, offsets 0x0101 and 0x0102). Gates the `sensor:` entry's
+  /// `hot_water_comfort_target:` and `hot_water_eco_target:` keys on the heat pump (the boiler's same keys are gated
+  /// by BOILER_TEMPERATURES). They are presets the hub only reads, distinct from the active hot-water target at
+  /// 0x0104.
+  /// \todo Experimental: read on one Atlantic Alfea Duo Extensa A.I. (issue #244), `80 37` (55 degrees) at 0x0101
+  ///       and `80 28` (40 degrees) at 0x0102; confirm on a second installation.
+  HEAT_PUMP_HOT_WATER_PRESETS,
   /// An Atlantic heat pump that heats a second zone and keeps that zone's room temperature and heating target in
   /// entries of its data object (TRANSFER_RECIPE_ATLANTIC_HEAT_PUMP, offsets 0x018B and 0x00F2: the second entries of
   /// the per-zone tables that hold the first zone's at 0x018A and 0x00F1). Gates the `sensor:` entry's
@@ -172,9 +180,10 @@ enum class DeviceFeature : uint8_t {
   /// degree hot-water setpoint; and on one Atlantic Naia boiler (issue #281).
   ATLANTIC_TEMPERATURES,
   /// An Atlantic boiler that keeps the temperature of its zone, its three heating targets and its hot-water target in
-  /// entries of its data object (TRANSFER_RECIPE_ATLANTIC_BOILER). Gates the `sensor:` entry's `comfort_target:`
-  /// and `eco_target:` keys and the boiler's modes, switches and error code; the readings the boiler shares with
-  /// the heat pump are gated by ATLANTIC_TEMPERATURES.
+  /// entries of its data object (TRANSFER_RECIPE_ATLANTIC_BOILER). Gates the `sensor:` entry's `comfort_target:`,
+  /// `eco_target:`, `hot_water_comfort_target:` and `hot_water_eco_target:` keys, the numbers that write them
+  /// (`*_setting:`) and the boiler's modes, switches and error code; the readings the boiler shares with the heat
+  /// pump are gated by ATLANTIC_TEMPERATURES.
   /// \todo Read on one Atlantic Naia gas boiler (issue #281, corpus `atlantic_naia_probe_read_object_readings_sx1276`
   ///       and `atlantic_naia_probe_read_object_targets_and_mode_sx1276`); confirm on a second model.
   BOILER_TEMPERATURES,
@@ -234,10 +243,10 @@ enum class DeviceFeature : uint8_t {
   /// A water heater whose away mode is a flag register, written and read directly (the Sauter Guelma connecte). A
   /// member of the group HOT_WATER_AWAY.
   HOT_WATER_AWAY_FLAG,
-  /// A water heater that reports in the bytes 3 and 4 of its heating register (0x21) whether its heat pump runs, as
-  /// the Atlantic Calypso Connecté and Explorer V4 do (issue #198). Gates the `heat_pump_running:` key and the
-  /// `heating_source:` text sensor, which both need that flag; a heater that lacks it still reports whether it heats
-  /// at all (HOT_WATER_REGISTERS_CALYPSO).
+  /// A water heater that reports in the bytes 3 and 4 of its heating register (0x21) whether its heat pump runs, and
+  /// in byte 0 whether it heats at all, as the Atlantic Calypso Connecté and Explorer V4 do (issue #198). Gates the
+  /// row of the bytes 3 and 4. HOT_WATER_HEAT_PUMP_FIRST_BYTE is the other layout of the register; a heater with the
+  /// Calypso's registers has one of the two.
   HOT_WATER_REPORTS_HEAT_PUMP,
   /// A water heater that reports the operating hours of its heat pump and electric element and the temperature of the
   /// air the heat pump draws in, in registers 0x03 and 0x1A (the Atlantic Calypso Connecté, issue #198; a wall-mounted
@@ -306,6 +315,11 @@ enum class DeviceFeature : uint8_t {
   /// It decides only what a suggested YAML offers: the `sun_level_poll_interval` and `battery_level_poll_interval` keys
   /// of an awning stay valid without it, since the readings do not depend on the kind.
   SUN_AND_BATTERY_LEVEL,
+  /// A water heater whose heating register (0x21) sets byte 0 while its heat pump runs and byte 2 while its electric
+  /// element runs, and never sets the bytes 3 and 4 (the Atlantic Calypso Split V2, issue #308): the element heated
+  /// alone with byte 0 clear. Whether its heat pump runs is then byte 0, and whether it heats is byte 0 or byte 2.
+  /// \todo Experimental: the element-alone state rests on one reporter's sensor states, not on a captured reply.
+  HOT_WATER_HEAT_PUMP_FIRST_BYTE,
   /// A register heater with a weekly programme that holds a comfort setpoint in register 0x0103 and a temporary
   /// programme override ("derogated setpoint", 0 while none runs) in register 0x011D (device_heating.h). Gates the
   /// climate entry's opt-in `comfort_setpoint:` and `derogated_setpoint:` sensors: `comfort_setpoint:` exposes the
@@ -407,7 +421,8 @@ inline constexpr DeviceFeature WATER_HEATER_OWN_FEATURES[] = {
     DeviceFeature::HOT_WATER_OPERATING_MODE_WORD, DeviceFeature::HOT_WATER_REPORTS_HEAT_PUMP,
     DeviceFeature::HOT_WATER_HOURS_AND_AIR,       DeviceFeature::HOT_WATER_TOP_PROBE,
     DeviceFeature::HOT_WATER_EVAPORATOR_PROBE,    DeviceFeature::HOT_WATER_CLOCK,
-    DeviceFeature::HOT_WATER_READABLE_CLOCK,      DeviceFeature::HOT_WATER_HEATING_PROGRAM};
+    DeviceFeature::HOT_WATER_READABLE_CLOCK,      DeviceFeature::HOT_WATER_HEATING_PROGRAM,
+    DeviceFeature::HOT_WATER_HEAT_PUMP_FIRST_BYTE};
 
 /// @brief Every capability group.
 inline constexpr FeatureGroup FEATURE_GROUPS[] = {

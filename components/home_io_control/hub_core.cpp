@@ -20,6 +20,7 @@
 
 #include "proto_device_kinds.h"
 #include "radio_sx1276.h"
+#include "radio_sx1276_software.h"
 #include "radio_sx1262.h"
 #include "radio_lr1121.h"
 #ifdef IOHOME_BRIDLE
@@ -83,7 +84,7 @@ static const char *const TAG = detail::TAG;
 ///   1. Parse node_id and system_key from hex strings (fails early if malformed).
 ///   2. Initialize the SPI bus via spi_setup() when there is one (a co-processor has none).
 ///   3. Construct the driver named by the required `radio_type` YAML field
-///      ("sx1276", "sx1262", "lr1121" or, in a build configured for it, "bridle").
+///      ("sx1276", "sx1276_software", "sx1262", "lr1121" or, in a build configured for it, "bridle").
 ///   4. Allocate the appropriate RadioDriver (SX1276 needs DIO0; SX1262/LR1121 need BUSY+DIO1,
 ///      DIO1 carrying the LR1121's DIO9 IRQ line).
 ///   5. Call radio_->init() which performs chip reset, calibration, and register configuration.
@@ -193,10 +194,31 @@ void IOHomeControlComponent::start_initialized_radio_(const char *chip_name) {
   this->radio_state_dirty_ = true;  // the first loop() pass reports the state the radio starts in
 }
 
+/// An SX1276 driver, which frames in hardware or, with `software`, in software on the shared base (ADR 0170).
+/// Both take the same pins.
+RadioDriver *IOHomeControlComponent::construct_sx1276_(bool software) {
+  if (this->dio0_pin_ == nullptr) {
+    ESP_LOGE(detail::TAG, "SX1276 requires dio0_pin");
+    return nullptr;
+  }
+  if (software) {
+    auto *radio = new (std::nothrow)
+        RadioSX1276Software(this, this->rst_pin_, this->dio0_pin_, this->dio4_pin_, this->tx_power_, this->pa_pin_);
+    if (radio == nullptr)
+      ESP_LOGE(detail::TAG, "Failed to allocate SX1276 radio driver");
+    return radio;
+  }
+  auto *radio = new (std::nothrow)
+      RadioSX1276(this, this->rst_pin_, this->dio0_pin_, this->dio4_pin_, this->tx_power_, this->pa_pin_);
+  if (radio == nullptr)
+    ESP_LOGE(detail::TAG, "Failed to allocate SX1276 radio driver");
+  return radio;
+}
+
 // See the declaration in hub_core.h for the full contract. `radio_type_` is one of "lr1121",
-// "sx1262", "sx1276" or (in a build configured for it) "bridle" — the YAML schema requires the field and
-// validates it against exactly those values, so the fallthrough below is unreachable in a config-driven
-// build and exists only to fail loudly rather than guess if this method is ever called some other way.
+// "sx1262", "sx1276", "sx1276_software" or (in a build configured for it) "bridle" — the YAML schema requires the field
+// and validates it against exactly those values, so the fallthrough below is unreachable in a config-driven build and
+// exists only to fail loudly rather than guess if this method is ever called some other way.
 RadioDriver *IOHomeControlComponent::select_and_construct_radio_(const char **chip_name_out) {
   if (this->radio_type_ == "lr1121") {
     *chip_name_out = "LR1121";
@@ -225,17 +247,11 @@ RadioDriver *IOHomeControlComponent::select_and_construct_radio_(const char **ch
     return radio;
   }
 
-  if (this->radio_type_ == "sx1276") {
-    *chip_name_out = "SX1276";
-    if (this->dio0_pin_ == nullptr) {
-      ESP_LOGE(detail::TAG, "SX1276 requires dio0_pin");
-      return nullptr;
-    }
-    auto *radio = new (std::nothrow)
-        RadioSX1276(this, this->rst_pin_, this->dio0_pin_, this->dio4_pin_, this->tx_power_, this->pa_pin_);
-    if (radio == nullptr)
-      ESP_LOGE(detail::TAG, "Failed to allocate SX1276 radio driver");
-    return radio;
+  // The two SX1276 drivers take the same pins; they differ in who frames (ADR 0170).
+  if (this->radio_type_ == "sx1276" || this->radio_type_ == "sx1276_software") {
+    bool const software = this->radio_type_ == "sx1276_software";
+    *chip_name_out = software ? "SX1276 (software framing)" : "SX1276";
+    return this->construct_sx1276_(software);
   }
 
 #ifdef IOHOME_BRIDLE
@@ -509,6 +525,9 @@ ExchangeOutcome IOHomeControlComponent::send_and_receive_(const IoFrame &request
                                          : 0;
   ExchangeOptions options{attempts};
   options.preamble_override = preamble_override;
+  // The one entry for the hub's own unicast requests: their challenge is the one a corrected bit may recover (ADR
+  // 0171).
+  options.accepts_corrected_reply = true;
   ExchangeOutcome const outcome = this->exchange_engine_.send_and_receive(request, response, freq, options);
   this->busy_ = was_busy;
   // Every exchange ends here, so a heater or water heater write moves the catch-up read of a
@@ -776,7 +795,8 @@ void IOHomeControlComponent::schedule_background_poll_backoff_(const std::string
     ESP_LOGD(TAG,
              "Background status poll backoff for device %s: delay=%" PRIu32
              " ms auth_like=%s status_failures=%u auth_failures=%u",
-             device_id.c_str(), backoff_ms, YESNO(auth_like), this->poll_policy_.get_status_poll_failures(device_id),
+             device_id.c_str(), backoff_ms, detail::yes_no(auth_like),
+             this->poll_policy_.get_status_poll_failures(device_id),
              this->poll_policy_.get_auth_poll_failures(device_id));
   }
 }

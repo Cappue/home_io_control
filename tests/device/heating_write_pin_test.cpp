@@ -167,7 +167,7 @@ TEST(HeatingWritePin, AnOverrideIsASetpointOrZeroWhichCancelsIt) {
 }
 
 TEST(HeatingWritePin, TheEcoSetbackIsTenthsOfAKelvinFromTwoToNineInHalfSteps) {
-  // The Divali settings menu offers 2.0 to 9.0 K in steps of 0.5 (ADR 0170); a value between two steps is refused
+  // The Divali settings menu offers 2.0 to 9.0 K in steps of 0.5 (ADR 0174); a value between two steps is refused
   // rather than rounded, so the radiator never shows a setback the user did not ask for.
   expect_cases(DeviceRegister::ECO_SETBACK, {
                                                 {2.0F, set_request(0x04, {0x14, 0x00})},
@@ -456,6 +456,11 @@ TEST(HeatingRegisterPin, EveryRegisterKeepsItsNumberItsLabelAndItsPlaceInTheActi
       {DeviceRegister::DHW_OPERATING_HOURS, D, 0x03, "dhw_operating_hours", false},
       {DeviceRegister::DHW_SHOWER_RANGE, D, 0x42, "dhw_shower_range", false},
       {DeviceRegister::DHW_OPERATING_RANGE, D, 0x0A, "dhw_operating_range", false},
+      {DeviceRegister::DHW_HOT_WATER_VOLUME, D, 0x01, "dhw_hot_water_volume", false},
+      {DeviceRegister::DHW_FAULT, D, 0x02, "dhw_fault", false},
+      {DeviceRegister::DHW_SECOND_TEMPERATURE, D, 0x45, "dhw_second_temperature", false},
+      {DeviceRegister::DHW_ANTI_LEGIONELLA, D, 0x0C, "dhw_anti_legionella", false},
+      {DeviceRegister::DHW_TANK_SIZE, D, 0x08, "dhw_tank_size", false},
   };
   EXPECT_EQ(facts.size(), static_cast<size_t>(DeviceRegister::COUNT)) << "a register is missing from the pin";
   for (const RegisterFact &f : facts) {

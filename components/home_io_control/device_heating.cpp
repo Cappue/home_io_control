@@ -143,7 +143,7 @@ constexpr DeviceRegisterRow DEVICE_REGISTERS[] = {
      WORKING_RATE_MAX},
     // Read on a towel dryer in a programme period (issue #202): the temperature in force in 0x0137 and the
     // eco setback in 0x0104. The setback reads the same on two Atlantic Divali radiators, as their displays show it;
-    // the action writes it within the display's range and step and reads it back (ADR 0170).
+    // the action writes it within the display's range and step and reads it back (ADR 0174).
     {"towel_temperature_in_force", DeviceRegister::TOWEL_TEMPERATURE_IN_FORCE, 0x37, HeatingAccess::READ_ONLY,
      ValueCodec::TENTHS_U16},
     {.name = "eco_setback",
@@ -391,6 +391,38 @@ constexpr DeviceRegisterRow DEVICE_REGISTERS[] = {
      .max_value = VALUE_BYTE_MAX,
      .register_high = DHW_REGISTER_HIGH_BYTE,
      .refuses = refuses_unknown_operating_range},
+    {.name = "dhw_hot_water_volume",
+     .fn = DeviceRegister::DHW_HOT_WATER_VOLUME,
+     .register_low = 0x01,
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::U16_BE,
+     .register_high = DHW_REGISTER_HIGH_BYTE},
+    // Typed by the reading that is a slice of it (device_readings.h), not as one value.
+    {.name = "dhw_fault",
+     .fn = DeviceRegister::DHW_FAULT,
+     .register_low = 0x02,
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::NONE,
+     .register_high = DHW_REGISTER_HIGH_BYTE},
+    {.name = "dhw_second_temperature",
+     .fn = DeviceRegister::DHW_SECOND_TEMPERATURE,
+     .register_low = 0x45,
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::TENTHS_S16_BE,
+     .register_high = DHW_REGISTER_HIGH_BYTE},
+    {.name = "dhw_anti_legionella",
+     .fn = DeviceRegister::DHW_ANTI_LEGIONELLA,
+     .register_low = 0x0C,
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::BOUNDED_BYTE,
+     .max_value = VALUE_BYTE_MAX,
+     .register_high = DHW_REGISTER_HIGH_BYTE},
+    {.name = "dhw_tank_size",
+     .fn = DeviceRegister::DHW_TANK_SIZE,
+     .register_low = 0x08,
+     .access = HeatingAccess::READ_ONLY,
+     .codec = ValueCodec::U16_BE,
+     .register_high = DHW_REGISTER_HIGH_BYTE},
 };
 
 /// The icons of a towel dryer's weather display (issue #285), in the order of their codes: a pair of codes shows one

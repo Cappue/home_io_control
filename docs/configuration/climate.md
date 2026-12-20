@@ -94,7 +94,9 @@ of `io_device_type`, `io_subtype` and `io_model` and the card it gives.
 
 A `climate:` entity needs a heater kind that has a card. The Atlantic heat pump and boiler (node type
 22, subtypes 1 and 2) have none, and exterior heating is a [fan](fan.md). An entry bound to such a
-device by its raw type value fails at boot with a log line saying so.
+device by its raw type value fails at boot with a log line saying so. The card of an Atlantic boiler's
+zone is the `climate:` key of the boiler's `sensor:` entry
+([Atlantic Naia boiler](../devices/atlantic-boiler.md#the-climate-card)).
 
 ## Choosing `io_model:`
 
@@ -1026,7 +1028,7 @@ data:
 ```
 
 The evidence for both writes is in
-[ADR 0170](../adr/0170-a-divalis-programme-and-eco-setback-are-written-and-read-back.md), [ADR 0171](../adr/0171-a-divalis-programme-day-is-written-through-register-0x011e.md) and [ADR 0172](../adr/0172-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md).
+[ADR 0174](../adr/0174-a-divalis-programme-and-eco-setback-are-written-and-read-back.md), [ADR 0175](../adr/0175-a-divalis-programme-day-is-written-through-register-0x011e.md) and [ADR 0176](../adr/0176-a-divalis-programme-day-is-read-through-register-0x011e-by-its-day.md).
 
 ### Reading an Atlantic Divali's programme
 
@@ -1086,7 +1088,7 @@ data:
   value: ""
 ```
 
-The reasoning is in [ADR 0173](../adr/0173-a-divalis-programme-is-read-as-a-whole-and-reported-as-json.md). This
+The reasoning is in [ADR 0177](../adr/0177-a-divalis-programme-is-read-as-a-whole-and-reported-as-json.md). This
 read has not yet been run on hardware.
 
 ## See also

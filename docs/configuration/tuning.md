@@ -188,7 +188,7 @@ Parameters fall into two groups: the **radio / physical layer** (how the chip tr
 receives) and the **pairing protocol** (which frames are sent and how the hub waits for
 answers). The *Radio* column shows which radio a parameter affects. On the SPI radios, a
 chip-specific parameter (*SX1262*, *SX1276*, or *LR1121*) is accepted and ignored on any other
-chip's boards, and *both* applies to all three. A radio co-processor (`radio_type: bridle`) reads
+chip's boards, and *both* applies to all three. `radio_type: sx1276_software` reads the same *SX1276* parameters as `radio_type: sx1276`. A radio co-processor (`radio_type: bridle`) reads
 fewer keys and rejects the others when the configuration is validated; the
 [keys a hub with a co-processor reads](#keys-a-hub-with-a-co-processor-reads) are listed below the quick reference.
 
@@ -305,12 +305,12 @@ well below the 76.8 kHz figure; use them only to probe a noisy install.
 Every preamble the hub sends is set as a duration in milliseconds, and it lasts the same on every
 radio ([ADR 0097](../adr/0097-every-preamble-is-set-as-a-duration-the-same-on-every-radio.md)). A
 receiver hears time, not bytes, and the same number of preamble bytes lasts longer on an SX1276
-board, which sends each byte as 10 bit periods, than on an SX1262 or LR1121 board, which sends 8.
+board, which sends each byte as 10 bit periods, than on an SX1262 or LR1121 board, which sends 8. An SX1276 with `radio_type: sx1276_software` sends 8 like them.
 Each radio driver converts the duration into its own byte count at 38400 bit/s, so a configuration
 means the same on every board and moving a hub to another board keeps its timing. The log lines
 that print `preamble=` show the programmed bytes the radio was given; the one-way transmit line gives each copy's preamble in milliseconds.
 
-| Preamble | Key | Default | On SX1262 / LR1121 | On SX1276 |
+| Preamble | Key | Default | On SX1262 / LR1121 / `sx1276_software` | On SX1276 |
 |---|---|---|---|---|
 | Wake-up for a resting `low_power:` device | [`low_power_wake_ms`](#low_power_wake_ms) | 510 ms | 2448 bytes | 1958 bytes |
 | Start of a request to any other device | [`start_preamble_ms`](#start_preamble_ms) | 10 ms | 48 bytes | 38 bytes |
@@ -351,7 +351,9 @@ light's closing reply was lost after 13 of 38 challenges with an 8-byte preamble
 4 of 35 with 12 bytes (2.6 ms)
 ([issue #119](https://github.com/laberning/home_io_control/issues/119)). A VELUX INTEGRA mains
 shutter on an SX1262 board whose challenge the hub answered moved in 1 of 6 batches of commands
-with an 8-byte reply preamble, and in every batch with 32 bytes (6.7 ms) or more
+with an 8-byte reply preamble, and in every batch with 32 bytes (6.7 ms) or more. In a later blind
+comparison on the same shutter the default 3.5 ms did as well as 7 ms: with each, the shutter
+answered all 15 close commands and moved in all three batches
 ([issue #87](https://github.com/laberning/home_io_control/issues/87)). The floor of the range,
 1.5 ms, is about the protocol's nominal 8 bytes; already-paired devices lock onto that, but
 brand-new devices often fail to decode on-air preambles of a few bytes, under 2 ms, and need
@@ -414,6 +416,19 @@ answers late still gets one full-length listen. With the defaults that is up to 
 window on every attempt, and a stored-position command (favourite, vent) is sent as before, three
 attempts with a gap, because a second copy can stop what the first started
 ([ADR 0075](../adr/0075-commands-and-the-key-pull-take-the-attempt-plan-and-early-attempts-listen-short.md)).
+
+When a reply arrives damaged (its start is a valid frame start, but its checksum fails), the hub does not wait
+out the rest of the window: it logs `Try N ended: damaged reply`, ends that attempt at once and sends the next
+attempt as the plan says. This gives a weak device more chances in the same time, and the hub still accepts only
+intact frames. Radios that drop damaged frames in the chip (the SX1276 in its own mode) never see them, so nothing
+changes there.
+
+One exception helps an authenticated request: on the radios that frame in software (`sx1262`, `lr1121`,
+`sx1276_software`), a challenge from the device that arrives with one wrong bit is corrected through its checksum
+and answered, so the attempt goes on instead of repeating. The hub corrects only that challenge, never an answer
+that carries a value, a scan, a pairing frame or idle traffic. A wrongly corrected challenge gives a wrong
+answer that the device rejects, so it costs an attempt and cannot show a wrong value
+([ADR 0171](../adr/0171-a-challenge-the-hub-waits-for-may-be-corrected-by-one-bit.md)).
 
 *Observations:* of the 52 start requests in the project's corpus that went to a device not declared
 `low_power`, 47 were answered within 98 ms (median 66 ms). On the bench, an Izymo dimmer answered
